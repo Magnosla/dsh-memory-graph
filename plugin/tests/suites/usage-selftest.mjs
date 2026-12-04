@@ -363,6 +363,59 @@ async function testCiteFromReadOnlyTurn() {
   }
 }
 
+async function testPendingPerPool() {
+  // 2026-12-04 改口径：「N 次检索未引用」按池判，不再是「检索次数 − cite 次数」。
+  // 同一 id 命中两个池时，cite 它同时抵消两池；空 cite 只清此刻之前的池（清零点）。
+  const root = freshRoot("pending-pools");
+  try {
+    const agent = { session: { id: SESSION } };
+    const h = makeHarness(root, agent);
+    const footOf = (decision) =>
+      (Array.isArray(decision?.messages) ? decision.messages : [])
+        .map((message) => (Array.isArray(message?.content) ? message.content : []).map((block) => String(block?.text ?? "")).join(""))
+        .join("\n");
+    const at = async (step) => footOf(await h.fire("agent/pre-step", { agent, turn: 1, step }));
+    const a = await h.call("memory_write", { kind: "fact", key: "鲸鱼目击", summary: "鲸鱼鲸鱼的记录", provenance: "doc" }, EXEC);
+    await h.call("memory_write", { kind: "fact", key: "松树目击", summary: "松树松树的记录", provenance: "doc" }, EXEC);
+    await h.call("memory_search", { query: "鲸鱼", limit: 5 }, EXEC);
+    await h.call("memory_search", { query: "鲸鱼", limit: 5 }, EXEC);
+    await h.call("memory_search", { query: "松树", limit: 5 }, EXEC);
+    check("三池都未引用", (await at(1)).includes("3 次检索未引用"), (await at(1)).slice(0, 200));
+    const cited = await h.call("memory_cite", { ids: [a.id] }, EXEC);
+    check(
+      "cite 共同命中项同时抵消两池（鲸鱼两次），只剩松树那池",
+      cited.pending === 1 && (await at(2)).includes("1 次检索未引用"),
+      `${JSON.stringify(cited)} / ${(await at(2)).slice(0, 160)}`,
+    );
+    const blank = await h.call("memory_cite", { ids: [] }, EXEC);
+    check(
+      "空 cite 清掉此刻之前的三个池",
+      blank.pending === 0 && !(await at(3)).includes("检索未引用"),
+      `${blank.pending} / ${(await at(3)).slice(0, 160)}`,
+    );
+    await h.call("memory_search", { query: "松树", limit: 5 }, EXEC);
+    check("清零点之后的新检索重新提醒", (await at(4)).includes("1 次检索未引用"), (await at(4)).slice(0, 200));
+
+    // 只读（不检索）回合：read 或 read+cite 都仍报「未检索」。
+    const root2 = freshRoot("pending-read-only");
+    try {
+      const h2 = makeHarness(root2, agent);
+      const written = await h2.call("memory_write", { kind: "fact", key: "只读不检索", summary: "纯读回合不该算检索", provenance: "doc" }, EXEC);
+      await h2.call("memory_read", { id: written.id }, EXEC);
+      check("读过但没检索：报未检索", footOf(await h2.fire("agent/pre-step", { agent, turn: 1, step: 1 })).includes("未检索"));
+      await h2.call("memory_cite", { ids: [written.id] }, EXEC);
+      check(
+        "读过并申报、仍未检索：仍报未检索",
+        footOf(await h2.fire("agent/pre-step", { agent, turn: 1, step: 2 })).includes("未检索"),
+      );
+    } finally {
+      rmSync(root2, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export const covers = ["organs/usage.mjs", "tools/cite.mjs"];
 
 export async function run() {
@@ -378,5 +431,6 @@ export async function run() {
     ["testStatusLineCounts", testStatusLineCounts],
     ["testReadOnlyTurnIsNotSearch", testReadOnlyTurnIsNotSearch],
     ["testCiteNotCountedAsStep", testCiteNotCountedAsStep],
+    ["testPendingPerPool", testPendingPerPool],
   ]);
 }

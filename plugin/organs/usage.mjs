@@ -34,12 +34,29 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
     let state = turns.get(sessionId);
     if (state === undefined) {
       // 2026-12-03 口径：cite 只记**最终集合**，引用与 miss 都在回合末结算（见 settle）。
-      // hitSearches / citeCalls 只服务提醒「N 次检索未引用」。
-      state = { pools: [], recalled: new Set(), touched: new Set(), cited: new Set(), searched: false, hitSearches: 0, citeCalls: 0 };
+      // 2026-12-04 改口径：「N 次检索未引用」按池判（见 pendingSearches），clearedAt 是空 cite 的清零点。
+      state = { pools: [], recalled: new Set(), touched: new Set(), cited: new Set(), searched: false, hitSearches: 0, citeCalls: 0, clearedAt: 0 };
       turns.set(sessionId, state);
       prune(turns, 512, (entry) => entry.pools.length > 0 || entry.recalled.size > 0 || entry.touched.size > 0 || entry.cited.size > 0);
     }
     return state;
+  }
+
+  /**
+   * 未引用检索数（2026-12-04 改口径）：按池判——某池没有一条 id 进本次引用集合，就算一次「未引用」。
+   * 同一 id 命中多个池时，cite 它同时抵消这些池（按交集判，不按来源判）。
+   * 空 cite 记为清零点（clearedAt = 当时池数）：那是「本轮明确不主张」，清掉此刻之前的所有池；
+   * 清零点之后新出现的池重新计数，已清掉的池不会复活。
+   */
+  function pendingSearches(state) {
+    if (state === undefined) return 0;
+    const cited = state.cited ?? new Set();
+    let count = 0;
+    for (let index = Math.max(0, state.clearedAt ?? 0); index < state.pools.length; index += 1) {
+      const pool = state.pools[index];
+      if (![...pool].some((id) => cited.has(id))) count += 1;
+    }
+    return count;
   }
 
   function stepOf(sessionId) {
@@ -141,7 +158,9 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
     }
     state.cited = new Set(wanted);
     state.citeCalls += 1;
-    return { cited: wanted.length, missed: 0, total: wanted.length, pending: Math.max(0, state.hitSearches - state.citeCalls), ids: wanted };
+    // 空集合＝本轮明确不主张：清零点落在当前池数之后，此刻之前的未引用提醒一起清掉。
+    if (wanted.length === 0) state.clearedAt = state.pools.length;
+    return { cited: wanted.length, missed: 0, total: wanted.length, pending: pendingSearches(state), ids: wanted };
   }
 
 
@@ -218,7 +237,7 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
   function stats(sessionId) {
     const state = turns.get(sessionId);
     const counter = counts.get(sessionId);
-    const pending = Math.max(0, (state?.hitSearches ?? 0) - (state?.citeCalls ?? 0));
+    const pending = pendingSearches(state);
     return {
       // 读过（touch）也会建回合状态，但那不是检索；只认 recordRecall 置的位。
       hasTurn: state?.searched === true,
