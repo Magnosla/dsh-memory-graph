@@ -32,7 +32,7 @@ export function createCiteTool({ defineTool, usage }) {
         },
       ],
     },
-    async execute(args, ctx) {
+    async execute(args, port) {
       if (!Array.isArray(args.ids) || args.ids.some((id) => typeof id !== "string")) {
         throw new Error(`memory_cite 的 ids 必须是字符串数组；收到 ${JSON.stringify(args.ids)}。`);
       }
@@ -42,7 +42,7 @@ export function createCiteTool({ defineTool, usage }) {
       if (notIds.length > 0) {
         throw new Error(`memory_cite 的 ids 只能是记忆 id（m_+uuid）；这些不像：${notIds.join("、")}。`);
       }
-      return usage.cite({ sessionId: ctx?.sessionId, ids: args.ids });
+      return usage.cite({ sessionId: port?.sessionId, ids: args.ids });
     },
     presentCall: (args) => ({
       card: "generic",

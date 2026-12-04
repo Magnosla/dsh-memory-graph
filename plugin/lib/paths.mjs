@@ -10,7 +10,13 @@ const HERE = dirname(fileURLToPath(import.meta.url)); // plugin/lib
 const DEFAULT_DATA = resolve(HERE, "..", "..", "data");
 
 /** 允许用环境变量把整个数据根指到别处（搬迁/多库/临时副本）。 */
-export const DATA_DIR = String(process.env.DSH_MEMORY_DATA ?? "").trim() || DEFAULT_DATA;
+/** 2026-12-04 审计：相对路径原先原样使用、按 cwd 解释，报错里也给不出绝对路径——统一 resolve。 */
+export function dataDirFrom(raw, fallback) {
+  const text = String(raw ?? "").trim();
+  if (text === "") return fallback;
+  return resolve(text);
+}
+export const DATA_DIR = dataDirFrom(process.env.DSH_MEMORY_DATA, DEFAULT_DATA);
 export const MEMORY_DIR = join(DATA_DIR, "memory");
 export const DIARY_DIR = join(DATA_DIR, "diary");
 export const DIARY_INDEX_PATH = join(DIARY_DIR, "index.jsonl");

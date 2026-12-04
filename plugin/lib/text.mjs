@@ -14,8 +14,11 @@ export function tokenize(text) {
     // 于是任何含「存」「知」「了」的节点都会被当成强相关——这是虚假重叠的主要来源。
     // 2026-12-02：单字不再保留为 token。单个汉字在小语料里 idf 极高，会让「的」「了」命全库；
     // 单字查询由 recall 的 hint 通道提示补词，比给一个假答案好。
-    if (run.length === 1) continue;
-    for (let i = 0; i + 1 < run.length; i += 1) out.add(run.slice(i, i + 2));
+    // 2026-12-04：按码点切——非 BMP 汉字（Ext B）的 UTF-16 length 是 2，旧判据 `run.length === 1`
+    // 让单个 Ext B 字混进索引，真二字组反而永远拼不出来。
+    const chars = [...run];
+    if (chars.length < 2) continue;
+    for (let i = 0; i + 1 < chars.length; i += 1) out.add(chars[i] + chars[i + 1]);
   }
   return out;
 }

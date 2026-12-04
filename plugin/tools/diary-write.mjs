@@ -23,13 +23,13 @@ export function createDiaryWriteTool({ defineTool, ledger, diary, diaryWrite }) 
       schema: { type: "object" },
       render: () => [{ type: "text", text: "已记。" }],
     },
-    async execute(args, ctx) {
+    async execute(args, port) {
       return ledger.serial(async () => {
         const hook = String(args.hook ?? "").trim();
         const body = String(args.body ?? "");
         if (hook.length === 0) throw new Error("diary_write 需要 hook（一句话）。");
         if (body.trim().length === 0) throw new Error("diary_write 需要 body（完整正文）。");
-        const author = String(ctx?.sessionId ?? "").trim() || "unknown";
+        const author = String(port?.sessionId ?? "").trim() || "unknown";
         const entry = diaryWrite.add({
           hook,
           body,

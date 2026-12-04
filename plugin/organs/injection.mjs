@@ -14,7 +14,7 @@ export function createInjection({ manifestPath, now = () => Date.now() }) {
     if (now() - cache.at < 60000) return cache;
     const read = readManifest(manifestPath);
     // 缺失不缓存：文件一被修好，下一回合就该看见，而不是再等 60 秒。
-    if (!read.ok) return { at: now(), ...composeMissing(manifestPath) };
+    if (!read.ok) return { at: now(), ...composeMissing(manifestPath, read.reason ?? "") };
 
     const manifest = read.manifest ?? {};
     const protocol = readSource(manifest.protocol, "协议");

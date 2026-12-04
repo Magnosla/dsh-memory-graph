@@ -11,7 +11,7 @@
 //   - workspaceRoot：**解析基准**，工作区根（再往上一层）。宿主的相对 file_path 按它解析。
 // 合成一个变量时，相对路径会被解析到 `_AI协作区\_AI协作区\…` 这种不存在的位置，静默不留旧版。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, parse, relative, resolve } from "node:path";
 import { localStamp } from "./stamp.mjs";
 import { parseArgs } from "./guard-args.mjs";
 import { canonPath, resolveTarget } from "./guard-path.mjs";
@@ -28,7 +28,11 @@ const VERSION_RE = /^\d{8}-\d{4,6}(?:-\d+)?\.md$/;
 export function isMemoryDoc(docsDir, filePath) {
   // 两侧都先 canonPath（剥 `\\?\`、折分隔符）：否则 `\\?\D:\…\手册.md` 与 `D:\…\手册.md` 是同一份
   // 文件、relative() 却算不出归属，本谓词判 false 而 doc-guard 的判 true（2026-12-02 实测分裂）。
-  const rel = relative(canonPath(resolve(docsDir)), canonPath(resolve(filePath))).replace(/\\/g, "/");
+  const base = canonPath(resolve(docsDir));
+  const abs = canonPath(resolve(filePath));
+  // 2026-12-04：跨盘时 relative 返回目标绝对路径（不以 `..` 开头），会被误判成记忆文档。
+  if (parse(base).root.toLowerCase() !== parse(abs).root.toLowerCase()) return false;
+  const rel = relative(base, abs).replace(/\\/g, "/");
   if (rel.startsWith("..")) return false;
   if (!rel.toLowerCase().endsWith(".md")) return false;
   if (/^(?:data|experiments|\.backups)\//.test(rel)) return false;
@@ -43,7 +47,11 @@ export function isMemoryDoc(docsDir, filePath) {
 export function isDocPath(docsRoot, filePath, workspaceRoot = "") {
   const abs = resolveTarget(filePath, { workspaceRoot });
   if (abs === null) return false;
-  const rel = relative(canonPath(resolve(docsRoot)), canonPath(abs)).replace(/\\/g, "/");
+  const base = canonPath(resolve(docsRoot));
+  const canonAbs = canonPath(abs);
+  // 2026-12-04：跨盘时 relative 不以 `..` 开头，会把别盘的 .md 误判成记忆文档。
+  if (parse(base).root.toLowerCase() !== parse(canonAbs).root.toLowerCase()) return false;
+  const rel = relative(base, canonAbs).replace(/\\/g, "/");
   if (rel.startsWith("..")) return false;
   if (!rel.toLowerCase().endsWith(".md")) return false;
   if (ROOT_DOCS.test(rel)) return true;
@@ -52,10 +60,28 @@ export function isDocPath(docsRoot, filePath, workspaceRoot = "") {
   return isMemoryDoc(join(docsRoot, "记忆系统"), abs);
 }
 
-/** 只留该文件版本目录下最近的 keep 个；文件名是时间戳，天然按时间排序。 */
+/**
+ * 版本文件的排序键：[时间戳数值, 同秒后缀数值]。
+ * 2026-12-04 审计：原先直接按文件名 sort()——`…-10.md` 排在 `…-2.md` 前面（字典序），
+ * 同秒第 11 版起会删新留旧；时间部分有 4/6 位两种宽度，字符序也不等于时间序。
+ */
+function versionOrder(name) {
+  const match = /^(\d{8})-(\d{4,6})(?:-(\d+))?\.md$/.exec(name);
+  if (match === null) return [0, 0];
+  const stamp = Number(`${match[1]}${match[2].padEnd(6, "0")}`);
+  return [stamp, match[3] === undefined ? 0 : Number(match[3])];
+}
+
+/** 只留该文件版本目录下最近的 keep 个；排序按时间戳数值 + 同秒后缀。 */
 function pruneVersions(versionDir, keep) {
   if (!existsSync(versionDir)) return 0;
-  const names = readdirSync(versionDir).filter((name) => VERSION_RE.test(name)).sort();
+  const names = readdirSync(versionDir)
+    .filter((name) => VERSION_RE.test(name))
+    .sort((a, b) => {
+      const [at, as] = versionOrder(a);
+      const [bt, bs] = versionOrder(b);
+      return at - bt || as - bs;
+    });
   const remove = names.slice(0, Math.max(0, names.length - keep));
   for (const name of remove) rmSync(join(versionDir, name), { force: true });
   return remove.length;
@@ -73,8 +99,16 @@ export function backupDoc({ docsRoot, workspaceRoot = "", filePath, backupsDir, 
   const versionDir = join(backupsDir, "docs", rel);
   mkdirSync(versionDir, { recursive: true });
   const stamp = localStamp(now);
-  let target = join(versionDir, `${stamp}.md`);
-  for (let n = 2; existsSync(target); n += 1) target = join(versionDir, `${stamp}-${n}.md`);
+  // 2026-12-04 审计：同一秒第 11 版起，旧实现先撞 base 名、再撞后缀——base 刚被 prune 掉时，
+  // 新备份又拿回 base 名，名字顺序与时间顺序脱钩。现在按已有后缀的最大值 +1 生成，名字单调。
+  const used = readdirSync(versionDir).filter((name) => VERSION_RE.test(name) && name.startsWith(`${stamp}`));
+  let target;
+  if (used.length === 0) {
+    target = join(versionDir, `${stamp}.md`);
+  } else {
+    const next = Math.max(2, Math.max(...used.map((name) => versionOrder(name)[1])) + 1);
+    target = join(versionDir, `${stamp}-${next}.md`);
+  }
   copyFileSync(abs, target);
   pruneVersions(versionDir, KEEP_PER_VERSION_FILE);
   return target;

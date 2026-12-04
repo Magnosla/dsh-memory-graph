@@ -29,6 +29,15 @@ export function textSha(text) {
  * 拒绝覆盖并要求重跑。它不做互斥，只挡住「拿旧内容覆盖新内容」这一种。
  */
 export function writeTextAtomicChecked(path, text, expectedSha, { backup = true, bakPath = "" } = {}) {
+  // 2026-12-04 审计（批 5）：expectedSha 缺失（undefined/null/非字符串）原先在 expectedSha.slice 上抛
+  // TypeError；现在是「代际校验做不了」——与 unreadable 同一条 fail-closed 路径，按 STALE_FILE 报。
+  if (typeof expectedSha !== "string" || expectedSha === "") {
+    const error = new Error(
+      `没给代际基准 sha（expectedSha=${JSON.stringify(expectedSha)}）：判断不了读入后有没有被改过，拒绝覆盖：${path}。`,
+    );
+    error.code = "STALE_FILE";
+    throw error;
+  }
   const now = fileSha(path);
   // 2026-12-02（N-6）：「读不了」是哨兵值，两侧同哨兵会让相等判断放行——最该 fail-closed 的时刻
   // 反而静默失效（AV/索引器短暂独占就是这么来的）。读不了就按「算不出」处理，拒绝写。

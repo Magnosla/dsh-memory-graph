@@ -93,9 +93,11 @@ function occurrences(source, keyword) {
 
 function isNegated(source, index) {
   if (index === 0) return false;
-  if (NEGATION_CHARS.has(source[index - 1])) return true;
-  const before = source.slice(Math.max(0, index - 2), index);
-  return NEGATION_PREFIXES.some((prefix) => before.endsWith(prefix));
+  // 2026-12-04：否定可能隔一到两字（不要继续 / 不需要继续 / 没必要继续）——旧实现只看紧邻一字，
+  // 这三种都被判成续做型。窗口取 3 字：多出的两字正好盖住「要/需要/必要」。
+  const window = source.slice(Math.max(0, index - 3), index);
+  if ([...window].some((ch) => NEGATION_CHARS.has(ch))) return true;
+  return NEGATION_PREFIXES.some((prefix) => window.endsWith(prefix));
 }
 
 function result(kind, hits) {
@@ -149,7 +151,14 @@ export function classifyTurn(text, rules = DEFAULT_RULES) {
   // 2026-12-02：词表里删掉了单字「行」——它让「去银行办卡」「行李到了」都判成继续型；
   // 删掉之后长度兜底只放大真命中，不再单独制造误判。
   const continuation = byId("continuation");
-  const cHits = A_NOT_A.test(source) ? [] : findHits(continuation);
+  // 2026-12-04：A 不 A 只作废「落在那个问句里」的命中；旧实现命中即清空全部，
+  // 把「继续，行不行？」开头那个真续做也扔了。
+  const allContinuation = findHits(continuation);
+  const aNotA = A_NOT_A.exec(source);
+  const cHits =
+    aNotA === null
+      ? allContinuation
+      : allContinuation.filter((hit) => hit.index < aNotA.index || hit.index >= aNotA.index + aNotA[0].length);
   const anchored = cHits.some((hit) => hit.index === 0) || source.length <= 6;
   if (continuation !== undefined && cHits.length > 0 && anchored) {
     candidates.push({ kind: continuation, hits: cHits });

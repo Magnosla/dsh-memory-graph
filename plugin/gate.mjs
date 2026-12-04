@@ -146,7 +146,17 @@ export function createGate({
     // 文档不在代码树里：纯文档批次 changed=0，但 doc-check 必须照跑。
     const docOk = runStep("doc-check", [join(pluginDir, "sync-docs.mjs"), "--check"]) === 0;
     if (changed.length === 0 && baseline !== null) {
-      return { ok: docOk, level: "A", changed, ran, reload: false, refreshPage: false, mutation: null, note: "自上次 gate 无改动" };
+      return {
+        ok: docOk,
+        level: "A",
+        changed,
+        ran,
+        reload: false,
+        refreshPage: false,
+        reloadReason: "自上次 gate 无改动",
+        mutation: null,
+        note: "自上次 gate 无改动",
+      };
     }
 
     let ok = docOk;
@@ -330,9 +340,9 @@ export function createGate({
     // 谁真的被插件加载：index.js 的 import 闭包。闭包外（CLI/测试专用 lib 文件）不用重载。
     // package.json 单独判：只改 files 不必换实例，运行期字段变了才要。没有 baseline 时保守算「变了」。
     const runtime = runtimeFiles(pluginDir);
-    const { reload, refreshPage } = reloadDecision({ changed, baseline, pkgNow, runtime });
+    const { reload, refreshPage, reason: reloadReason } = reloadDecision({ changed, baseline, pkgNow, runtime });
     writeFailureDigest({ ok, level, changed, ran, selftestOutPath, mutationReportPath, mutationOutPath, log });
-    return { ok, level, changed, ran, reload, refreshPage, mutation: mutationReport };
+    return { ok, level, changed, ran, reload, refreshPage, reloadReason, mutation: mutationReport };
   }
 
   return { execute };
@@ -383,7 +393,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const plan = upgradePlan();
     const runCli = (args) =>
       spawnSync(process.execPath, args, { stdio: "inherit", cwd: pluginDir, timeout: UPGRADE_TIMEOUT_MS }).status ?? 1;
-    const missing = [...checkParams(pluginDir), ...checkSwitches(pluginDir)];
+    // 2026-12-04：裸调让坏清单变成崩栈（execute 里已有 try/catch，这条分支漏了）。
+    let missing = [];
+    try {
+      missing = [...checkParams(pluginDir), ...checkSwitches(pluginDir)];
+    } catch (error) {
+      missing = [`params.json / switches.json 读不出：${String(error?.message ?? error)}`];
+    }
     if (missing.length > 0) console.log(`!! params.json / switches.json 与代码对不上：\n- ${missing.join("\n- ")}`);
     const results = {
       "doc-check": runCli([join(pluginDir, "sync-docs.mjs"), "--check"]),
@@ -424,7 +440,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       pkgVersion = "?";
     }
     const reloadInfo = result.reload && result.ok ? autoReloadNote(pluginDir) : null;
-    const reloadTail = reloadInfo !== null ? reloadInfo.note : result.reload ? "；运行时已改，需要重载" : "";
+    // 2026-12-04：重载与不重载都要说原因，别让人从「没重载」猜。
+    const reloadTail = result.reload
+      ? `；重载判定：${result.reloadReason ?? "原因未知"}${
+          reloadInfo !== null ? reloadInfo.note : result.ok ? "；运行时已改，需要重载" : "；本轮没通过，不重载"
+        }`
+      : `；不重载：${result.reloadReason ?? "原因未知"}`;
     console.log(
       `gate：level=${result.level} 改动 ${result.changed.length} 个，跑了 ${result.ran.join("、") || "无"}；${
         result.ok ? "通过" : "失败"

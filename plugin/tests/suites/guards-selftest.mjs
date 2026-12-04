@@ -333,6 +333,8 @@ function testArchitectureGuards() {
     hostAccessProblem("lib/x.mjs", "ctx.get('a')") !== null &&
       hostAccessProblem("lib/x.mjs", "ctx.on('agent/turn-stopping', () => {})") !== null &&
       hostAccessProblem("tools/x.mjs", "ctx.systemPrompt.section({})") !== null &&
+      hostAccessProblem("tools/x.mjs", "ctx?.sessionId") !== null &&
+      hostAccessProblem("tools/x.mjs", "const { id } = ctx") !== null &&
       hostAccessProblem("wire/x.mjs", "ctx.get('a')") === null,
     "",
   );
@@ -568,6 +570,36 @@ async function testCodeFreshness() {
       }
       const left = readdirSync(versionDir).filter((name) => name.endsWith(".md"));
       check("文档版本每文件保留 10 份", left.length === 10, String(left.length));
+      // 2026-12-04 审计：同秒 11 版以上原按字典序删（`-10` 排在 `-2` 前），会删新留旧。
+      const sameSecond = mkdtempSync(join(tmpdir(), "memory-docs-same-second-"));
+      try {
+        const doc2 = join(sameSecond, "记忆系统", "手册.md");
+        mkdirSync(join(sameSecond, "记忆系统"), { recursive: true });
+        writeFileSync(doc2, "v0", "utf8");
+        const fixedNow = new Date(2026, 11, 4, 22, 17, 23);
+        const guard2 = createDocsBackupGuard({
+          docsRoot: sameSecond,
+          workspaceRoot: sameSecond,
+          backupsDir: join(sameSecond, ".backups"),
+          now: () => fixedNow,
+        });
+        for (let i = 1; i <= 12; i += 1) {
+          writeFileSync(doc2, `v${i}`, "utf8");
+          guard2({ name: "edit", arguments: { file_path: doc2 } });
+        }
+        const dir2 = join(sameSecond, ".backups", "docs", "记忆系统", "手册.md");
+        const left2 = readdirSync(dir2);
+        check(
+          "同秒多版按数字后缀保留最新的 10 个",
+          left2.length === 10 &&
+            !left2.includes("20261204-221723-2.md") &&
+            left2.includes("20261204-221723-10.md") &&
+            left2.includes("20261204-221723-12.md"),
+          left2.join(","),
+        );
+      } finally {
+        rmSync(sameSecond, { recursive: true, force: true });
+      }
       const before = readdirSync(join(docsRoot, ".backups", "docs")).length;
       guard({ name: "write", arguments: { file_path: join(docsRoot, "tmp.txt") } });
       guard({ name: "edit", arguments: { file_path: join(docsRoot, "记忆系统", "新.md") } });
@@ -751,6 +783,29 @@ async function testDocMapWarn() {
       status2 === 0 && existsSync(map2) && readFileSync(map2, "utf8").includes("lib/doc-sync.mjs"),
       `exit=${status2}`,
     );
+    // 2026-12-04 审计：--check 原先不看 autofillPlan——「（自动）」角色过期时只报绿。
+    const staleMap = JSON.parse(readFileSync(map, "utf8"));
+    staleMap["lib/doc-sync.mjs"] = "（自动）过期的旧角色";
+    writeFileSync(map, `${JSON.stringify(staleMap, null, 2)}\n`, "utf8");
+    const logCheck = join(tmpdir(), `memory-docmap-check-${process.pid}-${Math.random().toString(16).slice(2)}.txt`);
+    const fdCheck = openSync(logCheck, "w");
+    let checkStatus = null;
+    try {
+      checkStatus = spawnSync(
+        process.execPath,
+        [join(PLUGIN, "sync-docs.mjs"), "--check", "--doc", doc, "--file-map", map],
+        { stdio: ["ignore", fdCheck, fdCheck], cwd: PLUGIN },
+      ).status;
+    } finally {
+      closeSync(fdCheck);
+    }
+    const checkText = readFileSync(logCheck, "utf8");
+    rmSync(logCheck, { force: true });
+    check(
+      "文件地图角色过期时 --check 报可刷新",
+      checkStatus === 2 && checkText.includes("可刷新"),
+      `exit=${checkStatus} ${checkText.trim().slice(0, 200)}`,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -890,6 +945,21 @@ function testAreaTable() {
     tiePick.ids.length === 0 && tiePick.tie.length === 2,
     JSON.stringify(tiePick),
   );
+  // 2026-12-04 审计（批 5）：非可迭代的 defs/removed 原先在 for..of 深处抛 TypeError。
+  let defsMessage = "";
+  try {
+    composeAreaTable({ defs: { not: "array" } });
+  } catch (error) {
+    defsMessage = String(error?.message ?? error);
+  }
+  check("区域表：非数组 defs 给明确错误", defsMessage.includes("defs 必须是数组"), defsMessage);
+  let removedMessage = "";
+  try {
+    composeAreaTable({ removed: "不是数组" });
+  } catch (error) {
+    removedMessage = String(error?.message ?? error);
+  }
+  check("区域表：非数组 removed 给明确错误", removedMessage.includes("removed 必须是数组"), removedMessage);
 }
 
 async function testDiaryStdin() {

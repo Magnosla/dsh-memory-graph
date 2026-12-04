@@ -8,6 +8,10 @@ import { readJson, readText } from "./text-io.mjs";
 export function checkParams(pluginDir, paramsPath = join(pluginDir, "params.json")) {
   if (!existsSync(paramsPath)) return ["params.json 不存在"];
   const params = readJson(paramsPath);
+  // 2026-12-04：合法 JSON 但形状不对时旧实现 Object.entries(null) 直接崩，而不是返回问题清单。
+  if (params === null || typeof params !== "object" || Array.isArray(params)) {
+    return ["params.json 不是对象（要 { 标识符: { file, match } }）"];
+  }
   const missing = [];
   for (const [name, spec] of Object.entries(params)) {
     if (spec?.docOnly === true) continue;

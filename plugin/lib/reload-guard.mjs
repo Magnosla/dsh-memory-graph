@@ -8,6 +8,7 @@
 // 而不是靠我记得。
 // 2026-12-02：窗口判定抽到 lib/retry-gate.mjs，与 pwsh-guard / intake 改名共用一份。
 // 覆盖：plugin_manager 的 set_plugin（旧路径）；edit / write 改 profile 的 cordis.patch.yml。
+import { existsSync } from "node:fs";
 import { treeHash } from "./change-set.mjs";
 import { parseArgs } from "./guard-args.mjs";
 import { readBaseline } from "./state-read.mjs";
@@ -57,6 +58,10 @@ export function createReloadGuard({ pluginDir, baselinePath, patchPath = "", now
       return undefined;
     }
     const baseline = readBaseline(baselinePath);
+    // 文件存在、却读不出：不知道树是否 gate 过，拒绝（与 reload.mjs 同一判据；此前是 fail-open）。
+    if (baseline === null && existsSync(baselinePath)) {
+      return "重载被拒：.gate-baseline.json 存在但读不出（坏 JSON 或形状不对）；先修好或跑 node gate.mjs --init。";
+    }
     if (baseline === null) return undefined; // 没有 baseline（首次接入）时放行，由 gate --init 建立。
     const files = baseline.files;
     if (files === null || typeof files !== "object") return undefined;

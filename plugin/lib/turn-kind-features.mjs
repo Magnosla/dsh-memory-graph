@@ -41,6 +41,8 @@ export function featuresFor(text, rules) {
   if (/[?？]/.test(compact)) push(out, bucket("punct", "question"));
   if (length <= 12) push(out, bucket("shape", "short"));
 
+  // 2026-12-04 已核「坏规则不设防」不成立：featuresFor 的唯一调用方 train-turn-kind.mjs 传 DEFAULT_RULES
+  // （字面量）。用户可编辑的 turn-kind.json 走 classifyTurn 的 normalizeRules + String()，两条路径信任边界不同。
   for (const kind of rules.kinds ?? []) {
     let hits = 0;
     for (const keyword of kind.keywords ?? []) {

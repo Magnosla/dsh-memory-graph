@@ -227,4 +227,6 @@ for (let i = 0; i < CLASSES.length; i += 1) {
 }
 console.log(`gate: ${gate ? "PASS" : "FAIL"}`);
 console.log(`candidate: ${CANDIDATE}`);
+// 2026-12-04：门禁没过要让调用方从退出码看出来；candidate 照写（供人工审）。
+if (!gate) process.exitCode = 1;
 if (gate) console.log(`deployed: ${MODEL}`);

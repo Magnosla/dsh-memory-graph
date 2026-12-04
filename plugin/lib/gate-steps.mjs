@@ -11,7 +11,9 @@ import { join } from "node:path";
 import { needsPageRefresh, needsReload, pkgRuntimeFingerprint } from "./change-set.mjs";
 import { GATED_DIRS } from "./layers.mjs";
 
-/** 基线 vs 现树 → 改动清单（含删除：基线里有、现树没有）。 */
+/** 基线 vs 现树 → 改动清单（含删除：基线里有、现树没有）。
+ *  2026-12-04 已核「undefined baseline 会抛 TypeError」不成立：唯一调用点 gate.mjs 的 baseline 来自
+ *  readBaseline，只可能是 null 或含 files 的对象；undefined 传不进来（导出函数留的死防御缺口，不修）。 */
 export function changedFiles({ baseline, current }) {
   const changed = [];
   for (const [file, hash] of Object.entries(current)) {
@@ -63,9 +65,15 @@ export function mutationArgs({ pluginDir, changed, allowFull = null, selftestOut
 export function reloadDecision({ changed, baseline, pkgNow, runtime }) {
   const pkgBefore = baseline?.pkgRuntime ?? null;
   const pkgReload = changed.includes("package.json") && (pkgNow === null || pkgBefore !== pkgNow);
+  // 2026-12-04：把「要不要重载、为什么」一次算出来——gate 打印它，省得人从「没重载」猜原因。
+  const runtimeChanged = changed.filter((file) => file !== "package.json" && needsReload(file, runtime));
+  const reasons = [];
+  if (runtimeChanged.length > 0) reasons.push(`运行时文件改动：${runtimeChanged.join("、")}`);
+  if (pkgReload) reasons.push("package.json 的运行期字段变了");
   return {
-    reload: changed.some((file) => file !== "package.json" && needsReload(file, runtime)) || pkgReload,
+    reload: reasons.length > 0,
     refreshPage: changed.some(needsPageRefresh),
+    reason: reasons.length > 0 ? reasons.join("；") : "改动不在插件运行期闭包里（CLI / 测试专用）",
   };
 }
 

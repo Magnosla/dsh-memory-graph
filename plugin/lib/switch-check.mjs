@@ -24,6 +24,12 @@ function stripComments(source) {
   return sanitize(source);
 }
 
+function stripCommentsKeepStrings(source) {
+  // 2026-12-04：`process.env["X"]` 的字符串会被 sanitize 挖空 → 方括号读法以前恒不命中；
+  // 注释仍由 sanitize 的注释分支剥掉，不会把注释里的写法洗成读者。
+  return sanitize(source, { keepStrings: true });
+}
+
 function walk(dir) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -59,10 +65,14 @@ export function checkSwitches(pluginDir, options = {}) {
     if (!readers.has(key)) readers.set(key, new Set());
     readers.get(key).add(file);
   };
+  const ENV_BRACKET = /process\.env\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g;
   for (const rel of productionFiles(pluginDir)) {
-    const code = stripComments(readText(join(pluginDir, rel)));
+    const raw = readText(join(pluginDir, rel));
+    const code = stripComments(raw);
     for (const hit of code.matchAll(ENV_READ)) add(`env:${hit[1] ?? hit[2]}`, rel);
     for (const hit of code.matchAll(CONFIG_READ)) add(`config:${hit[1]}`, rel);
+    // 方括号形态单独扫（保留字符串的那份）：注释已被剥掉，不会把死开关洗白。
+    for (const hit of stripCommentsKeepStrings(raw).matchAll(ENV_BRACKET)) add(`env:${hit[1]}`, rel);
   }
   const problems = [];
   // 1) 代码读了但没登记

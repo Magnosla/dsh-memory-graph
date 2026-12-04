@@ -38,8 +38,8 @@ export function createSearchTool({ defineTool, formatResults, ledger, recall, us
       schema: { type: "object" },
       render: (_args, value) => [{ type: "text", text: formatResults(value) }],
     },
-    async execute(args, ctx) {
-      const sessionId = ctx?.sessionId;
+    async execute(args, port) {
+      const sessionId = port?.sessionId;
       return ledger.serial(async () => {
         ledger.requireLoaded();
         // 只收有限数字（2026-12-02）：NaN/字符串以前被兜成默认 10 条，调用方以为参数生效了。

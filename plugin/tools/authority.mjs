@@ -7,13 +7,12 @@ import { authoritySource, authorityText } from "../lib/authority.mjs";
 export function createAuthorityTool({ defineTool, manifestPath }) {
   return defineTool({
     name: "memory_authority",
-    description:
-      "读记忆架构的权威区（边界 / 五层结构 / 冲突裁决）。只在需要判断「这条记忆放哪一层」「规则冲突谁优先」，或要改总则/协议前调用；平时不用，也不要拿它代替记忆检索。",
+    description: "读权威区：边界、五层、裁决；判断「放哪层」或改规则前用，平时不用。",
     parameters: {
       section: {
         type: "string",
         enum: ["一", "二", "三"],
-        description: "只取一节：一（边界与权限）/ 二（五层结构）/ 三（冲突裁决）。省略给全文。",
+        description: "一（边界）/ 二（结构）/ 三（裁决）；省略给全文。",
       },
     },
     output: {

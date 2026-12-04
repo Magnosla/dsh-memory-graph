@@ -4,7 +4,7 @@
 // 不拥有：节点表与写序（ledger）、相似度打分（recall.similar，由注入提供）、
 //         工具 schema 与渲染（tools/relations.mjs）、落盘（ledger.append/mutate）。
 // 依赖：lib/links 的类型与顺序、注入的 ledger 与 recall。
-import { LINK_TYPES, LINK_ORDER } from "../lib/links.mjs";
+import { LINK_TYPES, LINK_ORDER, linkEndpointProblem } from "../lib/links.mjs";
 
 export function createRelations({ ledger, recall }) {
   /** 扇出连边：先收集、最后落一次盘（N 条边不该写 N 次整图）。 */
@@ -21,8 +21,9 @@ export function createRelations({ ledger, recall }) {
           `未知的关系类型：${type || "(空)"}。可用：${LINK_TYPES.join(" | ")}（supersedes 由 memory_write 自动产生，不手工连）。`,
         );
       }
-      if (fromNode.status !== "active") {
-        throw new Error(`${from} 当前不是 active：关系只接在活结论之间。`);
+      const fromProblem = linkEndpointProblem(fromNode);
+      if (fromProblem !== null) {
+        throw new Error(`${from} 当前不是 active（${fromProblem}）：关系只接在活结论之间。`);
       }
       if (!Array.isArray(args.targets)) {
         throw new Error(`targets 必须是字符串数组；收到 ${JSON.stringify(args.targets)}。`);
@@ -50,9 +51,10 @@ export function createRelations({ ledger, recall }) {
           continue;
         }
         // 关系只接在活结论之间：连到已归档＝立刻死纤维；连到被取代＝连了个过时的结论。
-        const status = target.status;
-        if (status !== "active") {
-          rejected.push({ id: to, reason: status === "superseded" ? "已被取代" : "已归档" });
+        // 判据只有一份（lib/links.mjs）：器官提交层（含 STALE 重放）跑的是同一个函数。
+        const targetProblem = linkEndpointProblem(target);
+        if (targetProblem !== null) {
+          rejected.push({ id: to, reason: targetProblem });
           continue;
         }
         const source = fromNode;

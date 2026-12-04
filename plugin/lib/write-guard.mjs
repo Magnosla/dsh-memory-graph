@@ -118,6 +118,8 @@ export function createWriteGuard({
   const reads = new Map();
   // agent + 归一化路径 → { mtimeMs, size }：本会话成功写下的文件（写 = 知道全文）。
   const writes = new Map();
+  // agent + 归一化路径 → 最近一次 read 登记的窗口：read 失败时要按这次调用撤回它（2026-12-04）。
+  const lastWindows = new Map();
   // 相对路径的基准＝工作区根（插件是 workspace\_AI协作区\记忆系统\plugin，往上是三层；
   // `pluginDir/../..` 是 `_AI协作区`，不是工作区根）。归一实现在 lib/guard-path.mjs，
   // 五处守卫共用一份——否则「同一份参数，一个守卫检查了、另一个静默跳过」。
@@ -159,6 +161,7 @@ export function createWriteGuard({
       } else {
         prev.windows.push(window);
       }
+      lastWindows.set(key, window);
     } catch {
       // 文件不在或 stat 不了：不记；write 侧按「没读过」拒。
     }
@@ -215,7 +218,10 @@ export function createWriteGuard({
     if (base === PATCH_FILE) {
       return `不写 ${PATCH_FILE}：插件组合由 profile 管。要重载，跑 node gate.mjs（绿了会自动重载）；急用可 node plugin\\reload.mjs。`;
     }
-    if (base === "package.json" && !insidePlugin(target)) {
+    // 2026-12-04 审计：判据原来只看「不在插件树」，任意别的项目的 package.json 也被拒、
+    // 话术却说 profile。收窄到真正的 profile 路径（与 edit 分支共用 PROFILE_RE 这一份判据）；
+    // 仍是「所有 profile」而不是「当前 profile」——别退回到 2026-12-02 撤掉的那种更窄写法。
+    if (base === "package.json" && PROFILE_RE.test(target) && !insidePlugin(target)) {
       return "不写 profile 的 package.json：依赖与安装只放插件自己的清单。";
     }
     if (!exists(target)) return undefined;
@@ -260,6 +266,33 @@ export function createWriteGuard({
       return `write 覆写被拒：${target} 的第 ${gap} 行没读到（全文 ${total} 行）。把缺的那段读完再写，或改用 edit。`;
     }
     return undefined;
+  };
+
+  /**
+   * 撤掉一次失败的 read 登记的窗口（2026-12-04 审计）：read 的窗口在 pre-tool 就登记了，
+   * 执行报错（isError）时文件其实没读到——不清掉，一次失败读就能把盲写放行。
+   * 只撤这一次调用登记的窗口；同 key 上别的成功读照旧（读两段只失败一段，另一段仍然算数）。
+   */
+  guard.dropRead = function dropRead(execution) {
+    try {
+      const args = parseArgs(execution?.arguments);
+      if (args === undefined) return;
+      const raw = filePathOf(args).trim();
+      if (raw === "") return;
+      const target = targetOf(raw);
+      if (target === null) return;
+      const key = keyOf(execution, target);
+      const window = lastWindows.get(key);
+      lastWindows.delete(key);
+      if (window === undefined) return;
+      const entry = reads.get(key);
+      if (entry === undefined) return;
+      const at = entry.windows.indexOf(window);
+      if (at >= 0) entry.windows.splice(at, 1);
+      if (entry.windows.length === 0) reads.delete(key);
+    } catch {
+      // 撤不掉就留着：宁可下一次多拒一次，也不放行没读过的覆写。
+    }
   };
 
   guard.noteWritten = noteWritten;

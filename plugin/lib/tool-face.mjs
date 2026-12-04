@@ -29,7 +29,8 @@ export const TOOL_FACE = [
   { name: "memory_restore", maintenance: true, requiresRecall: true },
   { name: "memory_set_area", maintenance: true, requiresRecall: true },
   { name: "memory_retitle", maintenance: true, requiresRecall: true },
-  { name: "memory_authority", maintenance: true, requiresRecall: false },
+  // 2026-12-04：权威区按需读的唯一通道，必须常驻——注入里那句「先调 memory_authority」不能指向不存在的工具。
+  { name: "memory_authority", maintenance: false, requiresRecall: false },
 ];
 
 const pick = (predicate) => TOOL_FACE.filter(predicate).map((tool) => tool.name);

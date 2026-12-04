@@ -16,8 +16,8 @@ export function createReviewTool({ defineTool, review }) {
         },
       ],
     },
-    async execute(_args, ctx) {
-      const sessionId = String(ctx?.sessionId ?? "").trim();
+    async execute(_args, port) {
+      const sessionId = String(port?.sessionId ?? "").trim();
       if (sessionId === "") throw new Error("memory_review 需要会话 id。");
       return review.add(sessionId);
     },

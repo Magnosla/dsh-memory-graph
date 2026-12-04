@@ -18,8 +18,10 @@ export function createReviewRequests({ path, now = () => new Date().toISOString(
     let raw;
     try {
       raw = readText(path);
-    } catch {
-      broken = false; // 文件不存在＝还没有人点过回顾，这是正常态
+    } catch (error) {
+      // 只有「文件不存在」是正常态；读不了（编码/权限/占用）必须留信号，
+      // 否则坏文件会被当空、下一次 save 直接覆盖掉原文（2026-12-04）。
+      broken = error?.code !== "ENOENT";
       return [];
     }
     try {

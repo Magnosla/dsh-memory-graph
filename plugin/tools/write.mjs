@@ -82,7 +82,7 @@ export function createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write,
         ];
       },
     },
-    async execute(args, ctx) {
+    async execute(args, port) {
       return ledger.serial(async () => {
         ledger.requireLoaded();
         // schema 只是声明，不是运行时保证（手册 §3⑤）：形状校验留在适配器，业务在校验器官。
@@ -108,7 +108,7 @@ export function createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write,
         }
         const result = await write.apply(args);
         if (result.status === "duplicate") return result;
-        const sessionId = ctx?.sessionId;
+        const sessionId = port?.sessionId;
         if (sessionId !== undefined) usage.noteWrite(sessionId);
         return {
           status: "created",

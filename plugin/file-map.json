@@ -71,7 +71,7 @@
   "lib/tool-face.mjs": "（自动）工具面：每个工具的名字、是否维护工具、是否要求本回合检索过——唯一出处。",
   "lib/turn-kind-features.mjs": "（自动）本轮类型的共享特征：训练脚本与（未来的）模型推理必须用同一份，否则模型不可用。",
   "lib/turn-kind.mjs": "（自动）本轮类型分类器（确定性、零依赖）。只做「提示」，最终判断仍由模型做。",
-  "lib/upgrade.mjs": "（自动）升级检查的清单：静态四项 + 三件实机。数据在这里，gate --upgrade 只负责跑与打印。",
+  "lib/upgrade.mjs": "（自动）升级检查的清单：静态四项 + 四件实机。数据在这里，gate --upgrade 只负责跑与打印。",
   "lib/verify/baseline.mjs": "（自动）基线的来路（2026-11-22 用户定：不再靠人记得「先跑 gate」）。",
   "lib/verify/catalog.mjs": "（自动）断言与变异清单的单一可见处（2026-11-22 批 2）：把 selftest 文本解析成断言名与「期望名 → suite」。",
   "lib/verify/expects.mjs": "（自动）变异 expect 名的静态核对（2026-11-25）：默认链路不跑变异时，expect 写错名（或断言被改名）无人发现。",

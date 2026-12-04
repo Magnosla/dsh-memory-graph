@@ -71,3 +71,6 @@ console.log(
     2,
   ),
 );
+
+// 2026-12-04：gate --upgrade 拿退出码判定，旧实现恒 0——missing/truncated 等于「检查了但什么都没把住」。
+if (report.error || report.missing || report.truncated) process.exitCode = 1;

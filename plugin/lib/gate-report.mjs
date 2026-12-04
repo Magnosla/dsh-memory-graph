@@ -12,48 +12,11 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { readText } from "./text-io.mjs";
 import { catalog } from "./verify/catalog.mjs";
+import { mutationObjects } from "./mutation-table.mjs";
 import { expectProblems } from "./verify/expects.mjs";
 import { MUTATION_TIMEOUT_MS, VERIFY_TIMEOUT_MS, timedOut } from "./verify/timeouts.mjs";
 
 /** 静态核变异 expect 名：默认链路不跑变异时，写错名（或断言被改名）无人发现。只核「名字真实存在」。 */
-/**
- * 从变异表源码里取出所有 `{"name":"M…"}` 对象（按括号配平扫，不在行尾切）。
- * 2026-12-02（C-9）：原实现按「行」解析——同一行写两条变异时只有第一条能解析，第二条
- * 被静默丢掉（M109/M110 就是这样：110 从来没被这道闸核过）。行切分与「表可以一行多条」不符。
- */
-function mutationObjects(text) {
-  const start = '{"name":"M';
-  const out = [];
-  let i = text.indexOf(start);
-  while (i >= 0) {
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    let end = -1;
-    for (let j = i; j < text.length; j += 1) {
-      const ch = text[j];
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (ch === "\\") escaped = true;
-        else if (ch === '"') inString = false;
-        continue;
-      }
-      if (ch === '"') inString = true;
-      else if (ch === "{") depth += 1;
-      else if (ch === "}") {
-        depth -= 1;
-        if (depth === 0) {
-          end = j;
-          break;
-        }
-      }
-    }
-    if (end < 0) break;
-    out.push(text.slice(i, end + 1));
-    i = text.indexOf(start, end + 1);
-  }
-  return out;
-}
 
 /** 静态核变异 expect 名：默认链路不跑变异时，写错名（或断言被改名）无人发现。只核「名字真实存在」。 */
 export function expectNameProblems(pluginDir, selftestOutPath) {
@@ -75,6 +38,11 @@ export function expectNameProblems(pluginDir, selftestOutPath) {
   // 2026-12-02（C-9）：没有哨兵时，格式一漂移就解析出 0 条，这道闸返回空 = 静默变绿。
   if (objects.length > 0 && mutations.length !== objects.length) {
     return [`变异表解析不出：${objects.length} 个像变异对象的块，只解析出 ${mutations.length} 条（格式漂移会让 expect 核对静默失效）`];
+  }
+  // 起点标记漂移（`{"name": "M…"` 多个空格）时 objects 为空、上一道哨兵不成立 → 静默绿（2026-12-04）。
+  const anchors = (table.match(/\bname\s*:\s*"M\d+/g) ?? []).length;
+  if (anchors > 0 && objects.length !== anchors) {
+    return [`变异表起点标记漂移：${anchors} 个 name 字段只识别出 ${objects.length} 个对象（格式漂移会让 expect 核对静默失效）`];
   }
   let assertions = [];
   try {

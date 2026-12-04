@@ -18,7 +18,10 @@ export const LABEL_TO_KIND = Object.fromEntries(
   Object.entries(KIND_LABELS).map(([id, label]) => [label, id]),
 );
 
-/** 把标签或 id 归一成 id；不认识就返回 undefined。 */
+/** 把标签或 id 归一成 id；不认识就返回 undefined。
+ *  2026-12-04 已核「原型链不设防」不成立：`kindOf("toString")` 确实走原型链返回 "toString"，
+ *  但唯一调用方 organs/turn-kind.mjs 的入参来自 `验证型|决策型|产出型|发散型` 闭合标签
+ *  （CORRECTION_ALL_RE），传不到内建名。加 Object.hasOwn 属防御，不是修 bug。 */
 export function kindOf(value) {
   const text = String(value ?? "");
   return KIND_LABELS[text] !== undefined ? text : LABEL_TO_KIND[text];

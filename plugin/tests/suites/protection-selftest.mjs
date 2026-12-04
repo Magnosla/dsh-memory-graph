@@ -99,6 +99,13 @@ export async function run() {
     check("pwsh 守卫：mv 首次警告", typeof pwshCall("mv a.md b.md") === "string");
     check("pwsh 守卫：mv 第二次放行", pwshCall("mv a.md b.md") === undefined);
     check("pwsh 守卫：改过字样的命令重新警告", typeof pwshCall("Remove-Item x.md -Force") === "string");
+    // 2026-12-04 审计：二次确认键带 agent 维度——A 确认过的删除不能替 B 也确认。
+    const asAgent = (agentId) => (command) => pwsh({ name: "pwsh", arguments: { command }, agent: { id: agentId } });
+    const agentA = asAgent("agent-a");
+    const agentB = asAgent("agent-b");
+    check("删除确认：A 首次警告", typeof agentA("Remove-Item y.md") === "string");
+    check("删除确认：A 二次放行", agentA("Remove-Item y.md") === undefined);
+    check("删除确认：B 的同一条仍要警告", typeof agentB("Remove-Item y.md") === "string");
     // 2026-12-02：命令位置补「赋值号」；硬规则先于删除确认（混合命令不再有逃生口）。
     check("pwsh 守卫：赋值位置也拦 Get-Content", typeof pwshCall("$c = Get-Content a.md") === "string");
     check(
@@ -110,6 +117,8 @@ export async function run() {
     // 2026-12-02（G-4）：5.1 的别名漏登记 = 名单自述「能列完」是假的。
     check("pwsh 守卫：clc（Clear-Content 别名）被拒", typeof pwshCall("clc a.md") === "string");
     check("pwsh 守卫：ipcsv 被拒", typeof pwshCall("ipcsv a.csv") === "string");
+    // 2026-12-04 审计：`fc` 在 5.1 是 Format-Custom 的别名（格式化输出，不是文件 IO），撤出 TEXT_IO。
+    check("pwsh 守卫：fc（Format-Custom 别名）放行", pwshCall("fc a.md") === undefined);
     // 2026-12-02（G-5）：`& '命令名'` 带引号时，两道闸都不要漏。
     check("pwsh 守卫：引号名 Get-Content 被拒", typeof pwshCall("& 'Get-Content' a.md") === "string");
     check("pwsh 守卫：引号名 Remove-Item 首次警告", typeof pwshCall("& 'Remove-Item' a.md") === "string");

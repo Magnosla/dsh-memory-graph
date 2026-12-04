@@ -8,12 +8,16 @@ import { check, freshRoot, makeHarness, PLUGIN, runEach, testId } from "../harne
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLedger } from "../../organs/ledger.mjs";
+import { parseGraph, serializeGraph } from "../../lib/graph-file.mjs";
+import { writeTextAtomicChecked } from "../../lib/atomic.mjs";
 
 const TS = "2026-11-14T00:00:00.000Z";
 
@@ -565,6 +569,115 @@ async function testExternalWriterNotOverwritten() {
   }
 }
 
+async function testReplayRechecksLinkTarget() {
+  // 2026-12-04（审计·批 3）：STALE 重放原先只重放 op、不重跑域前置。别的会话在两次提交之间
+  // 把目标归档时，重放会落一条指向死纤维的边（已隔离复现）。现在提交层跑同一份端点判据。
+  const root = freshRoot("replay-link-target");
+  try {
+    const graphPath = join(root, "graph.json");
+    const ledger = freshLedger(root);
+    ledger.load();
+    await appendWrite(ledger, node(testId("m_src")));
+    await appendWrite(ledger, node(testId("m_dst")));
+    // 模拟另一个写者在读入之后把目标归档：直接改盘（owner 仍是本进程），下一次写会先撞 STALE。
+    const data = parseGraph(readFileSync(graphPath, "utf8"));
+    data.nodes.find((item) => item.id === testId("m_dst")).status = "archived";
+    writeFileSync(graphPath, serializeGraph(data), "utf8");
+
+    let message = "";
+    try {
+      await ledger.append({ t: "link", from: testId("m_src"), to: testId("m_dst"), type: "related_to" });
+    } catch (error) {
+      message = String(error?.message ?? error);
+    }
+    check("重放时目标已被归档：整批拒", message.includes("不可连") && message.includes("已归档"), message);
+    const after = parseGraph(readFileSync(graphPath, "utf8"));
+    const src = after.nodes.find((item) => item.id === testId("m_src"));
+    check(
+      "被拒的边没有落盘",
+      !(Array.isArray(src?.edges) ? src.edges : []).some((edge) => edge.to === testId("m_dst")),
+      JSON.stringify(src?.edges ?? []),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testOwnerRefusesSecondWriter() {
+  // 2026-12-04（审计·批 3）：两个 DSH 会话写同一个 data 目录时，sha 校验挡不住双写窗口；
+  // 活着的写者是别人时，本实例必须显式拒绝，而不是默默写。
+  const root = freshRoot("owner-busy");
+  try {
+    const ledger = createLedger({ graphPath: join(root, "graph.json"), now: () => TS, isAlive: () => true });
+    ledger.load();
+    writeFileSync(
+      join(root, "graph.owner"),
+      `${JSON.stringify({ pid: 4242, token: "other-session", startedAt: TS })}\n`,
+      "utf8",
+    );
+    let message = "";
+    try {
+      await appendWrite(ledger, node(testId("m_blocked")));
+    } catch (error) {
+      message = String(error?.message ?? error);
+    }
+    check("另一个活写者持有写权时拒绝写入", message.includes("另一个 DSH 会话"), message);
+    check("被拒时图里没有新节点", ledger.get(testId("m_blocked")) === undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testOwnerTakeoverWhenWriterDead() {
+  // 崩溃的写者不该把库永久锁死：pid 已死 → 后来者接管（并重载磁盘状态再写）。
+  const root = freshRoot("owner-takeover");
+  try {
+    const ledger = createLedger({ graphPath: join(root, "graph.json"), now: () => TS, isAlive: () => false });
+    ledger.load();
+    writeFileSync(
+      join(root, "graph.owner"),
+      `${JSON.stringify({ pid: 4242, token: "stale-session", startedAt: TS })}\n`,
+      "utf8",
+    );
+    await appendWrite(ledger, node(testId("m_after_takeover")));
+    const owner = JSON.parse(readFileSync(join(root, "graph.owner"), "utf8"));
+    check("死写者的写权被接管", owner.pid === process.pid && owner.token !== "stale-session", JSON.stringify(owner));
+    check("接管后写入落盘", ledger.get(testId("m_after_takeover")) !== undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testShapeGuards() {
+  // 2026-12-04（审计·批 5）：形状错就明确拒，别在深处抛 TypeError 或静默写成空数组。
+  let serializeMessage = "";
+  try {
+    serializeGraph({ nodes: "not-an-array", areas: { defs: {}, removed: [] } });
+  } catch (error) {
+    serializeMessage = String(error?.message ?? error);
+  }
+  check("serializeGraph 拒绝非数组 nodes", serializeMessage.includes("nodes 必须是数组"), serializeMessage);
+
+  const dir = mkdtempSync(join(tmpdir(), "memory-atomic-sha-"));
+  try {
+    let atomicCode = "";
+    let atomicMessage = "";
+    try {
+      writeTextAtomicChecked(join(dir, "a.md"), "x", undefined);
+    } catch (error) {
+      atomicCode = String(error?.code ?? "");
+      atomicMessage = String(error?.message ?? error);
+    }
+    check(
+      "expectedSha 缺失按 STALE_FILE 报（不是 TypeError）",
+      atomicCode === "STALE_FILE" && atomicMessage.includes("基准"),
+      `${atomicCode} ${atomicMessage}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export const covers = ["organs/ledger.mjs", "lib/graph-file.mjs", "lib/model.mjs", "lib/atomic.mjs"];
 
 export async function run() {
@@ -583,5 +696,9 @@ export async function run() {
     ["testVersionGuard", testVersionGuard],
     ["testBatchMutation", testBatchMutation],
     ["testExternalWriterNotOverwritten", testExternalWriterNotOverwritten],
+    ["testReplayRechecksLinkTarget", testReplayRechecksLinkTarget],
+    ["testOwnerRefusesSecondWriter", testOwnerRefusesSecondWriter],
+    ["testOwnerTakeoverWhenWriterDead", testOwnerTakeoverWhenWriterDead],
+    ["testShapeGuards", testShapeGuards],
   ]);
 }

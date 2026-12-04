@@ -59,7 +59,8 @@ export function decide({
     };
   }
   // 0 条 = 这次改动没有任何变异在验证它。静默通过比跑全量糟（2026-11-22 真发生：gate 绿、0/306）。
-  if (selectedCount === 0 && allowFull !== null) {
+  // 空串（`--allow-full=`）不算承认：打印理由就是记录，没理由等于没记录（2026-12-04）。
+  if (selectedCount === 0 && allowFull !== null && allowFull.trim() !== "") {
     return { stop: false, code: 0, message: "", acknowledged: `空选中已承认：${allowFull}` };
   }
   // 改了变异表却一条都没选中：先分清「算不出」与「条目没变」。

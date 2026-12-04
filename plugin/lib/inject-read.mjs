@@ -31,8 +31,9 @@ export function capOf(entry) {
 export function readManifest(manifestPath) {
   try {
     return { ok: true, manifest: readJson(manifestPath) };
-  } catch {
-    return { ok: false, manifest: null };
+  } catch (error) {
+    // 2026-12-04：带上原因——编码/权限问题被说成「读不到路径」正是 text-io 要避免的误诊。
+    return { ok: false, manifest: null, reason: String(error?.message ?? error).slice(0, 120) };
   }
 }
 
@@ -49,7 +50,18 @@ export function readSource(entry, label, title = label) {
   try {
     const raw = readText(entry.path).trim();
     return { label, title, path: entry.path, raw, chars: raw.length, cap, overCap: raw.length > cap, missing: false };
-  } catch {
-    return { label, title, path: entry.path, raw: "", chars: 0, cap, overCap: false, missing: true };
+  } catch (error) {
+    return {
+      label,
+      title,
+      path: entry.path,
+      raw: "",
+      chars: 0,
+      cap,
+      overCap: false,
+      missing: true,
+      // 2026-12-04：带出原因（编码/权限），别一律说成「读不到」。
+      reason: String(error?.message ?? error).slice(0, 120),
+    };
   }
 }

@@ -90,6 +90,13 @@ if (CHECK) {
   if (result.uncovered.length > 0) problems.push(`§2 文件地图漏了：\n- ${result.uncovered.join("\n- ")}`);
   // 双向：多了的条目（文件已不存在）同样算错。单向对账只能发现"少"，发现不了"删了没清"。
   if (result.stale.length > 0) problems.push(`§2 文件地图多了（文件已不存在）：\n- ${result.stale.join("\n- ")}`);
+  // 2026-12-04 审计：「（自动）」角色与文件头注释不一致时，--check 原先只改首行注释仍报绿。
+  const mapPlan = docSync.autofillPlan();
+  if (mapPlan.refreshed.length > 0) {
+    problems.push(
+      `§2 文件地图可刷新 ${mapPlan.refreshed.length} 条「（自动）」角色（文件头注释改过但地图没跟；跑 node plugin\\sync-docs.mjs）`,
+    );
+  }
   const docs = collectDocs(dirname(DOC));
   const { errors, warnings } = checkDocs(docs);
   if (errors.length > 0) problems.push(`文档策略错误：\n- ${errors.join("\n- ")}`);

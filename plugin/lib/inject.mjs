@@ -14,12 +14,15 @@ import { DEFAULT_BUDGET } from "./limits.mjs";
 export const AUTHORITY_TITLE = "权威区（始终在场，不进图，不衰减）";
 
 /** 缺失提示：整份注入里只有这一处生成这句话。 */
-export function missingText(label, path) {
-  return `【${label}缺失】读不到 ${path}。规则不在上下文里，涉及边界时先停下确认。`;
+export function missingText(label, path, reason = "") {
+  // 2026-12-04：只写文件名不写绝对路径——入口基的哈希会随调用方给的 root 变，临时 root 让哈希恒不同；
+  // 原因也拼进来（编码/权限），别把读失败一律说成「路径不对」。
+  const shown = String(path ?? "").replace(/\\/g, "/").split("/").pop() || "(未知路径)";
+  return `【${label}缺失】读不到 ${shown}${reason ? `（${reason}）` : ""}。规则不在上下文里，涉及边界时先停下确认。`;
 }
 
 function renderSource(source) {
-  if (source.missing) return missingText(source.label, source.path);
+  if (source.missing) return missingText(source.label, source.path, source.reason ?? "");
   if (source.overCap) return `${source.raw.slice(0, source.cap)}\n…（截断：超出单文件预算）`;
   return source.raw;
 }
@@ -49,11 +52,11 @@ export function composeSources({ protocol, files, authorityTitle = AUTHORITY_TIT
 }
 
 /** 清单本身读不到：协议与权威区都缺，两处文案都在这里生成。 */
-export function composeMissing(manifestPath) {
+export function composeMissing(manifestPath, reason = "") {
   return {
-    protocol: missingText("协议", manifestPath),
+    protocol: missingText("协议", manifestPath, reason),
     authorityTitle: AUTHORITY_TITLE,
-    authority: missingText("权威区", manifestPath),
+    authority: missingText("权威区", manifestPath, reason),
     budget: DEFAULT_BUDGET,
     missing: ["协议", "权威区"],
   };

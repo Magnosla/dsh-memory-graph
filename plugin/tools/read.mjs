@@ -42,8 +42,8 @@ export function createReadTool({ defineTool, formatNode, ledger, usage }) {
           },
         ],
     },
-    async execute(args, ctx) {
-      const sessionId = ctx?.sessionId;
+    async execute(args, port) {
+      const sessionId = port?.sessionId;
       return ledger.serial(async () => {
         ledger.requireLoaded();
         const id = String(args.id ?? "").trim();

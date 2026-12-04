@@ -65,6 +65,11 @@ export function validateGraph(graph) {
     if (node.area !== undefined && (!Array.isArray(node.area) || node.area.some((a) => !isText(a)))) {
       problems.push(`${at}（${node.id ?? "?"}）的 area 不是字符串数组`);
     }
+    // 2026-12-04 审计（批 5）：edges 非数组时原先在 .entries() 上抛 TypeError（area 有检查它没有）。
+    if (node.edges !== undefined && !Array.isArray(node.edges)) {
+      problems.push(`${at}（${node.id ?? "?"}）的 edges 不是数组`);
+      continue;
+    }
     for (const [edgeIndex, edge] of (node.edges ?? []).entries()) {
       const where = `${at}（${node.id ?? "?"}）.edges[${edgeIndex}]`;
       if (!edge || !isText(edge.to)) problems.push(`${where} 的 to 为空`);
@@ -91,7 +96,7 @@ export function validateGraph(graph) {
   }
   // 断边也在这里查：关系指向一个不存在的节点时，召回与展开都只是安静地少一条。
   for (const node of graph.nodes) {
-    for (const [edgeIndex, edge] of (node.edges ?? []).entries()) {
+    for (const [edgeIndex, edge] of (Array.isArray(node?.edges) ? node.edges : []).entries()) {
       if (isText(edge?.to) && !ids.has(edge.to)) {
         problems.push(`nodes（${node.id ?? "?"}）.edges[${edgeIndex}] 指向不存在的 id：${edge.to}`);
       }

@@ -12,15 +12,50 @@
  * 但表仍是 tests/mutate-check.mjs 里的字面量——这里只读文本，不另存一份数据。
  * 坏行跳过：与表差分同口径（坏行由预检报，不在这里崩）。
  */
+/** 从变异表源码里取出所有 `{"name":"M…"}` 对象：按括号配平扫，不按行切（一行两条是合法写法）。 */
+export function mutationObjects(text) {
+  const source = String(text ?? "");
+  const start = '{"name":"M';
+  const out = [];
+  let i = source.indexOf(start);
+  while (i >= 0) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let j = i; j < source.length; j += 1) {
+      const ch = source[j];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end < 0) break;
+    out.push(source.slice(i, end + 1));
+    i = source.indexOf(start, end + 1);
+  }
+  return out;
+}
+
 export function parseMutationTable(text) {
   const out = [];
-  for (const line of String(text ?? "").split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('{"name"')) continue;
+  // 2026-12-04：改用括号配平扫描——旧实现按行解析，一行写两条时整行丢弃（M109/M110 就在同一行）。
+  for (const raw of mutationObjects(text)) {
     try {
-      out.push(JSON.parse(trimmed.replace(/,$/, "")));
+      out.push(JSON.parse(raw));
     } catch {
-      // 坏行跳过。
+      // 坏对象跳过（由预检报）。
     }
   }
   return out;
@@ -95,6 +130,8 @@ export function tableDiff(mutations, oldText, parse = parseMutationTable) {
  * 遇到这种情况就把被测逻辑搬进 lib（M77 的样板），而不是留在 tests/。
  */
 export function invalidMutationTargets(mutations) {
+  // 2026-12-04 已核「缺 file 默认 index.js = 默认放行」不成立：与 tests/mutate-check.mjs 的
+  // `m.file ?? "index.js"` 同口径；真缺 file 时锚点预检会去 index.js 找 old，找不到就按坏锚点退出。
   const bad = [];
   for (const m of mutations) {
     const file = typeof m.file === "string" && m.file.length > 0 ? m.file : "index.js";

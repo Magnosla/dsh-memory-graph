@@ -22,9 +22,19 @@ export function bumpPackageVersion(text, version) {
   return { ok: true, text: raw.replace(/"version"\s*:\s*"[^"]+"/, `"version": "${version}"`) };
 }
 
-/** locale：只替换描述里第一个 vX.Y.Z，其余文字不动。 */
+/** locale：只替换 meta.description 里的 vX.Y.Z，标题/其它字段里出现的版本号不动。 */
 export function bumpLocaleVersion(text, version) {
   const raw = String(text ?? "");
-  if (!/v\d+\.\d+\.\d+/.test(raw)) return { ok: false, error: "描述里找不到 vX.Y.Z" };
-  return { ok: true, text: raw.replace(/v\d+\.\d+\.\d+/, `v${version}`) };
+  // 2026-12-04 审计：原先替换全文第一个 vX.Y.Z——标题里带版本号时改错地方。
+  const pattern = /("description"\s*:\s*"(?:[^"\\]|\\.)*?)v\d+\.\d+\.\d+/;
+  if (!pattern.test(raw)) return { ok: false, error: "description 里找不到 vX.Y.Z" };
+  return { ok: true, text: raw.replace(pattern, `$1v${version}`) };
+}
+
+/** 发版日期：YYYY-MM-DD 且是真实日历日（2026-12-04：原先 `--date` 拼错会静默用默认日期）。 */
+export function validDate(text) {
+  const raw = String(text ?? "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const at = new Date(`${raw}T00:00:00Z`);
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === raw;
 }

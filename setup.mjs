@@ -1,12 +1,14 @@
 // 一次性初始化：建 data/ 下的空图、区种子与注入清单。
 // 已存在的文件一律跳过——重复跑不会覆盖你的记忆。
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const MEMORY = join(ROOT, "data", "memory");
-const DIARY = join(ROOT, "data", "diary");
+// 2026-12-04：数据根可用 DSH_MEMORY_DATA 覆盖（与插件同一个变量），相对路径按 cwd 解析成绝对路径。
+const DATA = process.env.DSH_MEMORY_DATA?.trim() ? resolve(process.env.DSH_MEMORY_DATA.trim()) : join(ROOT, "data");
+const MEMORY = join(DATA, "memory");
+const DIARY = join(DATA, "diary");
 
 mkdirSync(MEMORY, { recursive: true });
 mkdirSync(DIARY, { recursive: true });
@@ -69,8 +71,8 @@ writeIfMissing(join(DIARY, "index.jsonl"), "");
 
 console.log(`
 完成。下一步：
-  1. 在 DSH profile 的 package.json 里加依赖：  "dsh-memory-graph": "link:<本仓库绝对路径>"
+  1. 在 DSH profile 的 package.json 里加依赖：  "dsh-memory-graph": "link:<本仓库绝对路径>/plugin"
      并把它加进 dsh.profile.bundles。
   2. 重启 DSH（或新开会话）让插件加载。
-  3. 数据目录默认为本仓库的 data/；想放别处就设环境变量 DSH_MEMORY_DATA。
+  3. 数据目录：${DATA}（默认为本仓库的 data/；想放别处就设环境变量 DSH_MEMORY_DATA）。
 `);

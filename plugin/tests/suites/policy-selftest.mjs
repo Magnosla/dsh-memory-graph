@@ -66,12 +66,18 @@ export async function run() {
   check("不写 cordis.patch.yml", (write("C:\\profile\\cordis.patch.yml") ?? "").includes("不写 cordis.patch.yml"), "");
   check(
     "不写 profile 的 package.json",
-    (write("C:\\profile\\package.json") ?? "").includes("profile 的 package.json"),
+    (write("C:\\Users\\u\\.dsh\\profiles\\desktop\\package.json") ?? "").includes("profile 的 package.json"),
     "",
   );
   check(
     "插件自己的 package.json 不算 profile",
     !(write(join(PLUGIN, "package.json")) ?? "").includes("profile 的 package.json"),
+    "",
+  );
+  // 2026-12-04 审计：判据收窄到 PROFILE_RE——别的项目的 package.json 不该被这条拒。
+  check(
+    "别的项目的 package.json 不受 profile 规则管",
+    !(write("C:\\work\\proj\\package.json") ?? "").includes("profile 的 package.json"),
     "",
   );
 
@@ -369,6 +375,15 @@ export async function run() {
     nodes: [{ id: A, key: "k", summary: "s", kind: "fact", edges: [{ to: B, type: "related_to" }] }],
   });
   check("关系指向不存在的 id 会被点出来", dangling.some((p) => p.includes("不存在")), dangling.join("；"));
+  const badEdges = validateGraph({
+    version: 1,
+    nodes: [{ id: A, key: "k", summary: "s", kind: "fact", edges: { not: "array" } }],
+  });
+  check(
+    "edges 非数组会被点出来（不再是 TypeError）",
+    badEdges.some((p) => p.includes("edges 不是数组")),
+    badEdges.join("；"),
+  );
 
   // 5. 原子写原语的白名单：谁 import 了 lib/atomic.mjs，就必须在名单里。
   // 只看 import 语句，不看注释里提到它的路径——否则文档里的路径也算"消费者"。
@@ -469,6 +484,13 @@ export async function run() {
     { rel: "手册.md", text: "见 架构 D1。\n见 架构 D9" + "9。\n" },
   ]);
   check("引用解析能抓住不存在的决策", refsD.length === 1 && refsD[0].includes("D99"), refsD.join("；"));
+
+  // 2026-12-04 审计：`手册 \`§5\``（名字 + 空格 + 反引号）原先落进 BARE_RE 报「本文件 §5 不存在」的假错。
+  const spacedRef = checkRefs([
+    { rel: "手册.md", text: "## 5. x\n" },
+    { rel: "架构.md", text: "见 手册 `§5`。\n" },
+  ]);
+  check("名字与反引号之间有空格也算引用", spacedRef.length === 0, spacedRef.join("；"));
 
   const realRefs = checkRefs([...collectDocs(join(PLUGIN, "..")), ...collectCode(PLUGIN)]);
   check("真实文档与代码的引用都能解析", realRefs.length === 0, realRefs.slice(0, 5).join("；"));

@@ -15,20 +15,32 @@
 //       计数写入 bump(id, field)；落盘 flush()；生命周期 load/requireLoaded/onAppend/healthLine。
 
 import { existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { fileSha, textSha, writeTextAtomic, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import { readText } from "../lib/text-io.mjs";
 import { KEY_MAX } from "../lib/limits.mjs";
 import { parseGraph, serializeGraph } from "../lib/graph-file.mjs";
 import { successionProblems, validateGraph, validateNode } from "../lib/graph-check.mjs";
 import { coerceStats, keyIndex, normalizeNode } from "../lib/model.mjs";
-import { LINK_ORDER, LINK_TYPES } from "../lib/links.mjs";
+import { LINK_ORDER, LINK_TYPES, linkEndpointProblem } from "../lib/links.mjs";
 import { STATUSES } from "../lib/node-tables.mjs";
 
 const STATUS_SET = new Set(STATUSES);
 const COUNTERS = new Set(["cite", "miss", "touch"]);
 
-export function createLedger({ graphPath, now = () => new Date().toISOString() }) {
+/** 进程是否还活着：kill(pid, 0) 不投递信号，只探存在（EPERM 也算在）。 */
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+export function createLedger({ graphPath, now = () => new Date().toISOString(), isAlive = pidAlive }) {
   const nodes = new Map();
   const byKey = new Map();
   const areaDefs = new Map();
@@ -57,6 +69,9 @@ export function createLedger({ graphPath, now = () => new Date().toISOString() }
   // 拒绝用本进程的整图覆盖它（2026-12-01：migrate/第二个进程写入会被 flush 整份抹掉）。
   let loadedSha = "absent";
   let chain = Promise.resolve();
+  // 单写 owner 的凭据文件（2026-12-04 审计·批 3）。与 graph.json 同目录：同一个 data 目录就是同一个库。
+  const ownerPath = join(dirname(graphPath), "graph.owner");
+  let ownerToken = "";
 
   const subscribers = new Set();
   let notifying = false;
@@ -107,6 +122,55 @@ export function createLedger({ graphPath, now = () => new Date().toISOString() }
     // 主文件已成功提交，恢复警告不再常驻。
     recoveredFromBak = false;
     writeBackFailed = false;
+  }
+
+  // 单写 owner（2026-12-04，审计·批 3）：两个 DSH 会话同时写同一个 data 目录时，sha 校验只挡得住
+  // 「读入后被改过」，挡不住两边都通过校验、再先后 rename 的窗口。写权记在 `<data>/graph.owner`：
+  // { pid, token, startedAt }。结构写前校验：活着的是别人 → 显式拒绝（不是静默重试）；死 pid → 接管。
+  // 它不是 OS 锁——认领与 rename 之间仍有毫秒窗口，兜底仍是 sha 校验 + 写后回读（WRITE_LOST 留痕）。
+  function readOwner() {
+    try {
+      const data = JSON.parse(readText(ownerPath));
+      const pid = Number(data?.pid);
+      if (!Number.isInteger(pid) || pid <= 0) return null;
+      return { pid, token: String(data?.token ?? ""), startedAt: String(data?.startedAt ?? "") };
+    } catch {
+      return null;
+    }
+  }
+
+  function ownerBusyError(owner) {
+    const error = new Error(
+      `另一个 DSH 会话正在写这个记忆库（pid ${owner.pid}，起于 ${owner.startedAt || "未知"}）：本次写入没有执行。` +
+        "同一个库同一时间只允许一个写者——等那个会话结束（或关掉它）再写。读取与检索不受影响。",
+    );
+    error.code = "OWNER_BUSY";
+    return error;
+  }
+
+  /** 结构写前确认写权；发生认领时返回 true（调用方要把内存图重载到磁盘状态）。 */
+  function ensureOwnership() {
+    const current = readOwner();
+    if (current !== null && ownerToken !== "" && current.pid === process.pid && current.token === ownerToken) {
+      return false;
+    }
+    if (current !== null && current.pid !== process.pid && isAlive(current.pid)) {
+      throw ownerBusyError(current);
+    }
+    // 没有 owner、owner 的进程已死、或本进程的新实例（重载/重新 apply）：接管。
+    // 不能信旧内存——上一个写者可能刚写过后就死了，调用方认领后必须重载。
+    const token = randomUUID();
+    writeTextAtomic(ownerPath, `${JSON.stringify({ pid: process.pid, token, startedAt: now() })}\n`, {
+      backup: false,
+    });
+    const back = readOwner();
+    if (back === null || back.token !== token) {
+      const error = new Error("记忆库的写权刚被另一个会话接管（graph.owner 已变）：本次写入没有执行，重跑一次。");
+      error.code = "OWNER_BUSY";
+      throw error;
+    }
+    ownerToken = token;
+    return true;
   }
 
   function applySnapshot(data) {
@@ -384,6 +448,23 @@ export function createLedger({ graphPath, now = () => new Date().toISOString() }
       if (!LINK_TYPES.includes(type)) {
         throw new Error(`${op.t} 的关系类型不在四种关系里：${JSON.stringify(op.type)}`);
       }
+      // 2026-12-04（审计·批 3）：关系端点必须在**提交这一刻**是 active。域里查过一次，但撞 STALE
+      // 后 mutate 会「重载 + 重放」，重放只走这里——别的会话在这期间把目标归档，就会落一条死边。
+      // 判据与域共用 lib/links.mjs 的一份；被拒的是整批（mutate 是原子的），不留半批。
+      if (op.t === "link") {
+        const sourceProblem = linkEndpointProblem(source);
+        if (sourceProblem !== null) {
+          throw new Error(
+            `link 的来源 ${String(op.from)} 此刻不可连（${sourceProblem}）：关系只接在活结论之间。这批没有落盘——可能另一个会话刚改了它，重跑一次。`,
+          );
+        }
+        const targetProblem = linkEndpointProblem(nodes.get(to));
+        if (targetProblem !== null) {
+          throw new Error(
+            `link 的目标 ${to} 此刻不可连（${targetProblem}）：关系只接在活结论之间。这批没有落盘——可能另一个会话刚改了它，重跑一次。`,
+          );
+        }
+      }
       source.edges = Array.isArray(source.edges) ? source.edges : [];
       const at = source.edges.findIndex((edge) => edge?.to === to && edge?.type === type);
       if (op.t === "unlink") {
@@ -455,6 +536,11 @@ export function createLedger({ graphPath, now = () => new Date().toISOString() }
     if (list.length === 0) return Promise.resolve([]);
     const ops = list.map((raw) => ({ ...raw, ts: raw?.ts ?? now() }));
     function commit() {
+      if (ensureOwnership()) {
+        // 刚接管写权：上一个写者（死掉的那个）可能已经写过，本进程的内存图不能当基准。
+        reloadFromDisk();
+        requireLoaded();
+      }
       for (const op of ops) applyOperation(op);
       writeGraphChecked();
       countersDirty = false;

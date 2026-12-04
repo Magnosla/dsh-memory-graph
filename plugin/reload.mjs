@@ -27,7 +27,13 @@ if (patch === "" || !existsSync(patch)) {
 
 // 与 reload-guard 同一条判据：树没跑过 gate，CLI 也不许把磁盘代码上线。
 const pluginDir = dirname(fileURLToPath(import.meta.url));
-const baseline = readBaseline(join(pluginDir, ".gate-baseline.json"));
+const baselinePath = join(pluginDir, ".gate-baseline.json");
+const baseline = readBaseline(baselinePath);
+// 文件在、却读不出（坏 JSON / 坏形状）= 不知道树是否 gate 过：拒绝，不 fail-open（2026-12-04）。
+if (baseline === null && existsSync(baselinePath)) {
+  console.error("未重载：.gate-baseline.json 存在但读不出（坏 JSON 或形状不对）；修好它或跑 node gate.mjs --init。");
+  process.exit(1);
+}
 if (baseline !== null && baseline.files !== null && typeof baseline.files === "object") {
   const current = treeHash(pluginDir);
   const dirty =

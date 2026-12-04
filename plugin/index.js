@@ -195,12 +195,21 @@ export function apply(ctx, config) {
     });
   }
 
+  /** 宿主是否没给工作目录（批 1 第 4 条）：没给就退回插件树上三层，并在状态行点明。 */
+  let workspaceRootFallback = false;
+
   /** 完整状态文本（状态/类型/健康）。宿主快照不再承载它：pre-step 发它，测试读 apply 的返回值。 */
   function statusText() {
     return statusStepHealth({
       stats: statsLine(),
       turnKind: turnKindLine(),
-      health: [healthLine(), staleCodeLine({ pluginDir: PLUGIN_DIR, loadedAt: LOADED_AT, runtime: RUNTIME_FILES })]
+      health: [
+        healthLine(),
+        staleCodeLine({ pluginDir: PLUGIN_DIR, loadedAt: LOADED_AT, runtime: RUNTIME_FILES }),
+        workspaceRootFallback
+          ? "路径基准：宿主没给工作目录，按插件树上三层推断（本地布局碰巧正确；换安装位置要核对）"
+          : "",
+      ]
         .filter(Boolean)
         .join("\n"),
     });
@@ -311,7 +320,15 @@ export function apply(ctx, config) {
   let guards = null;
   const grepSummary = createGrepSummary();
   ctx.on("tools/post-execute", async (exec, result, next) => {
+    // 2026-12-04 已核「next 可能是 undefined」不成立：tools/post-execute 是 cordis waterfall，
+    // 调度器为每个 listener 当场构造 next（cordis/src/events.ts 的 waterfall），类型侧也是必填；
+    // 同一 listener 只能调一次 next（重复调会抛 called multiple times），这里只在下面调一次。
     let decision = await next();
+    // 2026-12-04 审计：read 的窗口在 pre-tool 就登记了，执行失败（isError）时文件其实没读到；
+    // 不撤掉，一次失败的 read 就能把「先读过再覆写」的闸放行。只撤这次调用的窗口。
+    if (exec?.name === "read" && result?.isError === true && guards !== null) {
+      guards.dropRead(exec);
+    }
     // grep 结果过大：全文写临时目录，只回摘要（前 20 条 + 按文件的本地行号范围）。
     if (exec?.name === "grep" && decision?.kind === "accept" && result?.isError !== true) {
       try {
@@ -433,12 +450,23 @@ export function apply(ctx, config) {
   // 守卫收归一个支撑器官（organs/guards.mjs）：创建、顺序、依赖、清单都在那里；这里只做一次注册。
   // 宿主没有 tools.guard（老版本）时静默跳过，不阻断插件加载。
   if (typeof ctx.tools?.guard === "function" && typeof ctx.effect === "function") {
+    // 2026-12-04（审计·批 1 第 4 条）：相对 file_path 的解析基准优先由宿主显式给出（工作目录服务）；
+    // 取不到才退回「插件树上三层」，并在状态行点明——那是按本地布局碰巧正确的推断。
+    let hostWorkspaceRoot = "";
+    try {
+      const directory = ctx.get?.("workingDirectory")?.defaultDirectory;
+      if (typeof directory === "string" && directory.trim() !== "") hostWorkspaceRoot = directory;
+    } catch {
+      // 服务不可用就退回推断。
+    }
+    workspaceRootFallback = hostWorkspaceRoot === "";
     guards = createGuards({
       pluginDir: PLUGIN_DIR,
       patchPath: ctx.get?.("profileContext")?.patchPath ?? "",
       backupEdit: backupBeforeEdit,
       usage,
       review,
+      workspaceRoot: hostWorkspaceRoot,
     });
     const guardList = guards.list();
     ctx.effect(() => {
@@ -454,6 +482,10 @@ export function apply(ctx, config) {
   registerTool(createCiteTool({ defineTool, usage }));
   registerTool(createReviewTool({ defineTool, review }));
 
+  // 权威区按需读（2026-12-04 起常驻）：总则不再常驻注入，注入里那句「先调 memory_authority」得为真；
+  // 只读、无状态，schema 已压到最小。它是按需通道，不是维护工具。
+  registerTool(createAuthorityTool({ defineTool, manifestPath: injectPath }));
+
   // 关系域（memory_link / memory_suggest / memory_unlink / memory_expand）在 domains/relations.mjs；
   // tools/relations.mjs 只留 schema 与渲染。
   // 一律走 registerTool：R2 说工具只收 ctx，绕过 withHostFrame 就会拿到 exec（2026-11-15 修）。
@@ -461,6 +493,7 @@ export function apply(ctx, config) {
 
   // 分区域已独立成 tools/area.mjs（建区/移区 + 维护工具）。
   // 维护工具默认不注册（省每轮 schema）：config.maintenance=true 时才挂上。
+  // 2026-12-04：memory_authority 不在此列——它是注入里点名的按需通道，必须常驻。
   const areaTools = createAreaTools({ defineTool, ledger, areas, write });
   if (MAINTENANCE) {
     // 名单的唯一出处是 lib/tool-face.mjs；这里按名单注册，creator 表必须与名单严格对齐。
@@ -470,8 +503,6 @@ export function apply(ctx, config) {
       memory_restore: areaTools.restore,
       memory_set_area: areaTools.setArea,
       memory_retitle: areaTools.retitle,
-      // 权威区按需读：总则已不常驻注入，维护时按需调。
-      memory_authority: createAuthorityTool({ defineTool, manifestPath: injectPath }),
     };
     const unlisted = Object.keys(creators).filter((name) => !maintenance.includes(name));
     const unimplemented = maintenance.filter((name) => creators[name] === undefined);

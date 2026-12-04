@@ -42,11 +42,12 @@ export function hasMarker(pluginDir) {
   return markerExists(markerPathOf(pluginDir));
 }
 
-/** 读 baseline；缺文件或坏 JSON 一律 null（调用方按「没有 baseline」处理）。 */
+/** 读 baseline；缺文件或坏 JSON 一律 null（调用方按「没有 baseline」处理）。
+ *  2026-12-04：`files` 必须是对象（`null` 与数组都不算——`typeof null === "object"` 曾把它放过去）。 */
 export function readBaseline(path) {
   try {
     const data = JSON.parse(readText(path));
-    if (!data || typeof data.files !== "object") return null;
+    if (!data || typeof data.files !== "object" || data.files === null || Array.isArray(data.files)) return null;
     return data;
   } catch {
     return null;

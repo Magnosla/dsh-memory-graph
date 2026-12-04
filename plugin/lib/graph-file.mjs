@@ -14,7 +14,9 @@ import { validateGraph } from "./graph-check.mjs";
  * 默认 false 只给夹具与纯序列化用（夹具会造假 id，那是故意的）。
  */
 export function serializeGraph({ nodes, areas, savedAt }, { strict = false } = {}) {
-  const list = Array.isArray(nodes) ? nodes : [];
+  // 2026-12-04 审计：非数组 nodes 原先静默写成 "nodes": []——一个形状错误会顶掉整张图。
+  if (!Array.isArray(nodes)) throw new Error(`serializeGraph：nodes 必须是数组，收到 ${typeof nodes}。`);
+  const list = nodes;
   const areaState = areas && typeof areas === "object" ? areas : { defs: {}, removed: [] };
   const graph = { version: GRAPH_VERSION, savedAt: savedAt ?? "", areas: areaState, nodes: list };
   if (strict) {

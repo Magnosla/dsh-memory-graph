@@ -49,6 +49,8 @@ const sources = walk(PLUGIN).sort();
 const covered = new Set();
 for (const suite of SUITES) {
   const covers = Array.isArray(suite.module.covers) ? suite.module.covers : [];
+  // 2026-12-04 已核「covers: "*" 是真通配」不成立：这里显式跳过 "*"，一个文件都不覆盖；
+  // 所以「新文件必须进某套件 covers」没有被架空（mutate-check 也不再回退 covers）。
   for (const entry of covers) if (entry !== "*") covered.add(entry);
 }
 

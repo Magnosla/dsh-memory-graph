@@ -1,4 +1,4 @@
-// 升级检查的清单：静态四项 + 三件实机。数据在这里，gate --upgrade 只负责跑与打印。
+// 升级检查的清单：静态四项 + 四件实机。数据在这里，gate --upgrade 只负责跑与打印。
 // 测试直接断言这份清单，不必 spawn CLI、也抓不到 stdout 文本就当通过。
 export const UPGRADE_CHECKS = ["doc-check", "params", "selftest", "check-injection"];
 

@@ -42,5 +42,10 @@ export function chooseBaseline({ arg, readBaseline, runSelftest, busy = false })
 }
 
 function hasFailure(text) {
-  return /^\s*FAIL\s/m.test(text);
+  // 2026-12-04：套件崩溃只打 `CRASH`（失败明细在尾部「失败 N 项」），旧判据把它当全绿基线。
+  return (
+    /^\s*FAIL\s/m.test(text) ||
+    /^\s*CRASH\s/m.test(text) ||
+    /^通过 \d+ 项，失败 [1-9]\d* 项/m.test(text)
+  );
 }

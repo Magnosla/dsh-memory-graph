@@ -8,7 +8,7 @@
 import { check, freshRoot, makeHarness, patchNode, runEach, testId } from "../harness.mjs";
 import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { formatNode, formatResults } from "../../lib/format.mjs";
+import { formatExpand, formatNode, formatResults } from "../../lib/format.mjs";
 
 async function testGraphStructure() {
   const root = freshRoot("graph");
@@ -290,6 +290,55 @@ async function testFormatMissingFields() {
   check("缺 rel / uses 也能渲染", text.includes("rel=0.00") && text.includes("引用0次"), text.slice(0, 120));
 }
 
+function testFormatFoldNewlines() {
+  // 2026-12-04 审计：formatNode / formatExpand 的 key/summary/note 不折叠换行，能伪造结果行。
+  const text = formatNode(
+    {
+      id: testId("m_fold"),
+      key: "两行\n标题",
+      summary: "摘要第一行\n摘要第二行",
+      kind: "fact",
+      scope: "global",
+      status: "active",
+      provenance: "doc",
+      tags: ["标\n签"],
+      body: "",
+    },
+    [{ key: "邻\n居", from: testId("m_in"), type: "related_to", note: "凭\n据", dead: false }],
+    [{ to: testId("m_out"), toKey: "邻\n居", type: "related_to", note: "凭\n据", dead: false }],
+  );
+  check("formatNode 折叠 key", text.includes("两行 标题") && !text.includes("两行\n标题"), text.slice(0, 160));
+  check("formatNode 折叠 summary", text.includes("摘要第一行 摘要第二行"), text.slice(0, 200));
+  check("formatNode 折叠边 note", text.includes("（凭 据）") && !text.includes("凭\n据"), text.slice(0, 300));
+  const expanded = formatExpand({
+    node: { id: testId("m_root"), key: "根\n标题" },
+    depth: 1,
+    limit: 10,
+    filtered: false,
+    truncated: false,
+    nodes: [
+      {
+        id: testId("m_n"),
+        key: "邻\n居",
+        kind: "fact",
+        status: "active",
+        summary: "摘\n要",
+        hop: 1,
+        dir: "out",
+        via: testId("m_root"),
+        type: "related_to",
+        note: "凭\n据",
+        dead: false,
+      },
+    ],
+  });
+  check(
+    "formatExpand 折叠 key/summary/note",
+    expanded.includes("邻 居") && expanded.includes("摘 要") && !expanded.includes("凭\n据"),
+    expanded.slice(0, 300),
+  );
+}
+
 export const covers = ["tools/relations.mjs", "domains/relations.mjs", "lib/format.mjs", "lib/links.mjs"];
 
 export async function run() {
@@ -297,5 +346,6 @@ export async function run() {
     ["testGraphStructure", testGraphStructure],
     ["testFormatFallback", testFormatFallback],
     ["testFormatMissingFields", testFormatMissingFields],
+    ["testFormatFoldNewlines", testFormatFoldNewlines],
   ]);
 }

@@ -26,6 +26,8 @@ import { TOOL_FACE, maintenanceNames, residentNames } from "./tool-face.mjs";
 // index.js 注册时断言「名单 = 注册表」，这里是文档侧的事实来源，不再扫 tools/*.mjs 分类。
 
 function walk(dir, prefix) {
+  // 2026-12-04：副本缺某层目录时不再抛（与 change-set.mjs:17 同口径）。
+  if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
     const full = join(dir, entry.name);

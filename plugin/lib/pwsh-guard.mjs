@@ -7,7 +7,7 @@
 // 既不按 GBK 解码也不写 UTF-16，那一族的理由是假的（它拦的是正确路径，而 node 这条错误路径是通的）。
 // 写文件这一侧**故意不闭合**（Tee-Object / Export-* / -Redirect* 仍放行）：能写文件的动词是开放集，
 // 补一条就是承认没闭合；靠话术（pwsh 不落盘）+ text-io 的 UTF-16 识别兜底——漏一次是响的，不是静默的。
-// 命令位置匹配：行首，或 ; | & 换行、赋值号之后；字符串/参数里出现的词不算（有夹具钉住）。
+// 命令位置匹配：行首、; | & 换行、`(` 与 `{` 之后、赋值号之后；字符串/参数里出现的词不算（有夹具钉住）。
 // 另有两条独立规则：node -e/-p 等解释器载荷双引号形状、删除/移动的二次确认。
 import { parseArgs } from "./guard-args.mjs";
 import { createRetryGate } from "./retry-gate.mjs";
@@ -19,7 +19,9 @@ const TEXT_IO = new Set([
   "get-content", "set-content", "add-content", "clear-content", "out-file",
   "import-csv", "export-csv", "select-string",
   // 5.1 的真实别名
-  "gc", "sc", "ac", "cat", "type", "sls", "fc",
+  "gc", "sc", "ac", "cat", "type", "sls",
+  // 2026-12-04 审计：`fc` 在 5.1 是 Format-Custom 的别名（格式化输出，不是文件比较，也不读写文本），
+  // 列进 TEXT_IO 只会误拒正常用法，撤掉。
   // 2026-12-02（G-4）：5.1 还有这几条别名，之前漏登记就等于名单自述「能列完」是假的。
   // clc 能清空文件、ipcsv/epcsv 是 CSV 读写；gcb/scb 随剪贴板一起移出名单（不碰文件），
   // tee 属「写文件一侧故意不闭合」那条决定，不补。
@@ -34,7 +36,7 @@ const MUTATION_RE =
   /(?:^|[\s(|&;'"])\s*(?:remove-item|move-item|rm|ri|rd|rmdir|del|erase|mi|move|mv|ren|rename)\b/i;
 
 /**
- * 按「命令位置」切段：; | & 换行，**引号内不切**（`python -c "a;b"` 是一段）。
+ * 按「命令位置」切段：; | & 换行以及 `(` `{`（子表达式/脚本块的开始），**引号内不切**（`python -c "a;b"` 是一段）。
  * 赋值位置（`$c = Get-Content`）单独用正则抓出来，不做按 `=` 的文本切分——
  * 否则 `node --input-type=module` 会被切出一个假命令（2026-12-02 自测踩到）。
  */
@@ -53,7 +55,7 @@ function commandTokens(command) {
       current += ch;
       continue;
     }
-    if (ch === ";" || ch === "|" || ch === "&" || ch === "\n") {
+    if (ch === ";" || ch === "|" || ch === "&" || ch === "\n" || ch === "(" || ch === "{") {
       segments.push(current);
       current = "";
       continue;
@@ -80,8 +82,9 @@ function commandTokens(command) {
 /** 返回第一个命中的文本读写 cmdlet 名；没有就返回 null。 */
 function textIoProblem(command) {
   for (const token of commandTokens(command)) {
-    if (["'", '"', "$", "@", "{", "("].includes(token[0])) continue;
-    const name = token.toLowerCase();
+    if (["'", '"', "$", "@", "{", "(", "&"].includes(token[0])) continue;
+    // 模块限定名（Microsoft.PowerShell.Management\Set-Content）只比最后一段（2026-12-04）。
+    const name = token.replace(/^.*\\/, "").toLowerCase();
     if (TEXT_IO.has(name)) return name;
   }
   return null;
@@ -116,9 +119,39 @@ function redirectionProblem(command) {
     if (ch !== ">" || text[i - 1] === "=") continue;
     // 流合并：右边是 `&` 加流号（`2>&1`）。PS 的 `>&` 只能指向流，写不出文件。
     if (text[i + 1] === "&" && /[0-9*]/.test(text[i + 2] ?? "")) continue;
+    // `2>$null` / `> $null` 是丢弃，不落盘、不涉及编码：与流合同类，放行（2026-12-04）。
+    if (/^\s*\$null\b/i.test(text.slice(i + 1))) continue;
     return true;
   }
   return false;
+}
+
+/** 剥 PowerShell 行注释（`#` 起、引号内不算）：注释里出现的 `-WhatIf` 不是开关（2026-12-04）。 */
+function stripComments(text) {
+  let out = "";
+  let quote = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote !== "") {
+      out += ch;
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /[\s;|&(){}]/.test(text[i - 1]))) {
+      const end = text.indexOf("\n", i);
+      if (end < 0) break;
+      out += "\n";
+      i = end;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 /** 按语句切（引号内不切），返回带删除/移动动词的语句。-WhatIf 只对「自己那一句」生效。 */
@@ -211,11 +244,15 @@ export function createPwshGuard({ now = () => Date.now() } = {}) {
     if (redirectionProblem(command)) return REDIRECT_DENY;
     // 删除/移动仍走二次确认；`-WhatIf` 只豁免它自己那一句。
     const deleting = deletingStatements(command);
-    const dryOnly = deleting.length > 0 && deleting.every((statement) => /-whatif\b/i.test(statement));
+    // 精确到开关形态：`-WhatIf:$false` 是显式关闭，不是 dry run（2026-12-04；`\b` 会放它过去）。
+    const dryOnly =
+      deleting.length > 0 &&
+      deleting.every((statement) => /-whatif(?=\s|$)/i.test(stripComments(statement)));
     if (deleting.length > 0 && !dryOnly) {
-      // 键只用命令文本：靠 agent.id 收窄只会让同一命令在别的会话里不算「第二次」；
-      // 实测 id 在会话内跨回合是稳定的，不是「对不上」（2026-12-03 复核）。
-      if (gate.confirmed(command.trim())) return undefined;
+      // 2026-12-04 审计：键补会话/代理维度——A 确认过的删除不能替 B 也确认一次；
+      // agent.id 在会话内跨回合稳定（2026-12-03 复核），拿不到就退化成「全体共用一个键」。
+      const agentKey = String(execution?.agent?.id ?? "");
+      if (gate.confirmed(`${agentKey}\u0000${command.trim()}`)) return undefined;
       return MUTATION_HINT;
     }
     return undefined;

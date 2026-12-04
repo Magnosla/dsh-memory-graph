@@ -173,4 +173,22 @@ export async function run() {
   } finally {
     rmSync(lockRoot, { recursive: true, force: true });
   }
+
+  // 2026-12-04 审计：read 的窗口在 pre-tool 登记，失败的 read 不算读过——post-execute 调
+  // dropRead 撤掉那一次窗口；只撤那一次，同 key 上别的成功读窗口保留。
+  {
+    const dropGuard = createWriteGuard({ exists, stat, lines });
+    dropGuard({ name: "read", arguments: { file_path: "C:\\x\\a.md" } });
+    dropGuard.dropRead({ name: "read", arguments: { file_path: "C:\\x\\a.md" } });
+    const afterDrop = dropGuard({ name: "write", arguments: { file_path: "C:\\x\\a.md" } });
+    check("失败 read 撤回窗口后覆写被拒", typeof afterDrop === "string" && afterDrop.includes("先 read"), afterDrop ?? "");
+
+    const keepGuard = createWriteGuard({ exists, stat, lines });
+    keepGuard({ name: "read", arguments: { file_path: "C:\\x\\a.md" } });
+    const half = { file_path: "C:\\x\\a.md", offset: 1, limit: 1 };
+    keepGuard({ name: "read", arguments: half });
+    keepGuard.dropRead({ name: "read", arguments: half });
+    const afterKeep = keepGuard({ name: "write", arguments: { file_path: "C:\\x\\a.md" } });
+    check("撤回只撤失败那次，成功读的窗口保留", afterKeep === undefined, afterKeep ?? "");
+  }
 }

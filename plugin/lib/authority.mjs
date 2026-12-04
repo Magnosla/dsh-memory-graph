@@ -10,6 +10,8 @@ export function authoritySource(manifestPath) {
   const entries = Array.isArray(read.manifest?.authority?.files) ? read.manifest.authority.files : [];
   const first = entries[0];
   if (first === undefined) throw new Error("注入清单里没有 authority.files；权威区没有来源。");
+  // 2026-12-04 已核「空 path 会被报成 ENOENT」不成立：唯一消费者 tools/authority.mjs 先判
+  // `source.path === ""` 并抛「权威区路径为空：检查 inject.json 的 authority.files」，走不到 readText("")。
   return { label: String(first.label ?? "权威区"), path: String(first.path ?? "") };
 }
 

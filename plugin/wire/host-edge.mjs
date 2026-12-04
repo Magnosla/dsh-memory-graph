@@ -217,6 +217,9 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
     // 客户端徽标的数据口：只回类型，不回正文；同源 GET、只读、无鉴权数据。
     const webServer = typeof ctx.get === "function" ? ctx.get("webServer") : undefined;
     if (webServer !== undefined) {
+      // 2026-12-04 已核「ctx.effect 可能缺失」不成立：effect 是 cordis Context 的核心方法
+      // （ReflectService.mixin("fiber", ["runtime", "effect"])），插件 apply 收到的是真 Context；
+      // 且 apply 抛错只让本插件 failed，不重试、不崩宿主。
       ctx.effect(() =>
         webServer.register({
           kind: "exact",

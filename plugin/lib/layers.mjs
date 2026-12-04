@@ -73,11 +73,13 @@ export function moduleNameProblem(name) {
 
 export const HOST_WHITELIST = ["index.js", "client.js"];
 
-/** R2：只有 index 碰宿主对象；wire 按 D9 例外。非这两处的文件出现任何 `ctx.` 都算违规——
- *  它们该拿注入的端口，不该摸宿主；白名单只该列"允许的人"，不该列"知道的宿主成员"。 */
+/** R2：只有 index 碰宿主对象；wire 按 D9 例外。非这两处的文件出现任何 `ctx.`/`ctx?.`/`ctx[` 或
+ *  `{…} = ctx` 解构都算违规——它们该拿注入的端口（`{ sessionId }`），不该摸宿主；
+ *  白名单只该列"允许的人"，不该列"知道的宿主成员"。 */
 export function hostAccessProblem(rel, src) {
   if (HOST_WHITELIST.includes(rel) || rel.startsWith("wire/")) return null;
-  const hit = src.match(/\bctx\.[A-Za-z_$][\w$]*/);
+  // 2026-12-04：`ctx?.` / `ctx["x"]` / 解构 同样是摸宿主——旧的 `\bctx\.` 把这三类全放过去了。
+  const hit = src.match(/\bctx\s*(?:\.|\?\.|\[)/) ?? src.match(/\{[^}]*\}\s*=\s*ctx\b/);
   return hit === null ? null : `${rel} 直接访问宿主（${hit[0]}）`;
 }
 

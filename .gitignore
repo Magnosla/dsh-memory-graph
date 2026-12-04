@@ -3,4 +3,7 @@ data/
 node_modules/
 *.bak
 *.log
+.gate-baseline.json
+.gate-mutation.lock
+plugin/backups/
 .DS_Store

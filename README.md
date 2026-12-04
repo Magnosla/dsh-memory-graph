@@ -66,11 +66,13 @@ cd dsh-memory-graph
 node setup.mjs
 ```
 
+> npm 包（`npm i dsh-memory-graph`）只含 `plugin/` 本体，不含本仓库根部的 `setup.mjs` 与 `docs/`；首装按上面的 git clone 走。
+
 ```jsonc
 // 3) 在 DSH profile 的 package.json 里注册（profile 目录通常在 ~/.dsh/profiles/<名>/）
 {
   "dependencies": {
-    "dsh-memory-graph": "link:D:/path/to/dsh-memory-graph"
+    "dsh-memory-graph": "link:D:/path/to/dsh-memory-graph/plugin"
   },
   "dsh": {
     "profile": {

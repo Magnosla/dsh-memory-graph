@@ -13,7 +13,12 @@ import { readText } from "./text-io.mjs";
 export const DOC_NAMES = ["手册", "架构", "评审与设计", "待办", "变更记录"];
 
 const ALT = [...DOC_NAMES, "评审", "总则", "导航"].join("|");
-const FILE_RE = new RegExp(`(${ALT})(?:\\.md)?` + "`?\\s*§\\s*(\\d+(?:\\.\\d+)*|[零一二三四五六七八九十]+)", "g");
+// 2026-12-04 审计：`手册 \`§5\``（名字、空格、反引号）是常见写法，原先 FILE_RE 不认，
+// 落进 BARE_RE 报「本文件 §5 不存在」的假错。名字与反引号/§ 之间允许空白。
+const FILE_RE = new RegExp(
+  `(${ALT})(?:\\.md)?\\s*` + "`?\\s*§\\s*(\\d+(?:\\.\\d+)*|[零一二三四五六七八九十]+)",
+  "g",
+);
 const BARE_RE = /§\s*(\d+(?:\.\d+)*|[零一二三四五六七八九十]+)/g;
 const D_RE = new RegExp(`(${ALT})(?:\\.md)?` + "`?\\s*D(\\d+)", "g");
 

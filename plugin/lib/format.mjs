@@ -1,6 +1,9 @@
 // 渲染：把工具返回值变成给人看的文本。纯函数，无 IO。
 // 从 index.js 抽出来（2026-11-08）：渲染改动最频繁，单独成文件后改它不必读 2000 行。
 
+/** 折叠所有空白（2026-12-04 审计）：key/summary/note 里的换行能伪造一条结果行。 */
+const flat = (value) => String(value ?? "").replace(/\s+/g, " ");
+
 export function formatResults(value) {
   const results = value.results ?? [];
   if (value.empty === true) {
@@ -47,11 +50,11 @@ export function formatNode(node, incoming = [], out = null, chainInfo = {}, lega
   const status = String(node.status ?? "active");
   const id = String(node.id ?? "");
   const scope = String(node.scope ?? "global");
-  const summary = String(node.summary ?? "(无摘要)");
-  const head = `[${node.kind ?? "unclassified"}] ${String(node.key ?? "(无标题)")}  (id=${id} scope=${scope} provenance=${provenance} status=${status}${testMark})`;
+  const summary = flat(node.summary ?? "(无摘要)");
+  const head = `[${node.kind ?? "unclassified"}] ${flat(node.key ?? "(无标题)")}  (id=${id} scope=${scope} provenance=${provenance} status=${status}${testMark})`;
   const body = node.body ? `\n\n${node.body}` : "";
   const tagList = Array.isArray(node.tags) ? node.tags : [];
-  const tags = tagList.length > 0 ? `\n标签: ${tagList.join(", ")}` : "";
+  const tags = tagList.length > 0 ? `\n标签: ${tagList.map(flat).join(", ")}` : "";
   // 出边优先用调用方算好的版本（带活性）；没有就退回节点自带的，至少不崩。
   const outs =
     out !== null
@@ -67,15 +70,15 @@ export function formatNode(node, incoming = [], out = null, chainInfo = {}, lega
           }));
   const mark = (edge) => (edge.dead ? "(断) " : "");
   // 邻居标题与 id 一起给：标题用来判断"要不要走"，id 用来再调 memory_link / expand。
-  const showKey = (value) => (value ? `「${value}」` : "");
+  const showKey = (value) => (value ? `「${flat(value)}」` : "");
   const edges =
     outs.length > 0
-      ? `\n出边: ${outs.map((e) => `${mark(e)}${e.type}→${showKey(e.toKey)}${e.to}${e.note ? `（${e.note}）` : ""}`).join(" · ")}`
+      ? `\n出边: ${outs.map((e) => `${mark(e)}${e.type}→${showKey(e.toKey)}${e.to}${e.note ? `（${flat(e.note)}）` : ""}`).join(" · ")}`
       : "";
   // 入边要扫全图才有，所以由调用方算好传进来；没有入边就不渲染这一行。
   const back =
     incoming.length > 0
-      ? `\n入边: ${incoming.map((e) => `${mark(e)}${showKey(e.key)}${e.from}→${e.type}${e.note ? `（${e.note}）` : ""}`).join(" · ")}`
+      ? `\n入边: ${incoming.map((e) => `${mark(e)}${showKey(e.key)}${e.from}→${e.type}${e.note ? `（${flat(e.note)}）` : ""}`).join(" · ")}`
       : "";
   // 取代链单独一行：它记的是出身（谁取代了谁），不是知识关系，不该混进出边/入边。
   const kindLabel = (kind) => (kind === "compact" ? "（压实）" : kind === "keep" ? "（保留）" : "");
@@ -97,19 +100,19 @@ export function formatExpand(value) {
       Number(value.deadHidden ?? 0) > 0
         ? `；另有 ${value.deadHidden} 条指向已归档/被取代的块（加 includeDead:true 可看）`
         : "";
-    return `${value.node.key || value.node.id} 没有可展开的关联（depth=${value.depth}${value.filtered ? "，已按 types 过滤" : ""}${deadNote}）。`;
+    return `${flat(value.node.key) || value.node.id} 没有可展开的关联（depth=${value.depth}${value.filtered ? "，已按 types 过滤" : ""}${deadNote}）。`;
   }
   const lines = rows.map((item, index) => {
-    const note = item.note ? `（${item.note}）` : "";
+    const note = item.note ? `（${flat(item.note)}）` : "";
     const path =
       item.dir === "in"
         ? `${item.id} --${item.type}--> ${item.via}`
         : `${item.via} --${item.type}--> ${item.id}`;
-    return `${index + 1}. [${item.kind}] ${item.key}  (id=${item.id} status=${String(item.status ?? "active")}${item.dead ? " 死纤维" : ""} hop=${item.hop})\n   ${item.summary}\n   路径: ${path}${note}`;
+    return `${index + 1}. [${item.kind}] ${flat(item.key)}  (id=${item.id} status=${String(item.status ?? "active")}${item.dead ? " 死纤维" : ""} hop=${item.hop})\n   ${flat(item.summary)}\n   路径: ${path}${note}`;
   });
   const cut =
     value.truncated === true
       ? `\n\n（已到上限 ${value.limit} 条，另有 ${value.hiddenNeighbors} 个邻居没展开（它们的子树也没计入）；调大 limit 或收窄 types。）`
       : "";
-  return `从 ${value.node.key} (id=${value.node.id}) 展开 depth=${value.depth}：\n${lines.join("\n")}${cut}`;
+  return `从 ${flat(value.node.key)} (id=${value.node.id}) 展开 depth=${value.depth}：\n${lines.join("\n")}${cut}`;
 }

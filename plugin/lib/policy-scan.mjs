@@ -29,7 +29,7 @@ function regexAllowedAfter(prev) {
   return true;
 }
 
-export function sanitize(source) {
+export function sanitize(source, { keepStrings = false } = {}) {
   const text = String(source ?? "");
   let out = "";
   let i = 0;
@@ -79,7 +79,8 @@ export function sanitize(source) {
       // 模块说明的三种形态：from "x"、import "x"、import("x")。
       const afterFromOrImport = prev !== undefined && prev.kind === "word" && (prev.text === "from" || prev.text === "import");
       const afterImportParen = prev !== undefined && prev.text === "(" && prevPrev !== undefined && prevPrev.kind === "word" && prevPrev.text === "import";
-      if (afterFromOrImport || afterImportParen) out += lit;
+      // keepStrings（2026-12-04）：switch-check 要读 `process.env["X"]` 的字符串；注释仍由上面的分支剥掉。
+      if (afterFromOrImport || afterImportParen || keepStrings) out += lit;
       else out += `${ch}${" ".repeat(Math.max(0, lit.length - 2))}${ch}`;
       advance({ kind: ch === "`" ? "template" : "string", text: "" });
       i = stop;
@@ -179,7 +180,9 @@ const ATOMIC_IMPORT_RE = /from\s+["'][^"']*\/atomic\.mjs["']/;
 export function checkAtomicWriters(entries, whitelist) {
   const allowed = whitelist instanceof Set ? whitelist : new Set(whitelist);
   return entries
-    .filter(({ src }) => ATOMIC_IMPORT_RE.test(String(src)))
+    // 2026-12-04：在 sanitize 后的代码上判（它剥注释、保留 from 后的字符串）——
+    // 旧实现匹配原文，注释里写一句 `from "./atomic.mjs"` 就把文件判成写者。
+    .filter(({ src }) => ATOMIC_IMPORT_RE.test(sanitize(String(src))))
     .map(({ rel }) => rel)
     .filter((rel) => !allowed.has(rel));
 }

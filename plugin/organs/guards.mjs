@@ -23,17 +23,18 @@ import { createChangelogGuard } from "../lib/changelog-guard.mjs";
  * @param {{ pluginDir: string, patchPath?: string, backupEdit?: Function | null,
  *          usage: object, review?: object | null }} deps
  * @returns {{ list: () => Function[], byName: (name: string) => Function | undefined,
- *            noteWritten: (exec: object) => void }}
+ *            noteWritten: (exec: object) => void, dropRead: (exec: object) => void }}
  */
-export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usage, review = null } = {}) {
+export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usage, review = null, workspaceRoot = "" } = {}) {
   const snapshotFn = () => {
     const out = spawnSync(process.execPath, [join(pluginDir, "immunity", "snapshot.mjs")], { stdio: "ignore" });
     if (out.status !== 0) throw new Error(`快照 CLI 退出码 ${out.status}`);
   };
   const writeGuard = createWriteGuard({ pluginDir, backupEdit });
   // 路径归一只有一份（lib/guard-path.mjs）：相对 file_path 的解析基准＝工作区根。
-  // 三个按路径判定的守卫都显式拿同一个根，别再各自 join("..") 算。
-  const workspaceRoot = workspaceRootOf(pluginDir);
+  // 2026-12-04（审计·批 1 第 4 条）：基准优先由宿主显式给出（index 传 workspaceRoot）；
+  // 取不到才退回「插件树上三层」——那是按本地布局碰巧正确的推断，不是契约。
+  const root = workspaceRoot !== "" ? workspaceRoot : workspaceRootOf(pluginDir);
   const creators = {
     "write-guard": () => writeGuard,
     "backup-guard": () =>
@@ -56,15 +57,15 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
       createDocsBackupGuard({
         // 归属根 `_AI协作区`（记忆系统往上一层）；解析基准是工作区根（再一层）。
         docsRoot: join(pluginDir, "..", ".."),
-        workspaceRoot,
+        workspaceRoot: root,
         // 版本目录落在插件树的 backups\docs 下（手册 §7 与 评审 §八 的唯一出处）；
         // 之前指向 `_AI协作区\.backups`，与文档/决定不符，且那棵目录不受 prune 管理。
         backupsDir: join(pluginDir, "backups"),
       }),
     "recall-gate": () => createRecallGate({ usage, review }),
-    "doc-guard": () => createDocGuard({ docsDir: join(pluginDir, ".."), pluginDir, workspaceRoot }),
+    "doc-guard": () => createDocGuard({ docsDir: join(pluginDir, ".."), pluginDir, workspaceRoot: root }),
     "changelog-guard": () =>
-      createChangelogGuard({ changelogPath: join(pluginDir, "..", "变更记录.md"), workspaceRoot }),
+      createChangelogGuard({ changelogPath: join(pluginDir, "..", "变更记录.md"), workspaceRoot: root }),
   };
   const names = GUARD_FACE.map((entry) => entry.name);
   const missing = names.filter((name) => creators[name] === undefined);
@@ -83,6 +84,13 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
         writeGuard.noteWritten(exec);
       } catch {
         // 记不上不影响写结果；下一次 write 仍按「没读过」拒。
+      }
+    },
+    dropRead: (exec) => {
+      try {
+        writeGuard.dropRead(exec);
+      } catch {
+        // 撤不掉就留着：下一次 write 会按「没读过」拒——多拒一次，不放行没读过的覆写。
       }
     },
   };

@@ -21,8 +21,34 @@ import { STATUSES } from "./lib/node-tables.mjs";
 const argv = process.argv.slice(2);
 const APPLY = argv.includes("--apply");
 const force = argv.includes("--force");
+// 参数表闭合（2026-12-04）：未知参数与缺值一律 exit 2——`--root=<dir>` 与拼错曾静默回落现场图。
+const ROOT_EQ = "--root=";
+const rootEq = argv.find((arg) => arg.startsWith(ROOT_EQ));
 const rootFlag = argv.indexOf("--root");
-const root = resolve(rootFlag >= 0 ? String(argv[rootFlag + 1] ?? "") : MEMORY_DIR);
+if (rootEq !== undefined && rootEq.length <= ROOT_EQ.length) {
+  console.error("--root= 缺目录");
+  process.exit(2);
+}
+if (rootFlag >= 0) {
+  const value = argv[rootFlag + 1];
+  if (value === undefined || value.startsWith("--")) {
+    console.error("--root 缺目录");
+    process.exit(2);
+  }
+}
+for (let i = 0; i < argv.length; i += 1) {
+  const arg = argv[i];
+  if (arg === "--root") {
+    i += 1; // 值在上一段已校验
+    continue;
+  }
+  if (arg === "--apply" || arg === "--force" || arg.startsWith(ROOT_EQ)) continue;
+  console.error(`未知参数：${arg}（可用：--apply --force --root <目录>）`);
+  process.exit(2);
+}
+const root = resolve(
+  rootEq !== undefined ? rootEq.slice(ROOT_EQ.length) : rootFlag >= 0 ? String(argv[rootFlag + 1]) : MEMORY_DIR,
+);
 const eventsPath = join(root, "events.jsonl");
 const graphPath = join(root, "graph.json");
 
@@ -78,14 +104,10 @@ function apply(event) {
       stat.badLines += 1;
       return;
     }
-    // 取代关系在**这个 write 事件此刻**生效（与 ledger.applyOperation 同形）。原先跑完事件流再
-    // 统一标一遍，会把「取代之后目标又被 write / status: active 复活」的节点重新标死，静默退出召回。
-    if (typeof node.replaces === "string") {
-      const target = nodes.get(node.replaces);
-      if (target !== undefined && target.status === "active") target.status = "superseded";
-    }
     // 与写端口径一致（2026-12-02）：同 key 已有别的 active 节点时拒绝落这条。
     // 否则迁移能造出「被取代者复活」或「同 key 双 active」——写端会拒，迁移不该默默接受。
+    // 2026-12-04：先判冲突再动 status——旧顺序在被拒的路径上已经把 target 标成 superseded，
+    // 被丢弃的事件留下副作用（节点静默退出召回）。
     if (node.status === "active") {
       const clash = [...nodes.values()].find(
         (other) =>
@@ -95,6 +117,12 @@ function apply(event) {
         stat.keyConflicts += 1;
         return;
       }
+    }
+    // 取代关系在**这个 write 事件此刻**生效（与 ledger.applyOperation 同形）。原先跑完事件流再
+    // 统一标一遍，会把「取代之后目标又被 write / status: active 复活」的节点重新标死，静默退出召回。
+    if (typeof node.replaces === "string") {
+      const target = nodes.get(node.replaces);
+      if (target !== undefined && target.status === "active") target.status = "superseded";
     }
     nodes.set(node.id, node);
     stat.write += 1;
@@ -252,10 +280,6 @@ if (existsSync(graphPath) && !force) {
   process.exit(1);
 }
 
-if (existsSync(eventsPath)) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  copyFileSync(eventsPath, join(root, `events.pre-migrate-${stamp}.jsonl`));
-}
 // 跨进程写的第一步（2026-11-27）：图刚被人写过就别覆盖。插件每回合末 flush，
 // 所以「30 秒内写过」几乎总意味着有活着的会话在写；宁可误拒，让用户稍后重跑。
 if (existsSync(graphPath)) {
@@ -266,6 +290,11 @@ if (existsSync(graphPath)) {
     );
     process.exit(1);
   }
+}
+// 2026-12-04：快照放在全部拒绝判据之后——旧位置让它先写盘，被拒时留下残留文件。
+if (existsSync(eventsPath)) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  copyFileSync(eventsPath, join(root, `events.pre-migrate-${stamp}.jsonl`));
 }
 
 writeTextAtomic(

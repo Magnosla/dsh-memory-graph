@@ -51,7 +51,11 @@ export function assertShape(spec, value, label) {
         ? Number.isSafeInteger(item)
         : rule.type === "number"
           ? typeof item === "number" && Number.isFinite(item)
-          : typeof item === rule.type;
+          : rule.type === "array"
+            ? Array.isArray(item)
+            : rule.type === "object"
+              ? item !== null && typeof item === "object" && !Array.isArray(item)
+              : typeof item === rule.type;
     if (!okType) {
       throw new Error(`${label}.${key} 类型不对：要 ${rule.type}，收到 ${JSON.stringify(item)}`);
     }
