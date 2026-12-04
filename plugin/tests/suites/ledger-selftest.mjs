@@ -131,6 +131,9 @@ async function testStoreCore() {
     await ledger.append({ t: "test", id: testId("m_lesson"), verdict: "held", note: "反驳过" });
     await appendWrite(ledger, node(testId("m_broken"), { kind: "lesson", key: "被推翻的教训" }));
     await ledger.append({ t: "test", id: testId("m_broken"), verdict: "broken", note: "反例" });
+    // 2026-12-04：这条断言必须紧跟 test op——M3 变异会把 held 也归档，后面 link 撞上
+    // 「目标已归档」直接在套件里崩掉，断言名就永远进不了失败列表（全量变异抓出来的）。
+    check("broken 的教训直接归档", ledger.get(testId("m_broken"))?.status === "archived");
     await ledger.append({ t: "areaDef", id: "临时区", layer: "special", desc: "x" });
     await ledger.append({ t: "area", id: testId("m_b"), area: ["临时区"] });
     await ledger.append({ t: "link", from: testId("m_b"), to: testId("m_lesson"), type: "related_to", note: "凭什么" });
@@ -147,7 +150,6 @@ async function testStoreCore() {
       JSON.stringify(ledger.chain(ledger.get(testId("m_b")))),
     );
     check("held 的教训 tested=true", ledger.get(testId("m_lesson"))?.tested === true);
-    check("broken 的教训直接归档", ledger.get(testId("m_broken"))?.status === "archived");
     check("归档后同 key 可以重写", ledger.byKeyOf("global", "被推翻的教训") === undefined);
     check(
       "重复建边幂等、unlink 后清空",

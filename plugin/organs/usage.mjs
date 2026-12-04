@@ -127,8 +127,8 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
       throw new Error("memory_cite 拿不到会话 id，无法判断本回合召回了什么。");
     }
     const state = turns.get(sessionId);
-    if (state === undefined || state.searched !== true) {
-      throw new Error("本回合没有召回过记忆，没有可申报的引用。");
+    if (state === undefined || (state.searched !== true && state.touched.size === 0)) {
+      throw new Error("本回合还没有召回或读过记忆，没有可申报的引用。");
     }
     const seen = new Set([...state.recalled, ...state.touched]);
     const wanted = [];

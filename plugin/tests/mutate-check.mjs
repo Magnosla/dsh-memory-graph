@@ -245,7 +245,7 @@ const MUTATIONS = [
   {"name":"M148 门漏 edit/pwsh","file":"lib/recall-gate.mjs","old":"export const HOST_GATED = [\"write\", \"edit\", \"pwsh\"];","neu":"export const HOST_GATED = [\"write\"];","expect":"未检索时 edit / pwsh 也被拒"},
   {"name":"M392 重置后话术不点名","file":"lib/write-guard.mjs","old":"      if (seen.reset === true) {","neu":"      if (false) {","expect":"读记录重置后要点明重置，而不是只说没读"},
   {"name":"M393 记忆图也允许手改","file":"lib/write-guard.mjs","old":"      if (graph !== null) {","neu":"      if (false) {","expect":"记忆图不许用 edit 手改"},
-  {"name":"M149 没召回也能申报","file":"organs/usage.mjs","old":"    if (state === undefined || state.searched !== true) {\n      throw new Error(\"本回合没有召回过记忆，没有可申报的引用。\");\n    }","neu":"    if (state === undefined || state.searched !== true) return { cited: 0, missed: 0, pending: 0, ids: [] };","expect":"没召回过就申报被拒"},
+  {"name":"M149 没召回也能申报","file":"organs/usage.mjs","old":"    if (state === undefined || (state.searched !== true && state.touched.size === 0)) {\n      throw new Error(\"本回合还没有召回或读过记忆，没有可申报的引用。\");\n    }","neu":"    if (state === undefined || (state.searched !== true && state.touched.size === 0)) return { cited: 0, missed: 0, pending: 0, ids: [] };","expect":"没召回过就申报被拒"},
   {"name":"M150 申报不记引用","file":"organs/usage.mjs","old":"        if (ledger.bump(id, \"cite\")) counted.add(id);","neu":"        void 0;","expect":"cite 在回合末记进节点（3 次）"},
   {"name":"M151 使用信号不参与打分","file":"lib/scoring.mjs","old":"  const credit = cites + 0.3 * touches - Math.floor(misses / 3);","neu":"  const credit = 0;","expect":"被引用的排第一"},
   {"name":"M152 连到死纤维也接","file":"domains/relations.mjs","old":"        if (targetProblem !== null) {","neu":"        if (false) {","expect":"连到已归档的块被跳过"},

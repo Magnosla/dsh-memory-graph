@@ -340,6 +340,29 @@ async function testTurnRollSettlesStale() {
   }
 }
 
+async function testCiteFromReadOnlyTurn() {
+  // 2026-12-04：工具说明写「召回或读过」，实现原先要求本回合至少检索过一次；
+  // 纯读回合（只 memory_read）应当能申报——否则说明与实现货不对板。
+  const root = freshRoot("cite-read-only");
+  try {
+    const agent = { session: { id: SESSION } };
+    const h = makeHarness(root, agent);
+    const written = await h.call(
+      "memory_write",
+      { kind: "fact", key: "只读回合申报", summary: "只读过也能申报引用", provenance: "doc" },
+      EXEC,
+    );
+    await h.call("memory_read", { id: written.id }, EXEC);
+    const out = await h.call("memory_cite", { ids: [written.id] }, EXEC);
+    check("只读过、没检索过的条目也能申报", out.cited === 1, JSON.stringify(out));
+    await h.fire("agent/turn-stopping", { agent });
+    const back = await h.call("memory_read", { id: written.id }, EXEC);
+    check("只读回合的申报在回合末记进节点", back.node?.stats?.cite === 1, JSON.stringify(back.node?.stats ?? null));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export const covers = ["organs/usage.mjs", "tools/cite.mjs"];
 
 export async function run() {
@@ -349,6 +372,7 @@ export async function run() {
     ["testCountsAccumulateThenFlush", testCountsAccumulateThenFlush],
     ["testCiteExplicitly", testCiteExplicitly],
     ["testCiteTurnEndRules", testCiteTurnEndRules],
+    ["testCiteFromReadOnlyTurn", testCiteFromReadOnlyTurn],
     ["testTurnRollSettlesStale", testTurnRollSettlesStale],
     ["testCiteGuards", testCiteGuards],
     ["testStatusLineCounts", testStatusLineCounts],
