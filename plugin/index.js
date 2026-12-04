@@ -1,0 +1,517 @@
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+// 相对导入合规：这些是文件路径，不是包；零依赖约束只是不许 import "@deepseek-ai/*"。
+// 盘上只有一个 graph.json（节点记录）；节点模型在 lib/model.mjs，读写在 organs/ledger.mjs。
+import { MEMORY_DIR, DIARY_INDEX_PATH } from "./lib/paths.mjs";
+import { formatResults, formatNode, formatExpand } from "./lib/format.mjs";
+import { formatStatus } from "./lib/status-text.mjs";
+import { staleCodeLine } from "./lib/code-freshness.mjs";
+import { runtimeFiles } from "./lib/change-set.mjs";
+import { latestUserText, latestUserTextFromSession } from "./lib/host-text.mjs";
+import { createDiaryWrite } from "./organs/diary-write.mjs";
+import { protocolAuthority, statusStepHealth } from "./lib/inject.mjs";
+import { pwshPostExecute } from "./lib/post-execute.mjs";
+import { createGrepSummary } from "./organs/grep-summary.mjs";
+import { createHostEdgeWire } from "./wire/host-edge.mjs";
+import { createReadTool } from "./tools/read.mjs";
+import { createSearchTool } from "./tools/search.mjs";
+import { createCiteTool } from "./tools/cite.mjs";
+import { createReviewTool } from "./tools/review.mjs";
+import { createTestTool } from "./tools/test.mjs";
+import { createWriteTool } from "./tools/write.mjs";
+import { createDiaryWriteTool } from "./tools/diary-write.mjs";
+import { createAuthorityTool } from "./tools/authority.mjs";
+import { createRelationTools } from "./tools/relations.mjs";
+import { createRelations } from "./domains/relations.mjs";
+import { createAreaTools } from "./tools/area.mjs";
+import { defineTool } from "./lib/define-tool.mjs";
+import { createLedger } from "./organs/ledger.mjs";
+import { createAreas } from "./organs/areas.mjs";
+import { createRecall } from "./domains/recall.mjs";
+import { createUsage } from "./organs/usage.mjs";
+import { createInjection } from "./organs/injection.mjs";
+import { createDiary } from "./organs/diary.mjs";
+import { createDocSync } from "./lib/doc-sync.mjs";
+import { createTurnKind } from "./organs/turn-kind.mjs";
+import { createIntake } from "./domains/intake.mjs";
+import { NODE_KINDS as KINDS, PROVENANCES } from "./lib/node-tables.mjs";
+import { backupBeforeEdit } from "./profile-backup.mjs";
+import { TOOL_FACE, maintenanceNames } from "./lib/tool-face.mjs";
+import { createGuards } from "./organs/guards.mjs";
+import { createReviewRequests } from "./organs/review-requests.mjs";
+
+const name = "memory-graph";
+const inject = ["tools", "systemPrompt", "agents"];
+// 插件目录：文档同步要知道代码树在哪（数据目录随 config.root 变，代码树不变）。
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
+// 运行期文件只在加载时算一次：状态行每步都问「代码是否比实例新」，不能每步读全树源文件。
+const RUNTIME_FILES = runtimeFiles(PLUGIN_DIR);
+// 本实例的加载时间：与磁盘代码 mtime 对照，用来发现「改了没重载」。
+const LOADED_AT = Date.now();
+
+/** UTC 的 ISO 时间（节点 ts 与计数 lastUsed 用）。日记的 localIso 是本地偏移，勿合并。 */
+function utcIso() {
+  return new Date().toISOString();
+}
+
+export function apply(ctx, config) {
+  // 维护工具默认不注册：memory_restore 只在 config.maintenance=true 时挂上，
+  // 平时不占每轮的工具 schema（见 cordis.patch.yml 的注释）。
+  const MAINTENANCE = config?.maintenance === true;
+  // 本实例真正注册的工具名：加载末尾与 lib/tool-face.mjs 对账（名单是唯一出处）。
+  const registered = [];
+  // 数据目录只在一处定义（lib/paths.mjs）：宿主可以不配，缺省按约定算出来；
+  // config 里的值仍作 override，方便换库或临时副本。
+  const root = String(config?.root ?? MEMORY_DIR);
+  const graphPath = join(root, "graph.json");
+  // 回顾请求与图同目录：它是待办不是缓存，重载插件不能把它清掉。
+  const review = createReviewRequests({ path: join(root, "review-requests.json") });
+  const injectPath = join(root, "inject.json");
+  const turnKindRulesPath = join(root, "turn-kind.json");
+  const turnKindsLogPath = join(root, "turn-kinds.jsonl");
+  const diaryIndexPath = String(config?.diaryIndex ?? DIARY_INDEX_PATH);
+  // 日记正文与索引同目录；工具与注入共用这一处，测试用 config.diaryIndex 指到临时目录。
+  const diaryDir = dirname(diaryIndexPath);
+  // 写日记的唯一实现绑到这份数据目录（器官；2026-11-25 从 lib 搬入，待办 19）。
+  const diaryWrite = createDiaryWrite({ dir: diaryDir, indexPath: diaryIndexPath });
+  const areasPath = join(root, "areas.json");
+
+  // 手册里「会变的数字」（版本 / 工具名单 / 套件数 / 区表）由 sync-docs.mjs 现算并写；
+  // 插件加载**只读校验，不写盘**（2026-11-25 用户定；写路径唯一归 CLI）。
+  // 漂了、地图漏了/多了，就在状态行说出来并点名该跑的命令；文档不在（插件副本、临时库）静默跳过。
+  // 文档路径默认按数据目录算；check-injection 用 config.docPath 指到不存在的位置，插件加载本身已是只读。
+  const docPath = String(config?.docPath ?? join(root, "..", "..", "手册.md"));
+  const docSync = createDocSync({
+    pluginDir: PLUGIN_DIR,
+    docPath,
+    fileMapPath: config?.fileMapPath ? String(config.fileMapPath) : undefined,
+  });
+  let docWarn = "";
+  try {
+    const docResult = docSync.plan();
+    if (docResult.missing !== true) {
+      if (!docResult.ok) {
+        docWarn = `，【文档校验：算不出该写什么（${docResult.reason ?? "未知原因"}）】`;
+      } else {
+        const parts = [];
+        if (docResult.drift.length > 0) {
+          parts.push(`自动区漂移 ${docResult.drift.length} 处（跑 node plugin\\sync-docs.mjs）`);
+        }
+        const missed = docResult.uncovered ?? [];
+        if (missed.length > 0) {
+          parts.push(`漏 ${missed.length} 个源文件：${missed.slice(0, 3).join("、")}${missed.length > 3 ? " 等" : ""}`);
+        }
+        const stale = docResult.stale ?? [];
+        if (stale.length > 0) {
+          parts.push(`多 ${stale.length} 个旧条目：${stale.slice(0, 3).join("、")}${stale.length > 3 ? " 等" : ""}`);
+        }
+        if (parts.length > 0) docWarn = `，【文档校验：${parts.join("；")}】`;
+      }
+    }
+  } catch (error) {
+    docWarn = `，【文档校验读不到：${String(error?.message ?? error)}】`;
+  }
+
+  const ledger = createLedger({ graphPath, now: utcIso });
+  const areas = createAreas({ seedPath: areasPath, ledger });
+  const recall = createRecall({ ledger, areas, incoming: (id) => ledger.incoming(id) });
+  const usage = createUsage({ ledger, now: utcIso });
+  // 每个 turn 只留一次回合——steer 会再跑一步，第二次进来不能再留。
+  // 惩罚已删（2026-11-21 用户决定：罚一条无辜的记忆没有因果），只剩 steer。
+  const steeredTurns = new Set();
+  function pruneTurnKeys() {
+    while (steeredTurns.size > 512) steeredTurns.delete(steeredTurns.values().next().value);
+  }
+  // steer 的文案：只说要做什么，不复述惩罚细节（细节在状态行与日志里）。
+  const VIOLATION_STEER =
+    "本回合没有检索记忆就直接收尾了。先调 memory_search：query 用你自己的话，terms 补同义词、别名、出处名；查完再回答。";
+  const injection = createInjection({ manifestPath: injectPath });
+  const diary = createDiary({ indexPath: diaryIndexPath });
+  const turnkind = createTurnKind({ rulesPath: turnKindRulesPath, logPath: turnKindsLogPath, now: utcIso });
+  const write = createIntake({ ledger, areas, now: utcIso });
+  const relations = createRelations({ ledger, recall });
+
+  const nodes = {
+    values: () => ledger.values(),
+    get size() {
+      return ledger.size();
+    },
+  };
+  function sessionIdOf(agent) {
+    return String(agent?.session?.id ?? agent?.id ?? "").trim();
+  }
+
+  // 回合类型在 organs/turn-kind.mjs（支撑器官）。这里只做宿主翻译与薄委托。
+  function turnKindLine() {
+    const agent = ctx.agents?.currentInitiator?.();
+    return turnkind.line({ sessionId: sessionIdOf(agent), text: latestUserTextFromSession(agent) });
+  }
+
+  // 回合类型的宿主装配（徽标 / 投影 / 判错命令 / 读路由）在 wire/host-edge.mjs：
+  // 它只收宿主服务、不创建器官，组合根只调一次 register()。
+  const badge = createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review });
+  badge.register();
+
+  // 相近候选在 domains/recall.mjs（P3）。保留同名薄委托，调用点不用改。
+  const nearOf = (node) => recall.near(node);
+
+  // 存储、写序、自检都在 organs/ledger.mjs（P1）。
+  const load = () => ledger.load();
+  const healthLine = () => ledger.healthLine();
+
+  // 加载期冒烟的行为在 domains/recall.mjs（index 不碰节点字段）；这里只把它接进状态行。
+  function smokeLine() {
+    load();
+    return recall.smoke();
+  }
+
+  // 状态行的取数在这里（跨器官编排留在 index），拼句子在 lib/status-text.mjs。
+  function statsLine() {
+    load();
+    const table = areas.table();
+    // 生长区 = 不在种子里的区。它只是一句统计：立区即生效，没有"定"这一步（2026-11-15）。
+    const grown = [...table.byId.keys()].filter((id) => !table.seedIds.has(id)).length;
+    // 悬空区 = 节点挂着一个已不存在的区 id。它不再是"下回补"，而是"某个模块被移除时没处置干净"，
+    // 所以单独报出来：数据没丢（按未分区可见），但结构上留着一条断链。
+    const { dangling } = areas.counts(nodes.values());
+    const diaryState = diary.data();
+    const sessionId = sessionIdOf(ctx.agents?.currentInitiator?.());
+    return formatStatus({
+      nodeCount: nodes.size,
+      areaCount: table.byId.size,
+      grownAreas: grown,
+      areaWarn: areas.warnLine(),
+      loadError: ledger.loadError,
+      dangling,
+      diaryError: diaryState.error,
+      diaryBad: diaryState.bad,
+      usage: sessionId.length === 0 ? null : usage.stats(sessionId),
+      continuation: sessionId.length > 0 && turnkind.isContinuation(sessionId),
+      projectionsMissing: !badge.projectionWired,
+      reviewBroken: review.health().broken,
+      docWarn,
+      smoke: smokeLine(),
+    });
+  }
+
+  /** 完整状态文本（状态/类型/健康）。宿主快照不再承载它：pre-step 发它，测试读 apply 的返回值。 */
+  function statusText() {
+    return statusStepHealth({
+      stats: statsLine(),
+      turnKind: turnKindLine(),
+      health: [healthLine(), staleCodeLine({ pluginDir: PLUGIN_DIR, loadedAt: LOADED_AT, runtime: RUNTIME_FILES })]
+        .filter(Boolean)
+        .join("\n"),
+    });
+  }
+
+  // 静态面：协议 + 权威区。只随文件变——系统提示保持稳定，路由若把 systemPrompt 变化复制进历史，
+  // 也不会每步多一份整提示（2026-12-01 实测 in-history：57 份 × ~2.9k token）。
+  ctx.systemPrompt.section({
+    name: "memory-protocol",
+    order: 950,
+    text: () => {
+      const staticText = injection.text();
+      return protocolAuthority({
+        protocol: staticText.protocol,
+        authorityTitle: staticText.authorityTitle,
+        authority: staticText.authority,
+        budget: staticText.budget,
+      });
+    },
+  });
+
+  // 动态面（2026-12-03 全切）：不再注册 systemPrompt.context。宿主的重发粒度是**整块快照**——
+  // 任一 context 文本变了，它把全部 ≈1k 字符重发一遍（实测其中我们只占 107）。所以所有每回合/每步
+  // 变化的内容改由 agent/pre-step 以极短 user 消息发出：回合第一步发完整状态（状态/类型/健康），
+  // 之后只发步数；中途状态真变了再补一条完整状态。宿主快照因此只在会话开始时出现一次。
+
+  const lastStatus = new Map();
+  ctx.on("agent/pre-step", async (payload, next) => {
+    try {
+      // 宿主没送 turn-stopping 时兜底：进新回合先结掉上一回合（M-4 同类，2026-12-03）。
+      usage.rollTurn({ sessionId: sessionIdOf(payload?.agent), turn: payload?.turn });
+    } catch {
+      // 补结算失败不能挡住回合。
+    }
+    try {
+      usage.observeStep({
+        sessionId: sessionIdOf(payload?.agent),
+        turn: payload?.turn,
+        step: payload?.step,
+      });
+    } catch {
+      // 计数器失败不能影响回合。
+    }
+    try {
+      turnkind.observe({
+        sessionId: sessionIdOf(payload?.agent),
+        turn: payload?.turn,
+        text: latestUserText(payload?.messages) || latestUserTextFromSession(payload?.agent),
+      });
+    } catch {
+      // 类型分类失败不能影响回合。
+    }
+    let decision = typeof next === "function" ? await next() : { kind: "enter", messages: payload?.messages ?? [] };
+    // 动态状态与步数（2026-12-03）：本插件不注册 systemPrompt.context（宿主按整块重发），全部走这里。
+    // 回合第一步必发完整状态（状态/类型/健康）；之后只在状态真变了时补发；每步再带一行步数。
+    try {
+      const sessionId = sessionIdOf(payload?.agent);
+      const key = sessionId === "" ? "\u0000none" : sessionId;
+      const full = statusText();
+      const stats = sessionId === "" ? null : usage.stats(sessionId);
+      const step = sessionId === "" ? "" : usage.stepLine(sessionId);
+      const pending = stats?.pendingCount ?? 0;
+      const continuation = sessionId === "" ? false : turnkind.isContinuation(sessionId);
+      // 持久提醒（2026-12-03）：继续型免；没查过 → 未检索；查过但还有命中未 cite → n-m。
+      const warn = continuation
+        ? ""
+        : stats?.hasTurn === true
+          ? pending > 0
+            ? `${pending} 次检索未引用`
+            : ""
+          : "未检索";
+      const parts = [];
+      if (step !== "") parts.push(step.replace(/。$/, ""));
+      if (warn !== "") parts.push(warn);
+      const note = parts.length === 0 ? "" : `〔${parts.join("；")}。〕`;
+      const firstOfTurn = Number(payload?.step) === 1;
+      const changed = lastStatus.get(key) !== full;
+      let text = "";
+      if (firstOfTurn || changed) {
+        lastStatus.set(key, full);
+        if (lastStatus.size > 512) lastStatus.delete(lastStatus.keys().next().value);
+        text = note === "" ? full : full === "" ? note : `${full}\n\n${note}`;
+      } else {
+        text = note;
+      }
+      if (text !== "" && decision !== undefined && Array.isArray(decision.messages)) {
+        decision = {
+          ...decision,
+          messages: [
+            ...decision.messages,
+            {
+              id: randomUUID(),
+              role: "user",
+              content: [{ type: "text", text }],
+              source: { kind: "memory-graph", form: "status" },
+            },
+          ],
+        };
+      }
+    } catch {
+      // 注入不是决策的一部分：拼不出来就只给原决策。
+    }
+    return decision;
+  });
+
+  // 后置处理：pwsh 截断提醒 + write 成功后记「已知全文」（tools/post-execute 是 waterfall）。
+  // 先让下游决策落地，再决定要不要改写，避免吞掉别人的 accept/block。
+  let guards = null;
+  const grepSummary = createGrepSummary();
+  ctx.on("tools/post-execute", async (exec, result, next) => {
+    let decision = await next();
+    // grep 结果过大：全文写临时目录，只回摘要（前 20 条 + 按文件的本地行号范围）。
+    if (exec?.name === "grep" && decision?.kind === "accept" && result?.isError !== true) {
+      try {
+        const blocks = Array.isArray(decision.content)
+          ? decision.content
+          : Array.isArray(result?.content)
+            ? result.content
+            : [];
+        const text = blocks.map((block) => (block?.type === "text" ? String(block.text ?? "") : "")).join("\n");
+        const summarized = grepSummary.summarize(text);
+        if (summarized !== null) {
+          decision = {
+            // 宿主契约把 additionalContexts 当批结果的一部分；重建 content 不能把它丢掉（对齐 glob 分支）。
+            ...(decision.additionalContexts !== undefined ? { additionalContexts: decision.additionalContexts } : {}),
+            kind: "accept",
+            content: [{ type: "text", text: summarized.summary }],
+          };
+        }
+      } catch {
+        // 摘要失败保留原结果：不能让 grep 整体坏掉。
+      }
+    }
+    if (exec?.name === "write" && decision?.kind === "accept" && result?.isError !== true && guards !== null) {
+      guards.noteWritten(exec);
+    }
+    return pwshPostExecute({ exec, result, decision });
+  });
+
+  ctx.on("tools/pre-execute", async (exec, next) => {
+    try {
+      const sessionId = sessionIdOf(exec?.agent) || sessionIdOf(ctx.agents?.currentInitiator?.());
+      // memory_cite 是记账动作，不是调查：不计入「本轮工具步」。
+      if (sessionId.length > 0 && exec?.name !== "memory_cite") {
+        usage.observeTool({ sessionId, name: exec?.name });
+      }
+    } catch {
+      // 计数失败不能影响工具调用。
+    }
+    return typeof next === "function" ? next() : { kind: "allow" };
+  });
+
+  ctx.on("agent/turn-stopping", async (payload) => {
+    const agent = payload?.agent;
+    const sessionId = sessionIdOf(agent);
+    if (sessionId.length === 0) {
+      // 拿不到会话 id 也要有回合边界：否则上一回合的池子漏进下一回合（M-4）。
+      try {
+        await usage.settleAll();
+      } catch {
+        // 兜底失败不能挡住回合结束。
+      }
+      return;
+    }
+    // 先读本回合的召回状态：settle 会把它清掉，结算前必须先判。
+    let stats = { hasTurn: false, recalled: 0, cited: 0 };
+    try {
+      load();
+      stats = usage.stats(sessionId);
+    } catch {
+      // 读不到就按"没检索"处理：宁可罚错一次，也不让违规静默通过。
+    }
+    const turnKey = `${sessionId}\u0000${String(payload?.turn ?? -1)}`;
+    if (stats.hasTurn !== true) {
+      // steer 停用中（用户 2026-11-21：「这条路目前是错误的，但代码有用」）。
+      // 恢复时解开本块，并补「没检索的回合会 steer」的断言与变异——停用的代码没有守卫。
+      /*
+      if (!steeredTurns.has(turnKey) && typeof agent?.steer === "function") {
+        steeredTurns.add(turnKey);
+        pruneTurnKeys();
+        try {
+          // 必须是完整 UserMessage：宿主不校验 steer 入参，缺 id/role 会原样落盘，
+          // 序列化时产出一条没有 role 的请求项，下一轮 UNSUPPORTED_CONTENT / 422 直接打死会话。
+          // id 还兼 inbox 查重，缺了两次 pending 会撞 "message undefined is already pending"。
+          await agent.steer({
+            id: randomUUID(),
+            role: "user",
+            content: [{ type: "text", text: VIOLATION_STEER }],
+            source: { kind: "memory-graph" },
+          });
+        } catch {
+          // 留不住就算了：不需要让回合崩。
+        }
+      }
+      */
+    }
+    try {
+      usage.resetStep(sessionId);
+    } catch {
+      // 计数器失败不能影响回合。
+    }
+    // 图读不到也要清回合状态：否则上一回合的召回/读过会漏到下一回合——
+    // 状态行误报「本轮召回 N 条」、cite 的池子被污染、结算时给上一回合的条目记 miss。
+    // settle 里的 flush 自己会 requireLoaded 并吞掉失败，不会写坏图，所以不必提前 return。
+    try {
+      await usage.settle({ sessionId });
+    } catch {
+      // Accounting must never break a turn.
+    }
+  });
+
+  /** 把宿主 exec 折成插件自己的调用语境；工具只收 ctx，不收 exec（R2）。 */
+  function withHostFrame(tool) {
+    return {
+      ...tool,
+      // 与状态行 / turn-stopping 同一口径（见 sessionIdOf）：session.id 缺省时退到 agent.id。
+      // 都拿不到就仍是 undefined——usage 用 !== undefined 判断，空串会造出一条没人读的回合状态。
+      execute: (args, exec) => {
+        const sessionId = sessionIdOf(exec?.agent);
+        return tool.execute(args, { sessionId: sessionId.length > 0 ? sessionId : undefined });
+      },
+    };
+  }
+  const registerTool = (tool) => {
+    // 记下真正注册的名字：加载末尾与 lib/tool-face.mjs 对账（名单是唯一出处）。
+    registered.push(String(tool.name ?? ""));
+    ctx.tools.register(withHostFrame(tool));
+  };
+
+  // 守卫收归一个支撑器官（organs/guards.mjs）：创建、顺序、依赖、清单都在那里；这里只做一次注册。
+  // 宿主没有 tools.guard（老版本）时静默跳过，不阻断插件加载。
+  if (typeof ctx.tools?.guard === "function" && typeof ctx.effect === "function") {
+    guards = createGuards({
+      pluginDir: PLUGIN_DIR,
+      patchPath: ctx.get?.("profileContext")?.patchPath ?? "",
+      backupEdit: backupBeforeEdit,
+      usage,
+      review,
+    });
+    const guardList = guards.list();
+    ctx.effect(() => {
+      const disposers = guardList.map((guard) => ctx.tools.guard(guard));
+      return () => {
+        for (const dispose of disposers) if (typeof dispose === "function") dispose();
+      };
+    });
+  }
+
+  registerTool(createSearchTool({ defineTool, formatResults, ledger, recall, usage }));
+  registerTool(createReadTool({ defineTool, formatNode, ledger, usage }));
+  registerTool(createCiteTool({ defineTool, usage }));
+  registerTool(createReviewTool({ defineTool, review }));
+
+  // 关系域（memory_link / memory_suggest / memory_unlink / memory_expand）在 domains/relations.mjs；
+  // tools/relations.mjs 只留 schema 与渲染。
+  // 一律走 registerTool：R2 说工具只收 ctx，绕过 withHostFrame 就会拿到 exec（2026-11-15 修）。
+  for (const tool of createRelationTools({ defineTool, formatExpand, relations })) registerTool(tool);
+
+  // 分区域已独立成 tools/area.mjs（建区/移区 + 维护工具）。
+  // 维护工具默认不注册（省每轮 schema）：config.maintenance=true 时才挂上。
+  const areaTools = createAreaTools({ defineTool, ledger, areas, write });
+  if (MAINTENANCE) {
+    // 名单的唯一出处是 lib/tool-face.mjs；这里按名单注册，creator 表必须与名单严格对齐。
+    // 对不上就加载失败：不让「加了工具但没进名单」悄悄变成 doc-sync 眼里的常驻工具（2026-11-30）。
+    const maintenance = maintenanceNames();
+    const creators = {
+      memory_restore: areaTools.restore,
+      memory_set_area: areaTools.setArea,
+      memory_retitle: areaTools.retitle,
+      // 权威区按需读：总则已不常驻注入，维护时按需调。
+      memory_authority: createAuthorityTool({ defineTool, manifestPath: injectPath }),
+    };
+    const unlisted = Object.keys(creators).filter((name) => !maintenance.includes(name));
+    const unimplemented = maintenance.filter((name) => creators[name] === undefined);
+    if (unlisted.length > 0 || unimplemented.length > 0) {
+      throw new Error(
+        `维护工具名单与注册表不一致：名单多出 ${unimplemented.join("、") || "（无）"}，注册表多出 ${unlisted.join("、") || "（无）"}。`,
+      );
+    }
+    for (const name of maintenance) registerTool(creators[name]);
+  }
+
+  registerTool(
+    createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write, usage, nearOf }),
+  );
+
+  registerTool(createTestTool({ defineTool, ledger, write }));
+
+  registerTool(areaTools.area);
+
+  // 日记是私记层：只由我在正式回答前写，不问用户、不进回答、不计入记忆状态行。
+  registerTool(
+    createDiaryWriteTool({ defineTool, ledger, diary, diaryWrite }),
+  );
+
+  // 工具面唯一出处是 lib/tool-face.mjs：运行期注册集合必须正好等于名单（维护模式取全集）。
+  // 反方向（tools/*.mjs 里每个名字都在名单里）由 guards 的静态断言看；这里看真的注册了什么。
+  const expected = TOOL_FACE.filter((tool) => tool.maintenance !== true || MAINTENANCE)
+    .map((tool) => tool.name)
+    .sort();
+  const actual = [...new Set(registered)].sort();
+  const missing = expected.filter((name) => !actual.includes(name));
+  const extra = actual.filter((name) => !expected.includes(name));
+  if (missing.length > 0 || extra.length > 0) {
+    throw new Error(
+      `工具面与注册表不一致：名单里没注册 ${missing.join("、") || "（无）"}，注册了名单外的 ${extra.join("、") || "（无）"}。`,
+    );
+  }
+
+  // 测试读状态文本用：宿主忽略 apply 的返回值；现场由 agent/pre-step 的极短消息承载状态。
+  return { statusText };
+}
+
+export { inject, name };

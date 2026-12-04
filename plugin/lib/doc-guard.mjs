@@ -1,0 +1,63 @@
+// 文档守卫：`edit` / `write` 覆盖顶层文档之前，重算一遍文档策略。
+//
+// 只拦**错误**（标签行、日期、勾选、「开放」标题）；行数超限是警告，放行，仍由 gate 打。
+// 变更记录是历史，不受结构规则约束（引用检查也把它排除）。
+// 依赖：node:fs、node:path、lib/guard-args.mjs、lib/guard-path.mjs、lib/text-io.mjs、
+//       lib/doc-policy.mjs、lib/doc-refs.mjs。
+// 契约：createDocGuard({ docsDir, pluginDir?, workspaceRoot? }) → guard(execution) → 拒绝话术或 undefined。
+// 相对 file_path 按 workspaceRoot（缺省由 pluginDir 推出工作区根）解析——与宿主的 edit/write 同基准。
+
+import { existsSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
+import { parseArgs } from "./guard-args.mjs";
+import { readText } from "./text-io.mjs";
+import { checkDocs, collectDocs } from "./doc-policy.mjs";
+import { checkRefs, collectCode } from "./doc-refs.mjs";
+import { pathKey, resolveTarget, workspaceRootOf } from "./guard-path.mjs";
+import { isMemoryDoc } from "./docs-backup.mjs";
+
+export function createDocGuard({ docsDir, pluginDir = "", workspaceRoot = "", exists = existsSync, read = readText } = {}) {
+  const dir = resolve(docsDir);
+  // 相对路径按工作区根解析（宿主口径）；归一在 lib/guard-path.mjs，五处守卫共用。
+  const root = workspaceRoot !== "" ? workspaceRoot : workspaceRootOf(pluginDir);
+  return function docGuard(execution) {
+    if (execution?.name !== "write" && execution?.name !== "edit") return undefined;
+    const args = parseArgs(execution.arguments);
+    const raw = typeof args?.file_path === "string" ? args.file_path : "";
+    const target = resolveTarget(raw, { workspaceRoot: root });
+    if (target === null) return undefined;
+    // 「归我管」与 docs-backup 共用同一个谓词（2026-12-02）：两份定义各写一遍时会漂。
+    if (!isMemoryDoc(dir, target)) return undefined;
+    const name = basename(target);
+    if (name === "变更记录.md") return undefined; // 历史：旧节号与旧日期都是事实
+
+    let text;
+    if (execution.name === "write") {
+      if (typeof args.content !== "string") return undefined;
+      text = args.content;
+    } else {
+      if (!exists(target)) return undefined;
+      let current;
+      try {
+        current = read(target);
+      } catch {
+        return undefined;
+      }
+      const oldString = typeof args.old_string === "string" ? args.old_string : "";
+      const newString = typeof args.new_string === "string" ? args.new_string : "";
+      if (oldString === "") return undefined;
+      const at = current.indexOf(oldString);
+      if (at < 0) return undefined; // 工具会自己报「找不到」
+      if (!args.replace_all && current.indexOf(oldString, at + oldString.length) >= 0) return undefined;
+      text = args.replace_all
+        ? current.split(oldString).join(newString)
+        : current.slice(0, at) + newString + current.slice(at + oldString.length);
+    }
+
+    const { errors } = checkDocs([{ rel: name, text }]);
+    const entries = collectDocs(dir).map((entry) => (entry.rel === name ? { rel: name, text } : entry));
+    const refProblems = checkRefs([...entries, ...(pluginDir === "" ? [] : collectCode(pluginDir))]);
+    const problems = [...errors, ...refProblems];
+    return problems.length > 0 ? `文档策略拒绝写入：${problems.join("；")}` : undefined;
+  };
+}

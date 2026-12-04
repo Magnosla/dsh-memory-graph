@@ -1,0 +1,6 @@
+# 运行期数据：记忆图、日记、自述——只属于你本地
+data/
+node_modules/
+*.bak
+*.log
+.DS_Store

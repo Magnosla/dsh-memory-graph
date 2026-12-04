@@ -1,0 +1,283 @@
+// 一次性迁移：events.jsonl（事件日志）→ graph.json（节点记录）。默认 dry-run。
+//
+// 只迁「判断」：write / status / area / areaDef / areaUndef / link / unlink / test。
+// cite / touch / miss / use / naked 全部丢弃——它们是旧模型的痕迹，不是节点状态；
+// 使用计数从 0 重新累积。
+//
+// 用法：
+//   node migrate.mjs                 只统计，不写
+//   node migrate.mjs --apply         写 graph.json（已存在则拒绝，除非 --force）
+//   node migrate.mjs --root <目录>   指定记忆目录
+import { copyFileSync, existsSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { writeTextAtomic } from "./lib/atomic.mjs";
+import { serializeGraph } from "./lib/graph-file.mjs";
+import { coerceStats, keyIndex, normalizeNode } from "./lib/model.mjs";
+import { LINK_TYPES } from "./lib/links.mjs";
+import { MEMORY_DIR } from "./lib/paths.mjs";
+import { readText } from "./lib/text-io.mjs";
+import { STATUSES } from "./lib/node-tables.mjs";
+
+const argv = process.argv.slice(2);
+const APPLY = argv.includes("--apply");
+const force = argv.includes("--force");
+const rootFlag = argv.indexOf("--root");
+const root = resolve(rootFlag >= 0 ? String(argv[rootFlag + 1] ?? "") : MEMORY_DIR);
+const eventsPath = join(root, "events.jsonl");
+const graphPath = join(root, "graph.json");
+
+const nodes = new Map();
+const areaDefs = new Map();
+const areaRemoved = new Set();
+const stat = {
+  lines: 0,
+  badLines: 0,
+  write: 0,
+  status: 0,
+  area: 0,
+  areaDef: 0,
+  areaUndef: 0,
+  link: 0,
+  unlink: 0,
+  test: 0,
+  dropped: {},
+  keyConflicts: 0,
+  unknown: 0,
+};
+
+const STATUS_SET = new Set(STATUSES);
+const DROP = new Set(["cite", "touch", "miss", "use", "naked"]);
+
+function apply(event) {
+  const t = String(event?.t ?? "");
+  if (DROP.has(t)) {
+    stat.dropped[t] = (stat.dropped[t] ?? 0) + 1;
+    return;
+  }
+  if (t === "write") {
+    const node = normalizeNode({ ...event.node });
+    // 旧统计不迁：cite/miss/touch 从 0 开始；stats.tests 由 test 事件重建。
+    if (node !== undefined) {
+      node.stats = coerceStats(undefined, node.ts);
+      // 旧事件只记 replaces，不记 supersedes 边；2.0 的「被谁取代」与 compact
+      // 折叠都从边读，所以迁移时补一条 keep 边（旧数据没有 compact/keep 信息）。
+      if (typeof node.replaces === "string" && node.replaces.length > 0) {
+        node.edges = Array.isArray(node.edges) ? node.edges : [];
+        if (!node.edges.some((edge) => edge?.type === "supersedes" && edge?.to === node.replaces)) {
+          node.edges.push({ to: node.replaces, type: "supersedes", kind: "keep" });
+        }
+        if (node.replacesKind === undefined) node.replacesKind = "keep";
+      }
+    }
+    if (node === undefined || typeof node.id !== "string" || node.id.length === 0) {
+      stat.badLines += 1;
+      return;
+    }
+    if (!STATUS_SET.has(node.status)) {
+      // 与写端同口径：非法 status 不再「收留为 active」，记为坏行（2026-12-02）。
+      stat.badLines += 1;
+      return;
+    }
+    // 取代关系在**这个 write 事件此刻**生效（与 ledger.applyOperation 同形）。原先跑完事件流再
+    // 统一标一遍，会把「取代之后目标又被 write / status: active 复活」的节点重新标死，静默退出召回。
+    if (typeof node.replaces === "string") {
+      const target = nodes.get(node.replaces);
+      if (target !== undefined && target.status === "active") target.status = "superseded";
+    }
+    // 与写端口径一致（2026-12-02）：同 key 已有别的 active 节点时拒绝落这条。
+    // 否则迁移能造出「被取代者复活」或「同 key 双 active」——写端会拒，迁移不该默默接受。
+    if (node.status === "active") {
+      const clash = [...nodes.values()].find(
+        (other) =>
+          other.id !== node.id && other.status === "active" && keyIndex(other.scope, other.key) === keyIndex(node.scope, node.key),
+      );
+      if (clash !== undefined && node.replaces !== clash.id) {
+        stat.keyConflicts += 1;
+        return;
+      }
+    }
+    nodes.set(node.id, node);
+    stat.write += 1;
+    return;
+  }
+  if (t === "status") {
+    const node = nodes.get(String(event.id ?? ""));
+    if (node === undefined || !STATUS_SET.has(event.status)) {
+      stat.badLines += 1;
+      return;
+    }
+    node.status = event.status;
+    stat.status += 1;
+    return;
+  }
+  if (t === "area") {
+    const node = nodes.get(String(event.id ?? ""));
+    if (node === undefined) {
+      stat.badLines += 1;
+      return;
+    }
+    node.area = Array.isArray(event.area) ? event.area.map(String) : [];
+    stat.area += 1;
+    return;
+  }
+  if (t === "areaDef") {
+    const id = String(event.id ?? "");
+    if (id.length === 0) {
+      stat.badLines += 1;
+      return;
+    }
+    areaDefs.set(id, {
+      layer: event.layer === "public" ? "public" : "special",
+      desc: String(event.desc ?? ""),
+      ts: String(event.ts ?? ""),
+    });
+    areaRemoved.delete(id);
+    stat.areaDef += 1;
+    return;
+  }
+  if (t === "areaUndef") {
+    const id = String(event.id ?? "");
+    areaDefs.delete(id);
+    areaRemoved.add(id);
+    stat.areaUndef += 1;
+    return;
+  }
+  if (t === "link" || t === "unlink") {
+    const source = nodes.get(String(event.from ?? ""));
+    const to = String(event.to ?? "");
+    const type = String(event.type ?? "related_to");
+    if (source === undefined) {
+      stat.badLines += 1;
+      return;
+    }
+    // 关系类型必须是四种之一，且 supersedes 不能从 link 进（它只由 write+replaces 产生）。
+    if (type === "supersedes" || !LINK_TYPES.includes(type)) {
+      stat.badLines += 1;
+      return;
+    }
+    source.edges = Array.isArray(source.edges) ? source.edges : [];
+    const at = source.edges.findIndex((edge) => edge?.to === to && edge?.type === type);
+    if (t === "unlink") {
+      if (at >= 0) source.edges.splice(at, 1);
+      stat.unlink += 1;
+      return;
+    }
+    if (at < 0) {
+      source.edges.push(event.note ? { to, type, note: String(event.note) } : { to, type });
+    }
+    stat.link += 1;
+    return;
+  }
+  if (t === "test") {
+    const node = nodes.get(String(event.id ?? ""));
+    const verdict = String(event.verdict ?? "");
+    if (node === undefined || (verdict !== "held" && verdict !== "broken")) {
+      stat.badLines += 1;
+      return;
+    }
+    node.tested = verdict === "held" || verdict === "broken";
+    node.stats.tests.push({ ts: String(event.ts ?? ""), verdict, note: String(event.note ?? "") });
+    if (verdict === "broken") node.status = "archived";
+    stat.test += 1;
+    return;
+  }
+  stat.unknown += 1;
+}
+
+let text;
+try {
+  text = readText(eventsPath);
+} catch (error) {
+  console.error(`读不到事件日志：${eventsPath}（${error?.code ?? error?.message ?? "未知错误"}）。`);
+  process.exit(1);
+}
+for (const line of text.split(/\r?\n/)) {
+  if (line.trim().length === 0) continue;
+  stat.lines += 1;
+  try {
+    apply(JSON.parse(line));
+  } catch {
+    stat.badLines += 1;
+  }
+}
+
+const statusCount = { active: 0, superseded: 0, archived: 0 };
+let edges = 0;
+let supersedesEdges = 0;
+let danglingEdges = 0;
+let danglingReplaces = 0;
+for (const node of nodes.values()) {
+  statusCount[node.status] = (statusCount[node.status] ?? 0) + 1;
+  for (const edge of node.edges) {
+    edges += 1;
+    if (edge?.type === "supersedes") supersedesEdges += 1;
+    if (!nodes.has(String(edge?.to ?? ""))) danglingEdges += 1;
+  }
+  if (typeof node.replaces === "string" && !nodes.has(node.replaces)) danglingReplaces += 1;
+}
+
+const summary = {
+  root,
+  事件行: stat.lines,
+  坏行: stat.badLines,
+  未知类型: stat.unknown,
+  丢弃的使用事件: stat.dropped,
+  节点: nodes.size,
+  状态: statusCount,
+  边: edges,
+  取代边: supersedesEdges,
+  悬空边: danglingEdges,
+  悬空replaces: danglingReplaces,
+  区定义: areaDefs.size,
+  移除的区: areaRemoved.size,
+  操作: {
+    write: stat.write,
+    status: stat.status,
+    area: stat.area,
+    areaDef: stat.areaDef,
+    areaUndef: stat.areaUndef,
+    link: stat.link,
+    unlink: stat.unlink,
+    test: stat.test,
+  },
+};
+console.log(JSON.stringify(summary, null, 2));
+
+if (!APPLY) {
+  console.log("\n（dry-run：没写任何文件；确认后加 --apply）");
+  process.exit(0);
+}
+if (existsSync(graphPath) && !force) {
+  console.error(`\ngraph.json 已存在：${graphPath}。迁移会覆盖它，确认后加 --force（或先移走旧文件）。`);
+  process.exit(1);
+}
+
+if (existsSync(eventsPath)) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  copyFileSync(eventsPath, join(root, `events.pre-migrate-${stamp}.jsonl`));
+}
+// 跨进程写的第一步（2026-11-27）：图刚被人写过就别覆盖。插件每回合末 flush，
+// 所以「30 秒内写过」几乎总意味着有活着的会话在写；宁可误拒，让用户稍后重跑。
+if (existsSync(graphPath)) {
+  const ageMs = Date.now() - statSync(graphPath).mtimeMs;
+  if (ageMs < 30_000) {
+    console.error(
+      `\n拒绝写：${graphPath} 在 ${Math.round(ageMs / 1000)} 秒前刚被写过（插件每回合会 flush）。等会话闲下来再重跑 --apply。`,
+    );
+    process.exit(1);
+  }
+}
+
+writeTextAtomic(
+  graphPath,
+  serializeGraph(
+    {
+      nodes: [...nodes.values()],
+      areas: { defs: Object.fromEntries(areaDefs), removed: [...areaRemoved] },
+      savedAt: new Date().toISOString(),
+    },
+    // 写出口必须严：迁移是唯一能批量造坏数据的路径（2026-12-02）。
+    { strict: true },
+  ),
+);
+console.log(`\n已写出 ${graphPath}（${nodes.size} 个节点）。events.jsonl 未改动。`);

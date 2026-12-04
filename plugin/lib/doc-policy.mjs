@@ -1,0 +1,57 @@
+// 文档策略：把「必须」从文字搬进断言。
+//
+// 拥有：两条判据——文档不许写「最后更新/最后修改」（错误）；除变更记录外，文档超过上限（警告；评审 120，其余 250）。
+// 不拥有：自动区生成（lib/doc-sync.mjs）、问题怎么打印与怎么退出（调用方）。
+// 依赖：node:fs、node:path、lib/text-io.mjs（文本解码拒绝 GBK/BOM）。
+// 契约：collectDocs(dir) → [{ rel, text }]（只顶层 .md；目录不存在返回 []）；
+//       checkDocs(entries) → { errors, warnings }，串里带文件名与行号。
+
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { readText } from "./text-io.mjs";
+
+// 评审只收理由，压到 120；其余文档是维护/契约手册，250 够用。
+export const REVIEW_MAX_LINES = 120;
+export const DEFAULT_MAX_LINES = 250;
+
+// 只认「最后更新：」这种标签行，不认散文里提到的词——否则解释这条规则本身就会误报。
+const LABEL_RE = /^\s*(?:>\s*)?最后(?:更新|修改)\s*[：:]/;
+
+// 变更记录按时间追加，不受上限约束；其余文档都得能被读完。
+const LINE_LIMIT_EXEMPT = new Set(["变更记录.md"]);
+
+export function collectDocs(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+    .map((entry) => ({ rel: entry.name, text: readText(join(dir, entry.name)) }));
+}
+
+function lineCount(text) {
+  const lines = text.split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.length;
+}
+
+export function checkDocs(entries) {
+  const errors = [];
+  const warnings = [];
+  for (const { rel, text } of entries) {
+    const lines = text.split(/\r?\n/);
+    lines.forEach((line, at) => {
+      if (LABEL_RE.test(line)) errors.push(`${rel}:${at + 1} 含「最后更新」或「最后修改」`);
+    });
+    if (rel === "评审与设计.md") {
+      const cut = text.indexOf("\n## 一、");
+      if (cut >= 0 && /\d{4}-\d{2}-\d{2}/.test(text.slice(cut))) errors.push(`${rel}：§零 之外有日期`);
+      if (/^\s*- \[ \]/m.test(text)) errors.push(`${rel}：有待办勾选`);
+      if (/^#{2,}\s.*开放/m.test(text)) errors.push(`${rel}：标题含「开放」`);
+    }
+    if (!LINE_LIMIT_EXEMPT.has(rel)) {
+      const n = lineCount(text);
+      const limit = rel === "评审与设计.md" ? REVIEW_MAX_LINES : DEFAULT_MAX_LINES;
+      if (n > limit) warnings.push(`${rel}：行数 ${n} 超过上限 ${limit}（只告警）`);
+    }
+  }
+  return { errors, warnings };
+}

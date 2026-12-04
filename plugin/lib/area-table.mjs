@@ -1,0 +1,62 @@
+// 区域可见性的唯一实现：种子 ∪ areaDef − areaUndef，公共性三个来源，同名以种子为准。
+// 为什么抽出来：organs/areas.mjs 用实时状态、lib/doc-sync.mjs 用文件快照，两处曾各写一遍；
+// 规则改一次要记得改两处，靠注释「口径一致」不是机制。
+export function composeAreaTable({ seedAreas = [], defaultPublic = [], defs = [], removed = [] }) {
+  const byId = new Map();
+  const seedIds = new Set();
+  const rejected = [];
+  for (const entry of seedAreas) {
+    if (typeof entry?.id !== "string" || entry.id.length === 0) {
+      rejected.push({ id: String(entry?.id ?? ""), why: "id 为空" });
+      continue;
+    }
+    // layer 是闭合两值：拼错（"Public"、带空格）不再是「默认 public」——那会把错的一侧落到可见上（2026-12-02）。
+    if (entry.layer !== "public" && entry.layer !== "special") {
+      rejected.push({ id: entry.id, why: `layer=${JSON.stringify(entry.layer)} 不在 public|special` });
+      continue;
+    }
+    byId.set(entry.id, {
+      id: entry.id,
+      layer: entry.layer,
+      desc: String(entry.desc ?? ""),
+      keywords: Array.isArray(entry.keywords) ? entry.keywords.map(String) : [],
+    });
+    seedIds.add(entry.id);
+  }
+  // 运行期建的区接在种子上：同名的以种子为准（种子是人定的，事件是长出来的）。
+  for (const def of defs) {
+    if (typeof def?.id !== "string" || def.id.length === 0) continue;
+    if (!byId.has(def.id)) {
+      byId.set(def.id, {
+        ...def,
+        keywords: Array.isArray(def.keywords) ? def.keywords.map(String) : [],
+      });
+    }
+  }
+  // 移除是最后说的话：它压过种子与 areaDef。
+  for (const id of removed) byId.delete(String(id));
+  // 公共性：① defaultPublic 点名的；② 种子自带 public；③ 非种子的 areaDef public。
+  // ③ 必须排除种子已有的 id：否则把区写进 areas.json 定成 special 是空操作。
+  const publicIds = [
+    ...new Set([
+      ...defaultPublic.map(String).filter((id) => byId.has(id)),
+      ...[...byId.values()]
+        .filter((def) => def.layer === "public" && seedIds.has(def.id))
+        .map((def) => def.id),
+      ...defs
+        .filter((def) => def?.layer === "public" && typeof def.id === "string" && !seedIds.has(def.id) && byId.has(def.id))
+        .map((def) => def.id),
+    ]),
+  ];
+  return { byId, publicIds, seedIds, rejected };
+}
+
+/** 关键词打分结果 → 至多两个区；并列第一不猜，返回空 ids 与候选（交给调用方提示）。 */
+export function pickScoredAreas(scored) {
+  const sorted = [...scored].sort((a, b) => b.hits - a.hits);
+  if (sorted.length === 0) return { ids: [], tie: [] };
+  const top = sorted[0].hits;
+  const tied = sorted.filter((item) => item.hits === top);
+  if (tied.length > 1) return { ids: [], tie: tied.map((item) => item.id) };
+  return { ids: sorted.slice(0, 2).map((item) => item.id), tie: [] };
+}

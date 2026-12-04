@@ -1,0 +1,12 @@
+{
+  "provenanceFactor": { "file": "lib/scoring.mjs", "match": "provenanceFactor", "why": "inferred 降权；只在相关性接近时起作用" },
+  "weightFactor": { "file": "lib/scoring.mjs", "match": "weightFactor", "why": "自评只作先验（w 默认 0.5）" },
+  "tokenize": { "file": "lib/text.mjs", "match": "tokenize", "why": "中文二字组；单字制造虚假重叠" },
+  "BM25_K1": { "file": "lib/text.mjs", "match": "BM25_K1", "why": "词频饱和常数" },
+  "BM25_B": { "file": "lib/text.mjs", "match": "BM25_B", "why": "长度归一强度" },
+  "relThreshold": { "file": "domains/recall.mjs", "docOnly": true, "why": "rel 低于门槛不注入；没有同名常量" },
+  "dl": { "file": "domains/recall.mjs", "docOnly": true, "why": "长度代理（按字段加权），内联在搜索里" },
+  "使用分量": { "file": "lib/scoring.mjs", "docOnly": true, "why": "被引用加分、召回未用扣分；上下界都不归零" },
+  "新鲜分量": { "file": "lib/scoring.mjs", "docOnly": true, "why": "随时间衰减" },
+  "引用判定": { "file": "organs/usage.mjs", "docOnly": true, "why": "只认 memory_cite 显式申报；不存理由" }
+}

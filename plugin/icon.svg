@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Memory Graph">
+  <g fill="none" stroke="#5b8def" stroke-width="2.2" stroke-linecap="round">
+    <path d="M24 12 L12 24 M24 12 L36 24 M12 24 L24 36 M36 24 L24 36 M12 24 L36 24"/>
+  </g>
+  <g fill="#5b8def">
+    <circle cx="24" cy="12" r="4.2"/>
+    <circle cx="12" cy="24" r="3.4"/>
+    <circle cx="36" cy="24" r="3.4"/>
+    <circle cx="24" cy="36" r="4.2"/>
+  </g>
+  <circle cx="24" cy="24" r="3.6" fill="#ffffff" stroke="#5b8def" stroke-width="2.2"/>
+</svg>

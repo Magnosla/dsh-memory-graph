@@ -1,0 +1,1460 @@
+// 结构闸门：架构依赖、单实现、备份覆盖、locale 一致、工具域不持索引。
+//
+// 拥有：本套件的断言；跨域断言只在这里留一份。
+// 不拥有：夹具（../harness.mjs）、其他套件的断言、场景编排（../selftest.mjs）。
+// 依赖：../harness.mjs + 下面这些模块。
+// covers: 全树（静态检查）
+
+import { check, freshRoot, makeHarness, PLUGIN, runEach, skip, tally } from "../harness.mjs";
+import { badWireImports } from "../../lib/policy-scan.mjs";
+import { STATE_FILES } from "../../immunity/state.mjs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join, normalize } from "node:path";
+import { CODE_FILES, snapshot } from "../../lib/backup.mjs";
+import { GATED_DIRS, HOST_WHITELIST, LAYERS, allowedImport, emptyLayers, factoryMismatch, hostAccessProblem, indexStateProblem, moduleNameProblem } from "../../lib/layers.mjs";
+import { GUARD_FACE } from "../../lib/guard-face.mjs";
+import { registryProblems } from "../../lib/set-registry.mjs";
+import { createGuards } from "../../organs/guards.mjs";
+import { PATCH_FILE } from "../../lib/paths.mjs";
+import { STATUSES } from "../../lib/node-tables.mjs";
+import { checkLog, insertRow, tableProblems } from "../../lib/changelog.mjs";
+import { createChangelogGuard } from "../../lib/changelog-guard.mjs";
+import { createDocGuard } from "../../lib/doc-guard.mjs";
+import { newestCodeMtime, staleCodeLine } from "../../lib/code-freshness.mjs";
+import { packGaps, runtimeFiles } from "../../lib/change-set.mjs";
+import { latestLoggedVersion } from "../../lib/version-log.mjs";
+import { createDocSync, toolNamesInSource } from "../../lib/doc-sync.mjs";
+import { decodeUtf8, encodeUtf8, appendText } from "../../lib/text-io.mjs";
+import { composeAreaTable, pickScoredAreas } from "../../lib/area-table.mjs";
+import { createDocsBackupGuard } from "../../lib/docs-backup.mjs";
+import { TOOL_FACE } from "../../lib/tool-face.mjs";
+import { MUTATION_TIMEOUT_MS } from "../../lib/verify/timeouts.mjs";
+
+
+async function testLocaleVersion() {
+  // 前端显示的版本号来自 locale 描述（不是 package.json），两边必须一致；
+  // 2026-11-08 就因此漂过一次：代码 1.7.x，界面还写着 v1.2。
+  const pkg = JSON.parse(readFileSync(join(PLUGIN, "package.json"), "utf8"));
+  for (const file of ["zh.json", "en.json"]) {
+    const hit = /v(\d+\.\d+\.\d+)/.exec(readFileSync(join(PLUGIN, "locale", file), "utf8"));
+    check(
+      `locale ${file} 的版本与 package.json 一致`,
+      hit !== null && hit[1] === pkg.version,
+      hit === null ? "描述里没有版本号" : `${hit[1]} vs ${pkg.version}`,
+    );
+  }
+}
+
+async function testBackupCoverage() {
+  // 根目录的代码文件必须都登记进备份列表；否则以后新增一个根脚本会悄悄漏备。
+  const rootCode = readdirSync(PLUGIN).filter((name) => /\.(mjs|js)$/.test(name));
+  const missing = rootCode.filter((name) => !CODE_FILES.includes(name));
+  check("根目录代码文件都登记进备份列表", missing.length === 0, missing.join(","));
+  // 反向：名单里的名字必须还在盘上。单向只查"树有、表无"，删掉文件后表里的残留永远不响。
+  const dead = CODE_FILES.filter((name) => !existsSync(join(PLUGIN, name)));
+  check("备份列表里没有已删掉的文件", dead.length === 0, dead.join(","));
+  // 工作台的状态点文件：新增一个不登记，就是又一块无主状态。
+  const stateLike = readdirSync(PLUGIN).filter((name) => /^\..*\.json$/.test(name) || /^\..*-marker$/.test(name));
+  const unregistered = stateLike.filter((name) => !STATE_FILES.includes(name));
+  check("插件根的状态点文件都登记在 immunity/state", unregistered.length === 0, unregistered.join(","));
+}
+
+async function testSingleImplementations() {
+  const diarySource = readFileSync(join(PLUGIN, "diary.mjs"), "utf8");
+  const backupSource = readFileSync(join(PLUGIN, "lib", "backup.mjs"), "utf8");
+  const stampSource = readFileSync(join(PLUGIN, "lib", "stamp.mjs"), "utf8");
+  check("localStamp 只有一份实现", /export function localStamp\s*\(/.test(stampSource) && !/function timestampSlug\s*\(/.test(diarySource) && !/function formatStamp\s*\(/.test(backupSource));
+  check("diary.mjs 使用共享 localStamp", diarySource.includes("localStamp") && diarySource.includes("./lib/stamp.mjs"));
+  check("lib/backup.mjs 使用共享 localStamp", backupSource.includes("localStamp") && backupSource.includes("./stamp.mjs"));
+}
+
+function testToolIsolation() {
+  const dir = join(PLUGIN, "tools");
+  if (!existsSync(dir)) {
+    check("tools/ 尚未出现（拆分未开始）", true, "");
+    return;
+  }
+  const strip = (text) =>
+    text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/gm, "$1");
+  const names = readdirSync(dir).filter((f) => f.endsWith(".mjs"));
+  check("tools/ 至少有一个域文件", names.length > 0, names.join(","));
+  // 聚合：一条断言数违规文件（逐文件名字无法逐条钉）。
+  const toolIndexOffenders = names.flatMap((name) =>
+    ["nodes", "byKey", "areaDefs"]
+      .filter((id) => new RegExp(`\\b${id}\\b(?!\\s*:)`).test(strip(readFileSync(join(dir, name), "utf8"))))
+      .map((id) => `tools/${name}:${id}`),
+  );
+  check("工具域不持有索引（聚合）", toolIndexOffenders.length === 0, toolIndexOffenders.slice(0, 5).join(","));
+}
+
+function testArchitectureGuards() {
+  const strip = (text) =>
+    text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/gm, "$1");
+  const importsOf = (code) => [...code.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map((m) => m[1]);
+  const files = (dir) => readdirSync(dir).filter((f) => f.endsWith(".mjs"));
+
+  // ① tools 不 import index（聚合）：否则 index→tools（注册）与 tools→index（取流程）成环。
+  const toolIndexImportOffenders = files(join(PLUGIN, "tools")).flatMap((name) =>
+    importsOf(strip(readFileSync(join(PLUGIN, "tools", name), "utf8")))
+      .filter((s) => /(^|\/)index(\.js)?$/.test(s))
+      .map((s) => `tools/${name}→${s}`),
+  );
+  check("工具不 import index（聚合）", toolIndexImportOffenders.length === 0, toolIndexImportOffenders.slice(0, 5).join(","));
+
+  // ⓪ index 不碰 fs：P5b 后所有文件读写都进了器官（架构.md §1.3）。
+  const indexCode = strip(readFileSync(join(PLUGIN, "index.js"), "utf8"));
+  check("index 不 import node:fs", !/\bfrom\s+["']node:fs(\/promises)?["']/.test(indexCode), "");
+  check("index 不判断节点领域字段", !/\bnode\.(?:status|tested)\b|\btable\.(?:ok|seedReadable)\b/.test(indexCode), "");
+
+  // ② organs 不互相 import（目录可能还没出现，P1 前允许空）。
+  const organsDir = join(PLUGIN, "organs");
+  if (!existsSync(organsDir)) {
+    check("organs/ 尚未出现（P1 前允许）", true, "");
+  } else {
+    for (const name of files(organsDir)) {
+      const specs = importsOf(strip(readFileSync(join(organsDir, name), "utf8")));
+      const hits = specs.filter((s) => s.startsWith("./") || /^\.\.\/organs\//.test(s));
+      check(`器官 ${name} 不 import 其它器官`, hits.length === 0, hits.join(","));
+    }
+    // ②b/②c 公开面 = 工厂（聚合：一条断言数违规文件，逐文件名字无法逐条钉）。
+    const exportedNames = (dir, name) =>
+      [...strip(readFileSync(join(dir, name), "utf8")).matchAll(/export\s+(?:async\s+)?(?:function|const|class)\s+([A-Za-z0-9_$]+)/g)].map(
+        (m) => m[1],
+      );
+    const organOffenders = files(organsDir).flatMap((name) =>
+      exportedNames(organsDir, name)
+        .filter((id) => !id.startsWith("create"))
+        .map((id) => `organs/${name}:${id}`),
+    );
+    check("器官只导出 create*（聚合）", organOffenders.length === 0, organOffenders.slice(0, 5).join(","));
+    const domainsDir = join(PLUGIN, "domains");
+    if (existsSync(domainsDir)) {
+      const domainOffenders = files(domainsDir).flatMap((name) =>
+        exportedNames(domainsDir, name)
+          .filter((id) => !id.startsWith("create"))
+          .map((id) => `domains/${name}:${id}`),
+      );
+      check("域只导出 create*（聚合）", domainOffenders.length === 0, domainOffenders.slice(0, 5).join(","));
+    }
+  }
+
+  // ③ lib 不上行（聚合）：不 import index / tools / organs。
+  const libNames = files(join(PLUGIN, "lib"));
+  const libUpward = libNames.flatMap((name) =>
+    importsOf(strip(readFileSync(join(PLUGIN, "lib", name), "utf8")))
+      .filter((s) => /^\.\.\/(index|tools|organs)\b/.test(s))
+      .map((s) => `lib/${name}→${s}`),
+  );
+  check("lib 不上行（聚合）", libUpward.length === 0, libUpward.slice(0, 5).join(","));
+
+  // ④ 文件名不用禁用词（入口 index.js 除外）——这些名字回答不了"该读哪个"。
+  // 血管只收 ctx、不创建器官：wire/ 不许 import organs/，也不许 import index。
+  // （wire 的合法依赖只有 lib 与宿主传给它的 ctx。）
+  const wireNames = readdirSync(join(PLUGIN, "wire")).filter((name) => name.endsWith(".mjs"));
+  const wireOffenders = wireNames.flatMap((name) =>
+    badWireImports(importsOf(strip(readFileSync(join(PLUGIN, "wire", name), "utf8")))).map((s) => `wire/${name}→${s}`),
+  );
+  check("血管不 import 器官或 index（聚合）", wireOffenders.length === 0, wireOffenders.slice(0, 5).join(","));
+  check(
+    "血管守卫能认出坏 import",
+    badWireImports(["./a.mjs", "../organs/ledger.mjs", "../index.js"]).length === 2,
+    JSON.stringify(badWireImports(["./a.mjs", "../organs/ledger.mjs", "../index.js"])),
+  );
+
+  const forbidden = ["utils", "helpers", "common", "misc", "core", "base", "manager", "service", "factory", "data"];
+  const walk = (dir) =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      if (entry.name === "backups" || entry.name === "node_modules" || entry.name === "locale") return [];
+      const full = join(dir, entry.name);
+      return entry.isDirectory() ? walk(full) : [full];
+    });
+  const bad = walk(PLUGIN)
+    .filter((p) => /\.(mjs|js)$/.test(p) && p !== join(PLUGIN, "index.js"))
+    .map((p) => p.split(/[\\/]/).pop())
+    .filter((name) => forbidden.includes(name.replace(/\.[^.]+$/, "")));
+  check("文件名不含禁用词", bad.length === 0, bad.join(","));
+
+  // ④b tools 只依赖 lib：不 import organs（流程函数由 index 注入，R4）。（聚合）
+  const toolOrganOffenders = files(join(PLUGIN, "tools")).flatMap((name) =>
+    importsOf(strip(readFileSync(join(PLUGIN, "tools", name), "utf8")))
+      .filter((s) => /^\.\.\/organs\//.test(s))
+      .map((s) => `tools/${name}→${s}`),
+  );
+  check("工具不 import 器官（聚合）", toolOrganOffenders.length === 0, toolOrganOffenders.slice(0, 5).join(","));
+
+  // ⑥ lib 无模块级可变状态：let/var 与无字面量参数的 Map/Set 都算（常量表允许）。（聚合）
+  const libMutableOffenders = libNames.flatMap((name) =>
+    strip(readFileSync(join(PLUGIN, "lib", name), "utf8"))
+      .split(/\r?\n/)
+      .filter(
+        (line) =>
+          /^(let|var)\s/.test(line) || /^const\s+[A-Za-z0-9_$]+\s*=\s*new\s+(Map|Set|WeakMap)\s*\(\s*\)/.test(line),
+      )
+      .map((line) => `lib/${name}:${line.trim()}`),
+  );
+  check("lib 无模块级可变状态（聚合）", libMutableOffenders.length === 0, libMutableOffenders.slice(0, 5).join("；"));
+
+  // ⑦ 无 import 环：环在 ESM 下表现为 TDZ 或空对象，不报错（R5）。
+  {
+    const roots = [[""], ["lib"], ["organs"], ["tools"], ["wire"]];
+    const graph = new Map();
+    for (const [layer] of roots) {
+      const abs = layer ? join(PLUGIN, layer) : PLUGIN;
+      const names = readdirSync(abs).filter((n) => n.endsWith(".mjs"));
+      for (const name of names) {
+        const rel = layer ? `${layer}/${name}` : name;
+        const dir = layer ? layer : ".";
+        graph.set(
+          rel,
+          importsOf(strip(readFileSync(join(abs, name), "utf8")))
+            .filter((s) => s.startsWith("."))
+            .map((s) => normalize(join(dir, s)).replace(/\\/g, "/")),
+        );
+      }
+    }
+    for (const [node, outs] of graph) graph.set(node, outs.filter((t) => graph.has(t)));
+    const state = new Map();
+    const dfs = (node) => {
+      state.set(node, 1);
+      for (const next of graph.get(node) ?? []) {
+        if (state.get(next) === 1) return true;
+        if (!state.get(next) && dfs(next)) return true;
+      }
+      state.set(node, 2);
+      return false;
+    };
+    const cyclic = [];
+    for (const node of graph.keys()) {
+      state.clear();
+      if (dfs(node)) cyclic.push(node);
+    }
+    check("import 环为 0（R5）", cyclic.length === 0, cyclic.slice(0, 3).join(","));
+  }
+
+  // ⑤ 备份必须覆盖新增目录（2026-11-22 聚合：逐文件断言有 200+ 条，名字无法逐条钉）。
+  const snapDir = mkdtempSync(join(tmpdir(), "memory-backup-cover-"));
+  try {
+    const created = new Set(snapshot({ pluginDir: PLUGIN, backupsDir: snapDir }).created);
+    const missingBackups = GATED_DIRS.filter((sub) => existsSync(join(PLUGIN, sub))).flatMap((sub) =>
+      readdirSync(join(PLUGIN, sub))
+        .filter((name) => name.endsWith(".mjs"))
+        .map((name) => `${sub}/${name}`)
+        .filter((rel) => !created.has(rel)),
+    );
+    check("备份覆盖全部代码文件（聚合）", missingBackups.length === 0, missingBackups.slice(0, 5).join(","));
+  } finally {
+    rmSync(snapDir, { recursive: true, force: true });
+  }
+
+  // ⑧ 层模型的唯一出处：gated 覆盖、import 白名单、工厂名同词干、清单不许再抄一份。
+  const missingGated = LAYERS.filter((layer) => layer.gated && !GATED_DIRS.includes(layer.dir)).map((layer) => layer.dir);
+  check("gated 覆盖所有层目录", missingGated.length === 0, missingGated.join(","));
+
+  const badEdges = [];
+  for (const layer of LAYERS) {
+    const abs = join(PLUGIN, layer.dir);
+    if (!existsSync(abs)) continue;
+    for (const name of readdirSync(abs).filter((n) => n.endsWith(".mjs"))) {
+      const src = strip(readFileSync(join(abs, name), "utf8"));
+      for (const match of src.matchAll(/\bfrom\s+["']([^"']+)["']/g)) {
+        const spec = match[1];
+        if (!spec.startsWith(".")) continue;
+        const target = normalize(join(layer.dir, spec)).replace(/\\/g, "/");
+        if (!allowedImport(layer.dir, target.split("/")[0])) badEdges.push(`${layer.dir}/${name} → ${spec}`);
+      }
+    }
+  }
+  check("每层的 import 都在白名单内", badEdges.length === 0, badEdges.slice(0, 5).join("；"));
+
+  const badFactory = [];
+  for (const layer of LAYERS) {
+    if (!["organs", "domains", "wire"].includes(layer.dir)) continue;
+    const abs = join(PLUGIN, layer.dir);
+    if (!existsSync(abs)) continue;
+    for (const name of readdirSync(abs).filter((n) => n.endsWith(".mjs"))) {
+      const src = strip(readFileSync(join(abs, name), "utf8"));
+      const ex = [...src.matchAll(/export\s+function\s+(create[A-Za-z0-9_$]+)/g)].map((m) => m[1]);
+      const why = factoryMismatch(layer.dir, name.replace(/\.mjs$/, ""), ex);
+      if (why !== null) badFactory.push(why);
+    }
+  }
+  check("工厂名与文件同词干", badFactory.length === 0, badFactory.join("；"));
+  check(
+    "工厂名规则能认出不同词干",
+    factoryMismatch("wire", "host-edge", ["createBadgeWire"]) !== null &&
+      factoryMismatch("wire", "host-edge", ["createHostEdgeWire"]) === null,
+    "",
+  );
+
+  const hardcoded = [];
+  for (const layer of LAYERS) {
+    const abs = join(PLUGIN, layer.dir);
+    if (!existsSync(abs)) continue;
+    for (const name of readdirSync(abs).filter((n) => n.endsWith(".mjs"))) {
+      if (`${layer.dir}/${name}` === "lib/layers.mjs") continue;
+      if (/\[\s*"lib"\s*,\s*"organs"\s*,\s*"tools"\s*,\s*"wire"\s*\]/.test(readFileSync(join(abs, name), "utf8"))) {
+        hardcoded.push(`${layer.dir}/${name}`);
+      }
+    }
+  }
+  check("层目录清单只有 layers.mjs 一份", hardcoded.length === 0, hardcoded.join(","));
+
+  // ⑨ 命名、宿主访问、index 状态：原先只靠 §1/§7 的说明。
+  const badNames = [];
+  for (const layer of LAYERS) {
+    const abs = join(PLUGIN, layer.dir);
+    if (!existsSync(abs)) continue;
+    for (const name of readdirSync(abs).filter((n) => n.endsWith(".mjs"))) {
+      const why = moduleNameProblem(name);
+      if (why !== null) badNames.push(`${layer.dir}/${name}`);
+    }
+  }
+  check("模块名是 kebab-case", badNames.length === 0, badNames.join(","));
+  check(
+    "命名规则能认出驼峰",
+    moduleNameProblem("turnKind.mjs") !== null && moduleNameProblem("turn-kind.mjs") === null,
+    "",
+  );
+
+  const badHost = [];
+  for (const layer of LAYERS) {
+    const abs = join(PLUGIN, layer.dir);
+    if (!existsSync(abs)) continue;
+    for (const name of readdirSync(abs).filter((n) => n.endsWith(".mjs"))) {
+      const why = hostAccessProblem(`${layer.dir}/${name}`, strip(readFileSync(join(abs, name), "utf8")));
+      if (why !== null) badHost.push(why);
+    }
+  }
+  check("宿主对象只在 index/wire", badHost.length === 0, badHost.join("；"));
+  check(
+    "宿主访问规则能认出越界",
+    hostAccessProblem("lib/x.mjs", "ctx.get('a')") !== null &&
+      hostAccessProblem("lib/x.mjs", "ctx.on('agent/turn-stopping', () => {})") !== null &&
+      hostAccessProblem("tools/x.mjs", "ctx.systemPrompt.section({})") !== null &&
+      hostAccessProblem("wire/x.mjs", "ctx.get('a')") === null,
+    "",
+  );
+
+  const indexState = indexStateProblem(indexCode);
+  check("index 不持模块级可变状态", indexState === null, indexState ?? "");
+  check(
+    "index 状态规则能认出 Map 与空数组/对象",
+    indexStateProblem("const a = new Map();") !== null &&
+      indexStateProblem("const a = [];") !== null &&
+      indexStateProblem("const a = {};") !== null &&
+      indexStateProblem("const a = 1;") === null,
+    "",
+  );
+
+  // 拆分阈值是提醒不是红：经验值，不该拦交付。
+  // 2026-12-02 两处修正：① `len > 350 || ex > 12` 会把 91 行 / 13 导出的数据表（lib/layers.mjs）
+  // 报成偏大——导出多而正文短的是表，不是「该拆」的信号，加个行数下限；
+  // ② 原来只扫 LAYERS 的层目录，根文件（diary.mjs 613 行、gate.mjs 568 行）从来没被提过。
+  const fat = [];
+  const measure = (label, abs, name) => {
+    const src = strip(readFileSync(join(abs, name), "utf8"));
+    const len = src.split(/\r?\n/).length;
+    const ex = [...src.matchAll(/^export\s+/gm)].length;
+    if (len > 350 || (ex > 12 && len >= 200)) fat.push(`${label}/${name}（${len} 行 / ${ex} 导出）`);
+  };
+  for (const layer of LAYERS) {
+    const abs = join(PLUGIN, layer.dir);
+    if (!existsSync(abs)) continue;
+    for (const name of readdirSync(abs).filter((n) => n.endsWith(".mjs"))) measure(layer.dir, abs, name);
+  }
+  for (const name of readdirSync(PLUGIN).filter((n) => /\.(mjs|js)$/.test(n))) measure(".", PLUGIN, name);
+  if (fat.length > 0) console.warn(`⚠ 文件偏大（提醒，不是失败）：${fat.join("；")}——行数不是拆分理由，判据见 架构.md §3.3`);
+
+  // ⑩ 文档不撒谎：架构 §1 引用的断言名必须真实存在。
+  const archPath = join(PLUGIN, "..", "架构.md");
+  if (existsSync(archPath)) {
+    const cited = [...readFileSync(archPath, "utf8").matchAll(/断言：`([^`]+)`/g)].map((m) => m[1]);
+    const src = readFileSync(new URL("./guards-selftest.mjs", import.meta.url), "utf8");
+    const missing = cited.filter((name) =>
+      name.includes("X")
+        ? !src.includes(`check(\`${name.split("X")[0]}`)
+        : !src.includes(`check("${name}`) && !src.includes(`check(\`${name}`),
+    );
+    check("架构引用的断言都存在", missing.length === 0, missing.join("；"));
+  }
+
+  // ⑪ 变更记录：标记唯一、日期行只在标记之前、日期不减（与 changelog CLI 共用 lib/changelog.mjs）。
+  const logPath = join(PLUGIN, "..", "变更记录.md");
+  if (existsSync(logPath)) {
+    const state = checkLog(readFileSync(logPath, "utf8"));
+    check("变更记录有主表结束标记", state.marks === 1, `找到 ${state.marks} 个`);
+    check("主表标记在附录之前", state.markerBeforeAppendix, "");
+    check("主表行都在标记之前", state.late.length === 0, state.late.map((line) => line.slice(0, 24)).join("；"));
+    check("变更记录按日期不减", state.outOfOrder.length === 0, state.outOfOrder.slice(0, 3).join("；"));
+    check("变更记录表格没粘行", state.badRows.length === 0, state.badRows.slice(0, 3).join("；"));
+  }
+  // 规则本身的正负例：不依赖真实文件，变异跑在插件副本里（副本没有 变更记录.md）也能验。
+  const merged = ["| 日期 | 变更 |", "|---|---|", "| 2026-11-22 | 甲 |：乙 |"];
+  const clean = ["| 日期 | 变更 |", "|---|---|", "| 2026-11-22 | 甲与乙 |"];
+  check("变更记录粘行会被认出", tableProblems(merged).length === 1, JSON.stringify(tableProblems(merged)));
+  check("变更记录正常行不误报", tableProblems(clean).length === 0, JSON.stringify(tableProblems(clean)));
+  // 2026-12-03（L-26②）：重复版本要扫全表——无空格形态也要认出来。附录里的日期行会先被
+  // 「标记之后不得有日期行」那条拒，所以重复扫描不会漏在附录（那条更早失败）。
+  const dupBase = [
+    "# 变更记录",
+    "",
+    "| 日期 | 版本 | 变更 |",
+    "|---|---|---|",
+    "|2026-12-01|v1.0.0|无空格形态|",
+    "",
+    "<!-- 变更记录主表到此为止 -->",
+    "",
+    "## 附：历史",
+    "",
+  ].join("\n");
+  const tryInsert = (text, version) => {
+    try {
+      insertRow(text, { date: "2026-12-02", version, notes: "新增一行" });
+      return null;
+    } catch (error) {
+      return String(error?.message ?? error);
+    }
+  };
+  check("重复版本（无空格形态）被拒", String(tryInsert(dupBase, "v1.0.0")).includes("已有一行"), String(tryInsert(dupBase, "v1.0.0")));
+  const lateBase = dupBase.replace("<!-- 变更记录主表到此为止 -->", "<!-- 变更记录主表到此为止 -->\n\n| 2026-11-01 | v0.9.0 | 附录里的行 |");
+  check(
+    "附录里的日期行先被 late 规则拒",
+    String(tryInsert(lateBase, "v0.9.0")).includes("标记之后"),
+    String(tryInsert(lateBase, "v0.9.0")),
+  );
+  // 手改一律拒：插入点位该由 marker + 日期算出，CLI 顺手校验日期/版本/表形。
+  // 手改只拦「日期行增删」：用临时文件测，不依赖真仓库的 变更记录.md（变异副本里没有它）。
+  const guardDir = mkdtempSync(join(tmpdir(), "memory-chlog-"));
+  const guardLog = join(guardDir, "变更记录.md");
+  writeFileSync(guardLog, "# 变更记录\n\n| 日期 | 变更 |\n|---|---|\n| 2026-11-05 | 首版 |\n", "utf8");
+  const changelogGuard = createChangelogGuard({ changelogPath: guardLog });
+  check(
+    "变更记录拒绝新增日期行",
+    typeof changelogGuard({
+      name: "edit",
+      arguments: {
+        file_path: guardLog,
+        old_string: "| 2026-11-05 | 首版 |",
+        new_string: "| 2026-11-05 | 首版 |\n| 2026-11-06 | 新增 |",
+      },
+    }) === "string",
+    "",
+  );
+  check(
+    "变更记录改字放行",
+    changelogGuard({ name: "edit", arguments: { file_path: guardLog, old_string: "首版", new_string: "初版" } }) === undefined,
+    "",
+  );
+  check(
+    "变更记录整篇覆写被拒",
+    typeof changelogGuard({ name: "write", arguments: { file_path: guardLog, content: "x" } }) === "string",
+    "",
+  );
+  check(
+    "变更记录守卫不碰别的文档",
+    changelogGuard({ name: "edit", arguments: { file_path: join(PLUGIN, "..", "手册.md"), old_string: "a", new_string: "b" } }) === undefined,
+    "",
+  );
+  rmSync(guardDir, { recursive: true, force: true });
+  // 每层都至少有一个文件：目录空了或整目录没了，那一层上的所有规则断言都会「无违规」地恒绿。
+  const layerEntries = GATED_DIRS.map((dir) => ({
+    dir,
+    count: existsSync(join(PLUGIN, dir)) ? files(join(PLUGIN, dir)).length : 0,
+  }));
+  check("各层目录都有文件（聚合）", emptyLayers(layerEntries).length === 0, emptyLayers(layerEntries).join(","));
+  check(
+    "空层或缺目录会被点出",
+    JSON.stringify(emptyLayers([{ dir: "有文件", count: 3 }, { dir: "目录没了", count: 0 }])) === '["目录没了"]',
+    "",
+  );
+}
+
+async function testCodeFreshness() {
+  // 2026-11-15 真踩过：插件改了代码没重载，旧实例的行为看起来像 bug。
+  const dir = mkdtempSync(join(tmpdir(), "memory-fresh-"));
+  try {
+    writeFileSync(join(dir, "index.js"), "// x\n", "utf8");
+    const newer = staleCodeLine({ pluginDir: dir, loadedAt: Date.now() - 60000 });
+    check("代码比实例新时报未重载", newer.includes("未重载"), newer);
+    // 2026-11-25 改：重载改走 edit patch（实测），提示必须给出这条路，且不再点名 plugin_manager。
+    check("未重载提示给出重载办法", newer.includes("触发重组合") && newer.includes(PATCH_FILE), newer);
+    check("未重载提示不点名旧入口", !newer.includes("plugin_manager"), newer);
+    const older = staleCodeLine({ pluginDir: dir, loadedAt: Date.now() + 60000 });
+    check("代码比实例旧时不报", older === "", older);
+    check("能读到代码树的最新 mtime", newestCodeMtime(dir) > 0);
+    // CLI 不算运行时：只碰 gate.mjs 之类的根脚本，不该报「未重载」。
+    const cliDir = mkdtempSync(join(tmpdir(), "memory-fresh-cli-"));
+    try {
+      writeFileSync(join(cliDir, "gate.mjs"), "// cli\n", "utf8");
+      check("CLI 文件不算运行时", newestCodeMtime(cliDir) === 0, String(newestCodeMtime(cliDir)));
+    } finally {
+      rmSync(cliDir, { recursive: true, force: true });
+    }
+
+    // 闭包判据：lib/ 下不进插件进程的文件（doc-policy 类）改了不该报。
+    const graphDir = mkdtempSync(join(tmpdir(), "memory-fresh-graph-"));
+    try {
+      mkdirSync(join(graphDir, "lib"), { recursive: true });
+      writeFileSync(join(graphDir, "index.js"), "import './lib/a.mjs';\n", "utf8");
+      writeFileSync(join(graphDir, "lib", "a.mjs"), "export const x = 1;\n", "utf8");
+      writeFileSync(join(graphDir, "lib", "cli-only.mjs"), "// cli\n", "utf8");
+      const old = new Date(Date.now() - 120000);
+      utimesSync(join(graphDir, "index.js"), old, old);
+      utimesSync(join(graphDir, "lib", "a.mjs"), old, old);
+      const runtime = runtimeFiles(graphDir);
+      const loadedAt = Date.now() - 60000;
+      check("闭包外的新文件不报未重载", staleCodeLine({ pluginDir: graphDir, loadedAt, runtime }) === "", "");
+      utimesSync(join(graphDir, "lib", "a.mjs"), new Date(), new Date());
+      check(
+        "闭包内的文件新了会报未重载",
+        staleCodeLine({ pluginDir: graphDir, loadedAt, runtime }).includes("未重载"),
+      );
+    } finally {
+      rmSync(graphDir, { recursive: true, force: true });
+    }
+
+    // 版本对账：只认带版本列的最新行；2026-11-20 起的新行不写开放项/决定（去 待办/评审）。
+    check(
+      "版本日志：取最新带版本的行",
+      latestLoggedVersion("| 2026-11-20 | v2.0.0 | a |\n| 2026-11-21 | v2.1.0 | b |") === "2.1.0",
+      latestLoggedVersion("| 2026-11-20 | v2.0.0 | a |\n| 2026-11-21 | v2.1.0 | b |") ?? "(null)",
+    );
+    check("版本日志：旧格式行不算版本", latestLoggedVersion("| 2026-11-05 | 首版 |") === null);
+    const changelogPath = join(PLUGIN, "..", "变更记录.md");
+    if (existsSync(changelogPath)) {
+      const banned = /未做|未验证|已知缺口|遗留|翻转点/;
+      const offenders = readFileSync(changelogPath, "utf8")
+        .split(/\r?\n/)
+        .map((line) => line.split("|").map((cell) => cell.trim()))
+        .filter((cells) => cells.length >= 3 && /^\d{4}-\d{2}-\d{2}/.test(cells[1]) && cells[1] >= "2026-11-20")
+        .filter((cells) => banned.test(cells.join("|")));
+      check(
+        "变更记录新行不写开放项/决定（去 待办/评审）",
+        offenders.length === 0,
+        offenders.slice(0, 2).map((cells) => cells[1]).join("、"),
+      );
+    }
+
+    // 文档守卫：改前留旧版（按文件分版本，每文件 10 份）；非文档、新建、别的项目的 md 不备份。
+    const docsRoot = mkdtempSync(join(tmpdir(), "memory-docs-"));
+    try {
+      mkdirSync(join(docsRoot, "记忆系统"), { recursive: true });
+      const doc = join(docsRoot, "记忆系统", "手册.md");
+      writeFileSync(doc, "old", "utf8");
+      let tick = 0;
+      const guard = createDocsBackupGuard({
+        docsRoot,
+        workspaceRoot: docsRoot,
+        backupsDir: join(docsRoot, ".backups"),
+        now: () => new Date(2026, 10, 20, 22, 40, tick),
+      });
+      guard({ name: "edit", arguments: { file_path: doc } });
+      const versionDir = join(docsRoot, ".backups", "docs", "记忆系统", "手册.md");
+      check(
+        "文档改动前会留旧版",
+        existsSync(join(versionDir, "20261120-224000.md")) &&
+          readFileSync(join(versionDir, "20261120-224000.md"), "utf8") === "old",
+      );
+      // 同一秒的第二次改动不能覆盖上一版：加 -2 后缀另存。
+      guard({ name: "write", arguments: { file_path: doc } });
+      check("同一秒的两次改动各留一版", existsSync(join(versionDir, "20261120-224000-2.md")));
+      // 每文件只留 10 版：再改 12 次后，最早的几份被本文件的保留策略清掉。
+      for (let i = 1; i <= 12; i += 1) {
+        tick = i;
+        writeFileSync(doc, `v${i}`, "utf8");
+        guard({ name: "edit", arguments: { file_path: doc } });
+      }
+      const left = readdirSync(versionDir).filter((name) => name.endsWith(".md"));
+      check("文档版本每文件保留 10 份", left.length === 10, String(left.length));
+      const before = readdirSync(join(docsRoot, ".backups", "docs")).length;
+      guard({ name: "write", arguments: { file_path: join(docsRoot, "tmp.txt") } });
+      guard({ name: "edit", arguments: { file_path: join(docsRoot, "记忆系统", "新.md") } });
+      check(
+        "非文档与新建不备份",
+        readdirSync(join(docsRoot, ".backups", "docs")).length === before,
+        String(readdirSync(join(docsRoot, ".backups", "docs")).length),
+      );
+      // 范围只到插件文档：别的项目的 md 不进这份历史。
+      mkdirSync(join(docsRoot, "文学史"), { recursive: true });
+      const other = join(docsRoot, "文学史", "README.md");
+      writeFileSync(other, "x", "utf8");
+      guard({ name: "edit", arguments: { file_path: other } });
+      check("别的项目的 md 不在保护范围", !existsSync(join(docsRoot, ".backups", "docs", "文学史")));
+    } finally {
+      rmSync(docsRoot, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function testDocSync() {
+  // 手册里「会变的数字」由 sync-docs.mjs 从代码现算。两条：① 现场的手册必须与代码一致
+  // （漂了就是手册在骗人）；② 一份手改过的副本必须 exit 2 且点名哪个自动区漂了。
+  // ②不依赖真文档，所以插件副本（变异检查的 tmp 树）里也照跑。
+  const script = join(PLUGIN, "sync-docs.mjs");
+  const run = (args) => {
+    const out = join(tmpdir(), `memory-docsync-${process.pid}-${Math.random().toString(16).slice(2)}.txt`);
+    const fd = openSync(out, "w");
+    try {
+      // stdout/stderr 都写文件：沙箱下 Node 的 stdio:"pipe" 可能开不出命名管道而 EPERM。
+      const result = spawnSync(process.execPath, [script, ...args], { stdio: ["ignore", fd, fd], cwd: PLUGIN });
+      return { status: result.status, text: readFileSync(out, "utf8") };
+    } finally {
+      closeSync(fd);
+      rmSync(out, { force: true });
+    }
+  };
+
+  const dir = mkdtempSync(join(tmpdir(), "memory-doc-drift-"));
+  try {
+    const copy = join(dir, "手册.md");
+    writeFileSync(
+      copy,
+      [
+        "# 假手册",
+        "<!-- auto:version -->",
+        "手改过的版本号",
+        "<!-- /auto:version -->",
+        "<!-- auto:tools -->",
+        "手改过的工具名单",
+        "<!-- /auto:tools -->",
+        "<!-- auto:suites -->",
+        "手改过的套件数",
+        "<!-- /auto:suites -->",
+      ].join("\n"),
+      "utf8",
+    );
+    const drifted = run(["--check", "--doc", copy]);
+    check(
+      "文档漂移时 sync-docs 报出漂移",
+      drifted.status === 2 && drifted.text.includes("auto:version 与代码不一致"),
+      `exit=${drifted.status} ${drifted.text.trim().slice(0, 200)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const live = join(PLUGIN, "..", "手册.md");
+  if (!existsSync(live)) {
+    check("副本里没有手册时跳过现场比对", true, "");
+    return;
+  }
+  const real = run(["--check"]);
+  check("现场手册与代码一致", real.status === 0, real.text.trim().slice(0, 300));
+}
+
+async function testDocMapWarn() {
+  // 地图是数据：漏项与多余都必须进状态行；加载**只读**（2026-11-25 起），写归 sync-docs CLI。
+  const root = freshRoot("doc-map-warn");
+  try {
+    const doc = join(root, "手册.md");
+    const map = join(root, "file-map.json");
+    writeFileSync(
+      doc,
+      [
+        "# 假手册",
+        "<!-- auto:version -->", "旧", "<!-- /auto:version -->",
+        "<!-- auto:tools -->", "旧", "<!-- /auto:tools -->",
+        "<!-- auto:suites -->", "旧", "<!-- /auto:suites -->",
+        "<!-- auto:areas -->", "旧", "<!-- /auto:areas -->",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(map, JSON.stringify({ "ghost.mjs": "已不存在的旧文件" }), "utf8");
+    const beforeDoc = readFileSync(doc, "utf8");
+    const beforeMap = readFileSync(map, "utf8");
+    const h = makeHarness(root, undefined, { docPath: doc, fileMapPath: map });
+    const stats = h.status().split("\n").find((line) => line.includes("记忆图：")) ?? "";
+    check(
+      "加载只报漂移与地图缺口，不自动补全",
+      stats.includes("文档校验") &&
+        stats.includes("漂移") &&
+        stats.includes("漏 ") &&
+        stats.includes("多 1 个旧条目") &&
+        !stats.includes("自动补全"),
+      stats,
+    );
+    check("加载不写文档", readFileSync(doc, "utf8") === beforeDoc, "");
+    check("加载不补 file-map", readFileSync(map, "utf8") === beforeMap, "");
+
+    // 地图补全是纯函数：计划里能看到缺口，但不写盘（先断言，后面 CLI 会真的写这份副本地图）。
+    const auto = createDocSync({ pluginDir: PLUGIN, docPath: doc, fileMapPath: map }).autofillPlan();
+    check(
+      "autofillPlan 算出补全而不写盘",
+      auto.filled.includes("lib/doc-sync.mjs") && readFileSync(map, "utf8") === beforeMap,
+      JSON.stringify({ filled: auto.filled.length }),
+    );
+    check("autofillPlan 会删掉已不存在的条目", auto.removed.includes("ghost.mjs"), JSON.stringify(auto.removed));
+
+    // 2026-12-03（C-5）：只认 defineTool 首参的 name，schema 里的 name 不算工具名。
+    const toolSrc = 'defineTool({ name: "memory_x", parameters: { name: { type: "string" } } }); const other = { name: "not_a_tool" };';
+    check(
+      "工具名只认 defineTool 首参",
+      JSON.stringify(toolNamesInSource(toolSrc)) === '["memory_x"]',
+      JSON.stringify(toolNamesInSource(toolSrc)),
+    );
+
+    // 2026-12-03（M-8 后半）：版本标记丢了、别的区还在——必须报「缺自动区」，不能走副本的 missing 静默。
+    // 判据顺序也在这里：缺区检查要排在「缺 version 就 missing」之前。
+    const noVersion = join(root, "手册-无版本.md");
+    writeFileSync(noVersion, readFileSync(doc, "utf8").replace(/<!-- auto:version -->[\s\S]*?<!-- \/auto:version -->/g, ""), "utf8");
+    const planned = createDocSync({ pluginDir: PLUGIN, docPath: noVersion, fileMapPath: map }).plan();
+    check(
+      "版本标记丢失报缺自动区（不静默跳过）",
+      planned.ok === false && String(planned.reason).includes("缺自动区"),
+      JSON.stringify({ ok: planned.ok, missing: planned.missing, reason: planned.reason }),
+    );
+
+    // 写归 CLI：--doc 指到副本，自动区被重写；地图与备份都留在副本旁边（2026-12-02）。
+    // 2026-11-29 实踩（备份）与 2026-12-02 实踩（地图）是同一个错误：换了一份文档，写入目标却没跟着换。
+    const liveMap = join(PLUGIN, "file-map.json");
+    const liveMapBefore = readFileSync(liveMap, "utf8");
+    const liveBak = join(PLUGIN, "backups", "atomic", "手册.md.bak");
+    const bakBefore = existsSync(liveBak) ? readFileSync(liveBak) : null;
+    const runSync = (args) => {
+      const log = join(tmpdir(), `memory-docmap-${process.pid}-${Math.random().toString(16).slice(2)}.txt`);
+      const fd = openSync(log, "w");
+      try {
+        return spawnSync(process.execPath, [join(PLUGIN, "sync-docs.mjs"), ...args], {
+          stdio: ["ignore", fd, fd],
+          cwd: PLUGIN,
+        }).status;
+      } finally {
+        closeSync(fd);
+        rmSync(log, { force: true });
+      }
+    };
+    const status = runSync(["--doc", doc]);
+    check("sync-docs CLI 重写自动区", status === 0 && readFileSync(doc, "utf8").includes("当前版本 **"), `exit=${status}`);
+    check(
+      "sync-docs 把副本的地图写在副本旁边",
+      readFileSync(map, "utf8").includes("lib/doc-sync.mjs"),
+      readFileSync(map, "utf8").slice(0, 120),
+    );
+    check("sync-docs 改副本不动现场文件地图", readFileSync(liveMap, "utf8") === liveMapBefore, "");
+    const bakAfter = existsSync(liveBak) ? readFileSync(liveBak) : null;
+    check(
+      "sync-docs 改副本不覆盖现场的手册 .bak",
+      (bakBefore === null && bakAfter === null) ||
+        (bakBefore !== null && bakAfter !== null && bakBefore.equals(bakAfter)),
+      bakBefore === null ? `现场没有 .bak，现在 ${bakAfter?.length ?? "没有"}` : `${bakBefore.length} → ${bakAfter?.length ?? "没有"} 字节`,
+    );
+    check("sync-docs 把副本的备份留在副本旁", existsSync(`${doc}.bak`), doc);
+    // 显式 --file-map 优先于「副本旁边」。
+    const map2 = join(root, "file-map-2.json");
+    const status2 = runSync(["--doc", doc, "--file-map", map2]);
+    check(
+      "显式 --file-map 生效",
+      status2 === 0 && existsSync(map2) && readFileSync(map2, "utf8").includes("lib/doc-sync.mjs"),
+      `exit=${status2}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testCoversGap() {
+  // 完整性（源文件 → covers）原先只在独立命令里，靠人记得跑；新加源文件不写 suite
+  // 时 selftest 仍全绿。放进底座：guards 每次全量跑都执行 covers-gap --strict。
+  const log = join(tmpdir(), `memory-covers-${process.pid}-${Math.random().toString(16).slice(2)}.txt`);
+  const fd = openSync(log, "w");
+  let status = null;
+  try {
+    status = spawnSync(process.execPath, [join(PLUGIN, "covers-gap.mjs"), "--strict"], {
+      stdio: ["ignore", fd, fd],
+      cwd: PLUGIN,
+    }).status;
+  } finally {
+    closeSync(fd);
+  }
+  const text = readFileSync(log, "utf8");
+  rmSync(log, { force: true });
+  check(
+    "源文件都有 suite 或豁免（covers-gap --strict）",
+    status === 0,
+    `exit=${status} ${text.split(/\r?\n/).find((line) => line.startsWith("源文件")) ?? ""}`,
+  );
+}
+
+async function testTextIoBoundary() {
+  // node:fs 是白名单：只允许不动文本的目录/文件操作；读、写、追加文本都必须走 text-io。
+  // 新 fs API 默认禁止（不在白名单里就红），所以不必记得“还有哪个动词”。
+  const FS_ALLOWED = new Set([
+    "existsSync",
+    "mkdirSync",
+    "mkdtempSync",
+    "copyFileSync",
+    "renameSync",
+    "rmSync",
+    "readdirSync",
+    "statSync",
+    "openSync",
+    "closeSync",
+  ]);
+  const offenders = [];
+  const walk = (dir, prefix) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (["backups", "node_modules", "locale", "tests"].includes(entry.name)) continue;
+      const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, rel);
+        continue;
+      }
+      if (!/\.(mjs|js)$/.test(entry.name)) continue;
+      if (rel === "lib/text-io.mjs") continue;
+      const code = readFileSync(full, "utf8");
+      for (const match of code.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']node:fs["']/g)) {
+        for (const part of match[1].split(",")) {
+          const name = part.trim().split(/\s+as\s+/)[0].trim();
+          if (name !== "" && !FS_ALLOWED.has(name)) offenders.push(`${rel}:${name}`);
+        }
+      }
+      if (/import\s+\w+\s+from\s*["']node:fs["']/.test(code)) offenders.push(`${rel}:default`);
+      if (/["']node:fs\/promises["']/.test(code)) offenders.push(`${rel}:promises`);
+    }
+  };
+  walk(PLUGIN, "");
+  check("node:fs 导入在白名单内", offenders.length === 0, offenders.join(","));
+}
+
+function testTextIoCodec() {
+  const path = "(test)";
+  const throws = (fn) => {
+    try {
+      fn();
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  check("文本解码：合法 UTF-8 原样返回", decodeUtf8(Buffer.from("中文 a\n", "utf8"), path) === "中文 a\n");
+  const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("abc", "utf8")]);
+  check("文本解码：BOM 被剥掉", decodeUtf8(bom, path) === "abc");
+  check("文本解码：GBK 字节被拒", throws(() => decodeUtf8(Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), path)));
+  // 2026-11-22：UTF-16 字节几乎都是合法 UTF-8（ASCII+NUL），不点名就会表现成「名字对不上」。
+  const utf16Rejected = (buffer) => {
+    try {
+      decodeUtf8(buffer, path);
+      return "";
+    } catch (error) {
+      return String(error?.message ?? error);
+    }
+  };
+  const withBom = utf16Rejected(Buffer.from("中文 a\n", "utf16le"));
+  const withoutBom = utf16Rejected(Buffer.from("abcd", "utf16le"));
+  check(
+    "文本解码：UTF-16 被点名（含无 BOM）",
+    withBom.includes("UTF-16") && withoutBom.includes("UTF-16"),
+    `${withBom} | ${withoutBom}`,
+  );
+  check("文本编码：孤立代理项被拒", throws(() => encodeUtf8("\uD800", path)));
+  const tmp = join(tmpdir(), `memory-append-${process.pid}-${Math.random().toString(16).slice(2)}.txt`);
+  try {
+    appendText(tmp, "中文\n");
+    appendText(tmp, "第二行\n");
+    check("appendText 追加 UTF-8", readFileSync(tmp, "utf8") === "中文\n第二行\n");
+    check("appendText 拒绝孤立代理项", throws(() => appendText(tmp, "\uD800")));
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+function testAreaTable() {
+  const seedAreas = [
+    { id: "A", layer: "special" },
+    { id: "B", layer: "public" },
+  ];
+  const defs = [
+    { id: "A", layer: "public" }, // 同名：以种子为准
+    { id: "C", layer: "public" }, // 非种子：可见
+    { id: "D", layer: "public" }, // 被移除
+  ];
+  const table = composeAreaTable({ seedAreas, defaultPublic: [], defs, removed: ["D"] });
+  check("区域表：种子优先于同名 areaDef", !table.publicIds.includes("A"), table.publicIds.join(","));
+  check(
+    "区域表：种子 public 与非种子 public 都可见",
+    table.publicIds.includes("B") && table.publicIds.includes("C"),
+    table.publicIds.join(","),
+  );
+  check("区域表：areaUndef 压过 areaDef", !table.byId.has("D"));
+  const tiePick = pickScoredAreas([
+    { id: "甲", hits: 1 },
+    { id: "乙", hits: 1 },
+  ]);
+  check(
+    "关键词并列时不自动定区",
+    tiePick.ids.length === 0 && tiePick.tie.length === 2,
+    JSON.stringify(tiePick),
+  );
+}
+
+async function testDiaryStdin() {
+  // --body - 读 stdin：静态导入白名单看不见“调用了一个没导入的名字”，只有跑一遍才抓得到。
+  const dir = mkdtempSync(join(tmpdir(), "memory-stdin-"));
+  const bodyPath = join(dir, "body.txt");
+  const dataDir = join(dir, "data");
+  mkdirSync(dataDir);
+  writeFileSync(bodyPath, "stdin 正文\n", "utf8");
+  const log = join(dir, "out.log");
+  const inFd = openSync(bodyPath, "r");
+  const outFd = openSync(log, "w");
+  let status = null;
+  try {
+    status = spawnSync(
+      process.execPath,
+      [join(PLUGIN, "diary.mjs"), "add", "stdin 用例", "--body", "-", "--dir", dataDir],
+      { stdio: [inFd, outFd, outFd], cwd: PLUGIN },
+    ).status;
+  } finally {
+    closeSync(inFd);
+    closeSync(outFd);
+  }
+  const index = existsSync(join(dataDir, "index.jsonl")) ? readFileSync(join(dataDir, "index.jsonl"), "utf8") : "";
+  const text = readFileSync(log, "utf8");
+  // 正文落在条目自己的 .md 里，索引只记 hook 与文件名；要验「真的读了 stdin」必须读正文文件。
+  let bodyOk = false;
+  try {
+    const first = index.split(/\r?\n/).find((line) => line.trim().length > 0);
+    const file = JSON.parse(first).file;
+    bodyOk = typeof file === "string" && readFileSync(join(dataDir, file), "utf8").includes("stdin 正文");
+  } catch {
+    bodyOk = false;
+  }
+  rmSync(dir, { recursive: true, force: true });
+  check(
+    "diary add --body - 读 stdin（标题与正文都在）",
+    status === 0 && index.includes("stdin 用例") && bodyOk,
+    `exit=${status} ${text.slice(0, 120)}`,
+  );
+}
+
+async function testBackupSelftest() {
+  const log = join(tmpdir(), `memory-backup-${process.pid}.txt`);
+  const fd = openSync(log, "w");
+  let status = null;
+  try {
+    status = spawnSync(process.execPath, [join(PLUGIN, "tests", "backup-selftest.mjs")], {
+      stdio: ["ignore", fd, fd],
+      cwd: PLUGIN,
+      timeout: MUTATION_TIMEOUT_MS,
+    }).status;
+  } finally {
+    closeSync(fd);
+  }
+  rmSync(log, { force: true });
+  check("backup-selftest 全绿", status === 0, `exit=${status}`);
+}
+
+async function testInjectionBudget() {
+  // check-injection 永远 exit 0，判据在 JSON 里：缺文件 / 截断 / 超预算。
+  // 变异副本里没有 data/，跳过（那里测的是同一份代码，不是数据）。
+  const injectPath = join(PLUGIN, "..", "data", "memory", "inject.json");
+  if (!existsSync(injectPath)) {
+    skip("注入预算", "副本里没有 data/（mutation 拷贝只跑代码，不跑数据）");
+    return;
+  }
+  const log = join(tmpdir(), `memory-inject-${process.pid}.json`);
+  const fd = openSync(log, "w");
+  let status = null;
+  try {
+    status = spawnSync(process.execPath, [join(PLUGIN, "check-injection.mjs")], {
+      stdio: ["ignore", fd, fd],
+      cwd: PLUGIN,
+      timeout: MUTATION_TIMEOUT_MS,
+    }).status;
+  } finally {
+    closeSync(fd);
+  }
+  const text = readFileSync(log, "utf8");
+  rmSync(log, { force: true });
+  let report = null;
+  try {
+    report = JSON.parse(text);
+  } catch {
+    report = null;
+  }
+  check(
+    "注入预算内且未截断",
+    status === 0 && report !== null && !report.missing && !report.truncated && !report.overBudget,
+    `exit=${status} ${
+      report === null
+        ? "输出不是 JSON"
+        : JSON.stringify({ missing: report.missing, truncated: report.truncated, overBudget: report.overBudget })
+    }`,
+  );
+}
+
+async function testMutationPreflight() {
+  // 变异运行中，副本里本来就有锚点被改掉——预检必然红，那不是问题，是变异的定义。
+  // 真正的锚点预检只在基线（未变异）树里跑，那里才说明"锚点还在不在"。
+  if (process.env.DSH_MUTATING === "1") {
+    skip("锚点预检", "变异运行中：副本里的锚点本来就被改过，预检在这里必红");
+    return;
+  }
+  // 慢变异不每天跑，但锚点失配必须当场红：重构搬走一行，另一头的变异会静默失效。
+  const runs = [
+    ["mutate-check", join(PLUGIN, "tests", "mutate-check.mjs")],
+    ["diary-mutate", join(PLUGIN, "tests", "diary-mutate.mjs")],
+  ];
+  const bad = [];
+  for (const [name, script] of runs) {
+    const run = spawnSync(process.execPath, [script, "--check"], { cwd: PLUGIN, stdio: "ignore", timeout: MUTATION_TIMEOUT_MS });
+    if (run.status !== 0) bad.push(name);
+  }
+  // 批次里缺变异表：必须报错退出，而不是静默跑全量。用空目录当 --since：表文件必然读不到。
+  // 这条路径在预检之前，所以不会递归再跑一轮 selftest。
+  const empty = mkdtempSync(join(tmpdir(), "memory-batch-"));
+  const log = join(tmpdir(), `memory-batch-${process.pid}.txt`);
+  const fd = openSync(log, "w");
+  let missingStatus = null;
+  try {
+    missingStatus = spawnSync(
+      process.execPath,
+      [join(PLUGIN, "tests", "mutate-check.mjs"), "--changed=tests/mutate-check.mjs", `--since=${empty}`],
+      { stdio: ["ignore", fd, fd], cwd: PLUGIN, timeout: MUTATION_TIMEOUT_MS },
+    ).status;
+  } finally {
+    closeSync(fd);
+  }
+  const missingText = readFileSync(log, "utf8");
+  rmSync(log, { force: true });
+  rmSync(empty, { recursive: true, force: true });
+  check("批次缺变异表时判不了（exit 2）", missingStatus === 2, `exit=${missingStatus}`);
+  check("缺变异表时说明原因，而不是静默全量", missingText.includes("无法做表差分"), missingText.slice(0, 140));
+  // 手跑全表必须先说“全表”：不传 --changed、不给 --all → 早退 exit 2。
+  const bare = spawnSync(process.execPath, [join(PLUGIN, "tests", "mutate-check.mjs")], { cwd: PLUGIN, stdio: "ignore" });
+  check("手跑全表必须显式 --all（无参数 exit 2）", bare.status === 2, `exit=${bare.status}`);
+  check("变异锚点与判定器都还在（--check）", bad.length === 0, bad.join(","));
+}
+
+async function testCodeOverviewCoverage() {
+  // 代码全览必须收齐运行期源文件；分卷已去掉（2026-12-01），只看全览完整性。
+  // `wire/` 就曾整目录漏在清单外；`lib/verify/`、`tests/verify/` 又整层漏过
+  // （2026-11-23）：旧 expected 与 code-overview 都只数一层，两边同时漏、断言永远绿。
+  // 期望集必须**独立递归**枚举：一边漏了另一边才红——不能共用同一份 walker。
+  const walkMjs = (root, rel) => {
+    const dir = join(root, rel);
+    if (!existsSync(dir)) return [];
+    const out = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const next = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) out.push(...walkMjs(root, next));
+      else if (entry.isFile() && entry.name.endsWith(".mjs")) out.push(next);
+    }
+    return out;
+  };
+  const rootScripts = readdirSync(PLUGIN)
+    .filter((name) => /\.(mjs|js|json|yml)$/.test(name) && !name.startsWith("."))
+    .filter((name) => !["index.js", "client.js", "package.json", "cordis.patch.yml"].includes(name))
+    .sort();
+  const expectedRels = [
+    "index.js",
+    "client.js",
+    ...GATED_DIRS.flatMap((dir) => walkMjs(PLUGIN, dir)),
+    ...rootScripts,
+    "package.json",
+    "cordis.patch.yml",
+    ...walkMjs(PLUGIN, "tests"),
+  ].sort();
+  const expected = expectedRels.length;
+
+  // 沙箱下 Node 的 stdio:"pipe" 可能开不出命名管道（EPERM），与 testDocSync 一样写文件。
+  const runOverview = (args) => {
+    const log = join(tmpdir(), `memory-overview-${process.pid}-${Math.random().toString(16).slice(2)}.txt`);
+    const fd = openSync(log, "w");
+    let status = null;
+    try {
+      status = spawnSync(process.execPath, [join(PLUGIN, "code-overview.mjs"), ...args], {
+        stdio: ["ignore", fd, fd],
+        cwd: PLUGIN,
+      }).status;
+    } finally {
+      closeSync(fd);
+    }
+    const text = readFileSync(log, "utf8");
+    rmSync(log, { force: true });
+    return { status, text };
+  };
+
+  const dry = runOverview(["--dry-run"]);
+  const match = /（(\d+) 个文件/.exec(dry.text);
+  check(
+    "代码全览覆盖全部源文件",
+    dry.status === 0 && match !== null && Number(match[1]) === expected,
+    `期望 ${expected}，实得 ${match?.[1] ?? "?"}；exit=${dry.status}`,
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), "memory-overview-out-"));
+  try {
+    const out = join(dir, "overview.txt");
+    const written = runOverview(["--out", out]);
+    const re = /^\/\/ ===== file: (.+?) =====$/gm;
+    const fullRels = existsSync(out) ? [...readFileSync(out, "utf8").matchAll(re)].map((hit) => hit[1]) : [];
+    check("代码全览写出全览文件", written.status === 0 && existsSync(out), `exit=${written.status}`);
+    check(
+      "全览仍完整",
+      JSON.stringify([...fullRels].sort()) === JSON.stringify(expectedRels),
+      `条目 ${fullRels.length} / 期望 ${expected}：${fullRels.length === expected ? "条目集合不一致" : "数量不一致"}`,
+    );
+    const dotted = fullRels.filter((rel) => rel.split("/").pop().startsWith("."));
+    check("全览不含状态点文件", dotted.length === 0, dotted.join(","));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function testPackCoverage() {
+  // 包清单（package.json 的 files）必须覆盖 index.js 的 import 闭包。link 安装走目录、
+  // 不经过 files，所以漏一个目录不会当场炸；一 npm pack 入口 import 就断（domains/ 如此）。
+  const pkg = JSON.parse(readFileSync(join(PLUGIN, "package.json"), "utf8"));
+  // 判定在 lib/change-set.mjs 的 packGaps（生产文件，才能被变异 M131 钉住）。
+  const { missing, absent } = packGaps(PLUGIN, pkg);
+  check("包清单覆盖入口的 import 闭包", missing.length === 0, missing.join("、"));
+  check("包清单覆盖声明过的资源文件", absent.length === 0, absent.join("、"));
+}
+
+export const covers = ["*", "lib/guard-face.mjs", "lib/guard-path.mjs", "organs/guards.mjs", "lib/code-freshness.mjs", "lib/text-io.mjs", "lib/area-table.mjs", "lib/version-log.mjs", "lib/docs-backup.mjs", "lib/arch-projection.mjs", "lib/layers.mjs", "lib/limits.mjs", "lib/changelog.mjs", "lib/changelog-guard.mjs", "arch-report.mjs", "changelog.mjs"];
+
+// 工具面：lib/tool-face.mjs 与 tools/*.mjs 必须双向一致。
+// 这是"工具名"的静态断言：漏登记一行，工具的注册/文档/门名单会在三处各错一次（2026-11-30 之前）。
+async function testToolFace() {
+  const dir = join(PLUGIN, "tools");
+  const found = readdirSync(dir)
+    .filter((file) => file.endsWith(".mjs"))
+    .flatMap((file) =>
+      [...readFileSync(join(dir, file), "utf8").matchAll(/\bname:\s*"([A-Za-z][A-Za-z0-9_]*)"/g)].map((m) => m[1]),
+    );
+  const foundSet = new Set(found);
+  const face = TOOL_FACE.map((tool) => tool.name);
+  const faceSet = new Set(face);
+  check("工具面清单名字唯一", faceSet.size === face.length, face.join("、"));
+  check("工具面清单里的每条都有 tools/*.mjs 实现", face.every((name) => foundSet.has(name)), face.filter((name) => !foundSet.has(name)).join("、"));
+  check("tools/*.mjs 里每个工具都在工具面清单里", found.every((name) => faceSet.has(name)), found.filter((name) => !faceSet.has(name)).join("、"));
+  check(
+    "工具面字段都是布尔",
+    TOOL_FACE.every(
+      (tool) => typeof tool.maintenance === "boolean" && typeof tool.requiresRecall === "boolean",
+    ),
+    "maintenance / requiresRecall",
+  );
+}
+
+// 限额与注入预算：数字只许在 lib/limits.mjs 一份（2026-11-30 收口）。
+async function testNumberSources() {
+  const read = (rel) => readFileSync(join(PLUGIN, rel), "utf8");
+  const intake = read("domains/intake.mjs");
+  const toolWrite = read("tools/write.mjs");
+  const inject = read("lib/inject.mjs");
+  const injection = read("organs/injection.mjs");
+  const limits = read("lib/limits.mjs");
+  check("限额不在入口写死", !/\.length > (120|40)\b/.test(intake), "intake 仍写字面量上限");
+  check(
+    "工具描述读限额常量",
+    toolWrite.includes("${KEY_MAX}") && toolWrite.includes("${SUMMARY_MAX}"),
+    "tools/write 描述仍是字面量",
+  );
+  check(
+    "注入预算只在 limits 一份",
+    !/\b6000\b/.test(inject) && !/\b6000\b/.test(injection),
+    "inject / injection 仍写 6000",
+  );
+  check(
+    "限额与预算的值就是契约",
+    limits.includes("SUMMARY_MAX = 120;") && limits.includes("KEY_MAX = 40;") && limits.includes("DEFAULT_BUDGET = 6000;"),
+    "limits 值与契约不符",
+  );
+}
+
+// patch 文件名与入口文件清单：名字只在 lib/paths.mjs 一份；入口必须在备份清单里（2026-11-30 收口）。
+async function testPathSources() {
+  const stripComments = (text) =>
+    String(text)
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/^\s*\/\/.*$/gm, " ");
+  const rootFiles = readdirSync(PLUGIN).filter((name) => /\.(mjs|js)$/.test(name));
+  const layerFiles = ["lib", "domains", "organs", "tools", "wire"].flatMap((dir) => {
+    const abs = join(PLUGIN, dir);
+    if (!existsSync(abs)) return [];
+    return readdirSync(abs)
+      .filter((name) => name.endsWith(".mjs"))
+      .map((name) => `${dir}/${name}`);
+  });
+  const offenders = [...rootFiles, ...layerFiles].filter(
+    (rel) => rel !== "lib/paths.mjs" && stripComments(readFileSync(join(PLUGIN, rel), "utf8")).includes("cordis.patch.yml"),
+  );
+  check("patch 名只在 lib/paths.mjs", offenders.length === 0, offenders.join("、"));
+  check(
+    "入口文件都在备份清单里",
+    HOST_WHITELIST.every((name) => CODE_FILES.includes(name)),
+    HOST_WHITELIST.filter((name) => !CODE_FILES.includes(name)).join("、"),
+  );
+}
+
+// 状态词表：定义只在 lib/node-tables.mjs（2026-11-30 收口：ledger 与 migrate 原来各有一份 Set）。
+async function testStatusSource() {
+  const stripComments = (text) =>
+    String(text)
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/^\s*\/\/.*$/gm, " ");
+  const rootFiles = readdirSync(PLUGIN).filter((name) => /\.(mjs|js)$/.test(name));
+  const layerFiles = ["lib", "domains", "organs", "tools", "wire"].flatMap((dir) => {
+    const abs = join(PLUGIN, dir);
+    if (!existsSync(abs)) return [];
+    return readdirSync(abs)
+      .filter((name) => name.endsWith(".mjs"))
+      .map((name) => `${dir}/${name}`);
+  });
+  const dup = [...rootFiles, ...layerFiles].filter((rel) =>
+    stripComments(readFileSync(join(PLUGIN, rel), "utf8")).includes('new Set(["active", "superseded", "archived"])'),
+  );
+  check("状态定义只在 lib/node-tables.mjs", dup.length === 0, dup.join("、"));
+  check(
+    "状态表三态齐全",
+    STATUSES.length === 3 && STATUSES.includes("active") && STATUSES.includes("superseded") && STATUSES.includes("archived"),
+    STATUSES.join("、"),
+  );
+}
+
+async function testGuardFace() {
+  // 守卫清单 ↔ 盘上文件 ↔ createGuards 创建集合：三向一致，防止再漏一段。
+  const names = GUARD_FACE.map((entry) => entry.name);
+  check("守卫清单名字唯一", new Set(names).size === names.length, names.join("、"));
+  const missing = GUARD_FACE.filter((entry) => !existsSync(join(PLUGIN, entry.file))).map((entry) => entry.file);
+  check("守卫清单的文件都在盘上", missing.length === 0, missing.join("、"));
+  const onDisk = readdirSync(join(PLUGIN, "lib"))
+    .filter((name) => name.endsWith("-guard.mjs") || name === "recall-gate.mjs" || name === "docs-backup.mjs")
+    .map((name) => `lib/${name}`);
+  const inFace = new Set(GUARD_FACE.map((entry) => entry.file));
+  check(
+    "盘上的守卫文件都进了清单",
+    onDisk.every((rel) => inFace.has(rel)),
+    onDisk.filter((rel) => !inFace.has(rel)).join("、"),
+  );
+  const made = createGuards({ pluginDir: PLUGIN, usage: { stats: () => ({ hasTurn: false }) }, review: null });
+  check("createGuards 按清单创建", made.list().length === GUARD_FACE.length, `${made.list().length} vs ${GUARD_FACE.length}`);
+  check("byName 取得到 write-guard", typeof made.byName("write-guard") === "function");
+  // 2026-12-02：集合与检查器必须有生产读者。「有测试」不等于「已接线」——审计里 validateGraph
+  // 只在测试里被调，就是这个洞。判据在 lib/set-registry.mjs（扫 import，零状态）。
+  const registry = registryProblems(PLUGIN);
+  check("集合与检查器都有生产读者", registry.length === 0, registry.join("；"));
+}
+
+// 路径写法一致性（2026-12-01）：同一个目标，绝对路径、工作区相对路径、大小写变体必须同判。
+// 之前 doc-guard / changelog-guard 只认绝对路径，docs-backup 又把归属根当解析基准，
+// 于是相对写法整层跳过——备份不留、策略不跑，写入照常放行。
+async function testPathForms() {
+  const root = mkdtempSync(join(tmpdir(), "memory-pathforms-"));
+  try {
+    const docsDir = join(root, "记忆系统");
+    mkdirSync(docsDir, { recursive: true });
+    const doc = join(docsDir, "状态行.md");
+    writeFileSync(doc, "# 状态行\n", "utf8");
+    const bad = "最后更新：2026-12-01\n# 状态行\n";
+    const docGuard = createDocGuard({ docsDir, workspaceRoot: root });
+    const forms = [
+      ["绝对", doc],
+      ["工作区相对", "记忆系统/状态行.md"],
+      ["大写", doc.toUpperCase()],
+    ];
+    for (const [label, form] of forms) {
+      check(
+        `文档策略认${label}写法`,
+        typeof docGuard({ name: "write", arguments: { file_path: form, content: bad } }) === "string",
+        form,
+      );
+    }
+    check(
+      "文档策略不误伤非文档",
+      docGuard({ name: "write", arguments: { file_path: "记忆系统/说明.txt", content: bad } }) === undefined,
+    );
+
+    const log = join(docsDir, "变更记录.md");
+    writeFileSync(log, "# 变更记录\n\n| 日期 | 变更 |\n|---|---|\n| 2026-11-05 | 首版 |\n", "utf8");
+    const clGuard = createChangelogGuard({ changelogPath: log, workspaceRoot: root });
+    check(
+      "变更记录守卫认工作区相对路径",
+      typeof clGuard({ name: "write", arguments: { file_path: "记忆系统/变更记录.md", content: "x" } }) === "string",
+    );
+
+    const backupsDir = join(root, ".backups");
+    const dbGuard = createDocsBackupGuard({
+      docsRoot: root,
+      workspaceRoot: root,
+      backupsDir,
+      now: () => new Date(2026, 11, 1, 23, 0, 0),
+    });
+    dbGuard({ name: "write", arguments: { file_path: "记忆系统/状态行.md" } });
+    const versionDir = join(backupsDir, "docs", "记忆系统", "状态行.md");
+    check(
+      "文档备份认工作区相对路径",
+      existsSync(join(versionDir, "20261201-230000.md")),
+      existsSync(versionDir) ? readdirSync(versionDir).join(",") : "(没有版本目录)",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 历史迁移工具（2026-12-02）：migrate 的取代标记改成就地生效。旧写法跑完事件流统一标一遍，
+// 会把「取代之后又被 write 复活」的节点重新标死（静默退出召回）。migrate 没有自己的套件，
+// 这条断言借 guards 的 CLI 夹具跑一次真进程——它是唯一覆盖 migrate 的地方。
+async function testMigrateOrder() {
+  const dir = mkdtempSync(join(tmpdir(), "memory-migrate-order-"));
+  try {
+    // id 用真格式：migrate 现在走 serializeGraph({strict:true})，假 id 会被盘上不变量拒掉。
+    const OLD = "m_11111111-1111-4111-8111-111111111111";
+    const NEW = "m_22222222-2222-4222-8222-222222222222";
+    const mk = (id, extra = {}) => ({
+      id,
+      key: id,
+      summary: id,
+      kind: "fact",
+      scope: "global",
+      status: "active",
+      tags: [],
+      body: "",
+      provenance: "doc",
+      weight: 0.5,
+      ts: "2026-11-01T00:00:00.000Z",
+      edges: [],
+      stats: { cite: 0, miss: 0, touch: 0 },
+      ...extra,
+    });
+    const events = [
+      { t: "write", node: mk(OLD) },
+      { t: "write", node: mk(NEW, { replaces: OLD }) },
+      { t: "write", node: mk(OLD) }, // 取代之后又写回来：这是后来的事实
+    ];
+    writeFileSync(join(dir, "events.jsonl"), `${events.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
+    const log = join(dir, "migrate-out.txt");
+    const fd = openSync(log, "w");
+    let status = null;
+    try {
+      status = spawnSync(process.execPath, [join(PLUGIN, "migrate.mjs"), "--root", dir, "--apply"], {
+        stdio: ["ignore", fd, fd],
+        cwd: PLUGIN,
+      }).status;
+    } finally {
+      closeSync(fd);
+    }
+    const graph = JSON.parse(readFileSync(join(dir, "graph.json"), "utf8"));
+    const byId = new Map(graph.nodes.map((item) => [item.id, item]));
+    check("migrate 跑通", status === 0, readFileSync(log, "utf8").slice(-200));
+    check(
+      "migrate：复活过的节点不被取代标记吃掉",
+      byId.get(OLD)?.status === "active",
+      JSON.stringify([...byId.values()].map((item) => [item.id, item.status])),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function testIsUnder() {  // 2026-12-02：write-guard 与 backup-guard 各抄过一份 `startsWith(root + sep)`，收成唯一出处。
+  // 这几条钉的就是那个判据（前缀歧义 / 根自身 / 空基准）。
+  const { isUnder } = await import("../../lib/guard-path.mjs");
+  if (process.platform !== "win32") {
+    skip("isUnder", "只在 Windows 上验路径形态（大小写与分隔符规则不同）");
+    return;
+  }
+  check("isUnder：子路径在内", isUnder("C:\\a", "C:\\a\\b") === true);
+  check("isUnder：前缀相同的兄弟不在内", isUnder("C:\\a", "C:\\ab") === false);
+  check("isUnder：根自身算在内", isUnder("C:\\a", "C:\\a") === true);
+  check("isUnder：空基准一律不在内", isUnder("", "C:\\a") === false);
+  check("isUnder：大小写不敏感", isUnder("C:\\A", "c:\\a\\b") === true);
+  check("isUnder：分隔符混写等价", isUnder("C:\\a", "C:/a/b") === true);
+}
+
+async function testDocsBackupPaths() {  // 2026-12-02（G-2）：`\\?\` 拼写下两个谓词曾给出相反答案（isDocPath=false / isMemoryDoc=true），
+  // 于是真实编辑发生、旧版不备份、也无提示。两个谓词现在都先 canonPath。
+  const docsBackup = await import("../../lib/docs-backup.mjs");
+  const guardPath = await import("../../lib/guard-path.mjs");
+  const docsRoot = "D:\\ws\\_AI协作区";
+  const memDir = `${docsRoot}\\记忆系统`;
+  const plain = `${memDir}\\手册.md`;
+  const extended = `\\\\?\\${plain}`;
+  check("docs-backup：plain 拼写判为文档", docsBackup.isDocPath(docsRoot, plain) === true);
+  check(
+    "别的项目的 md 不是文档路径",
+    docsBackup.isDocPath(docsRoot, `${docsRoot}\\文学史\\文学史.md`) === false,
+    String(docsBackup.isDocPath(docsRoot, `${docsRoot}\\文学史\\文学史.md`)),
+  );
+  check("docs-backup：\\\\\\\\?\\\\ 拼写同样判为文档", docsBackup.isDocPath(docsRoot, extended) === true);
+  check(
+    "docs-backup：两个谓词对同一文件同答案",
+    docsBackup.isMemoryDoc(memDir, plain) === docsBackup.isMemoryDoc(memDir, extended),
+    `${docsBackup.isMemoryDoc(memDir, plain)} / ${docsBackup.isMemoryDoc(memDir, extended)}`,
+  );
+  // resolveTarget 收窄（2026-12-02）：相对路径没有工作区基准时返回 null，不再退回 pluginRoot 去猜。
+  check("resolveTarget：无基准的相对路径返回 null", guardPath.resolveTarget("记忆系统\\手册.md", {}) === null);
+  check(
+    "resolveTarget：给了基准才解析",
+    guardPath.resolveTarget("记忆系统\\手册.md", { workspaceRoot: "D:\\ws" }) !== null,
+  );
+}
+
+async function testChangelogBlankLines() {
+  // 2026-12-02（C-4）：插行原先每次都「行 + 空行」，每插一行净增一条空行（现场积到 101 连）。
+  const base = [
+    "| 日期 | 版本 | 变更 |",
+    "|---|---|---|",
+    "",
+    "| 2026-01-01 | v2.0.0 | x |",
+    "",
+    "<!-- 变更记录主表到此为止",
+    "",
+  ].join("\n");
+  let cur = base;
+  for (const version of ["2.0.1", "2.0.2"]) {
+    cur = insertRow(cur, { date: "2026-01-02", version, notes: "n" });
+  }
+  const blanks = cur.split("\n").filter((line) => line.trim() === "").length;
+  check("变更记录插行不再净增空行", blanks === 3, `空行 ${blanks}`);
+}
+
+async function testSkipAccounting() {
+  // 2026-12-02（M-10④）：跳过必须能从通过数里分出来——之前的 check(name, true) 让「没跑」也算「通过」。
+  const before = tally.passed;
+  skip("跳过自检（本行不计入）", "");
+  const after = tally.passed;
+  tally.skipped.pop();
+  check("跳过不增加通过数", after === before, `passed ${before}→${after}`);
+}
+
+export async function run() {
+  await runEach([
+    ["testIsUnder", testIsUnder],
+    ["testDocsBackupPaths", testDocsBackupPaths],
+    ["testChangelogBlankLines", testChangelogBlankLines],
+    ["testSkipAccounting", testSkipAccounting],
+    ["testLocaleVersion", testLocaleVersion],
+    ["testBackupCoverage", testBackupCoverage],
+    ["testPackCoverage", testPackCoverage],
+    ["testSingleImplementations", testSingleImplementations],
+    ["testToolFace", testToolFace],
+    ["testGuardFace", testGuardFace],
+    ["testNumberSources", testNumberSources],
+    ["testPathSources", testPathSources],
+    ["testStatusSource", testStatusSource],
+    ["testPathForms", testPathForms],
+    ["testMigrateOrder", testMigrateOrder],
+    ["testToolIsolation", testToolIsolation],
+    ["testArchitectureGuards", testArchitectureGuards],
+    ["testCodeFreshness", testCodeFreshness],
+    ["testDocSync", testDocSync],
+    ["testDocMapWarn", testDocMapWarn],
+    ["testCodeOverviewCoverage", testCodeOverviewCoverage],
+    ["testCoversGap", testCoversGap],
+    ["testTextIoBoundary", testTextIoBoundary],
+    ["testTextIoCodec", testTextIoCodec],
+    ["testAreaTable", testAreaTable],
+    ["testDiaryStdin", testDiaryStdin],
+    ["testBackupSelftest", testBackupSelftest],
+    ["testInjectionBudget", testInjectionBudget],
+    ["testMutationPreflight", testMutationPreflight],
+  ]);
+}

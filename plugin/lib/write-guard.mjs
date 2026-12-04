@@ -1,0 +1,267 @@
+// write 守卫：新建放行；覆写只有一种情形——同一会话里**读过的行窗口并集**覆盖全文，
+// 且文件在读过之后没变。为什么：宿主的 write 没有「读过才让写」的校验，盲覆盖不可恢复
+// （2026-11-18 实测）。2026-11-20 从「一律拒」改成「读过再写可以」；2026-11-21 放宽为
+// 「多段读也算」——"一次读完"只是其中一种读法，要求单次读全会把正常的两段读误判成没读。
+// 2026-11-21 晚：read 的相对路径也记（原来只记绝对路径，相对读整条被跳过，相对读 → 绝对写被误拒）；
+// write 也放行相对路径，按工作区根解析（与 edit 同基准）。路径比较在 Windows 上不分大小写。
+//
+// 2026-11-27 加 edit 分支（宿主 profile 分级）：
+//   A 级 cordis.patch.yml / package.json —— 预检 old_string 恰好出现一次 → 调 backupEdit 备份 → 放行；
+//   B 级 cordis.yml / pnpm-lock.yaml / pnpm-workspace.yaml —— 一律拒（宿主生成物与包管理器状态，
+//        没有手改的正当用途；拒绝而不设只读，因为只读会连宿主自己和 pnpm 都写不进去）。
+// 守卫本身不写盘：备份由注入的 backupEdit 完成（lib 只准读，写盘归器官或根脚本）。
+// 2026-12-01：写好也算「知道全文」。成功 write 后记下 {mtimeMs, size}；下次覆写同一路径时，
+// 若磁盘与写记录一致就直接放行——内容就是我刚发出去的那份，再读一遍是纯摩擦（建了 tmp 脚本
+// 想立刻改，却被逼着先读全文或换文件名）。写后文件又被改过，记录失效，回到读校验。
+// 只认 write，不认 edit：edit 成功只证明改的那段与磁盘一致，不能推知全文（改第 999 行不代表知道第 1 行）。
+import { existsSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+import { parseArgs } from "./guard-args.mjs";
+import { readText } from "./text-io.mjs";
+import { PATCH_FILE, MEMORY_DIR } from "./paths.mjs";
+import { canonName, isUnder, pathKey, resolveTarget, workspaceRootOf } from "./guard-path.mjs";
+import { mutationInFlight } from "./mutation-lock.mjs";
+
+const DEFAULT_LIMIT = 2000; // read 的默认页大小：没给 limit 时按 [offset, offset+1999] 记窗口
+
+const PROFILE_RE = /[\\/]\.dsh[\\/]profiles[\\/]/i;
+// 2026-12-02 试过「只认当前 profile」（isUnder(PROFILE_DIR)），当场被政策套件打红并撤回：
+// 那会让**别的** profile 的 cordis.yml / package.json 变成可写——守卫该更严而不是更窄。
+// 字符串误报（路径里恰好含 `.dsh\profiles\`）由路径段边界兜着，不值得为它放松覆盖面。
+const NEVER_EDIT = new Set(["cordis.yml", "pnpm-lock.yaml", "pnpm-workspace.yaml"]);
+const EDIT_WITH_BACKUP = new Set([PATCH_FILE, "package.json"]);
+
+function filePathOf(args) {
+  return typeof args.file_path === "string" ? args.file_path : typeof args.path === "string" ? args.path : "";
+}
+
+/** 行数：与 read 的 totalLines 同口径（末尾换行不另算一行）。 */
+export function countLines(target) {
+  const text = readText(target);
+  if (text === "") return 0;
+  const lines = text.split(/\r?\n/);
+  return text.endsWith("\n") ? lines.length - 1 : lines.length;
+}
+
+/**
+ * 读窗口并集是否覆盖 1..total；覆盖返回 0，否则返回第一个没读到的行号。
+ * 窗口右界可能超出真实行数（read 不知道总行数），这里按 total 截断。
+ */
+export function firstUnreadLine(windows, total) {
+  if (total <= 0) return 0;
+  const spans = windows
+    .map(([from, to]) => [Math.max(1, from), Math.min(total, to)])
+    .filter(([from, to]) => from <= to)
+    .sort((a, b) => a[0] - b[0]);
+  let reach = 0;
+  for (const [from, to] of spans) {
+    if (from > reach + 1) break;
+    if (to > reach) reach = to;
+  }
+  return reach >= total ? 0 : reach + 1;
+}
+
+function occurrences(haystack, needle) {
+  if (needle === "") return 0;
+  let count = 0;
+  let at = haystack.indexOf(needle);
+  while (at !== -1) {
+    count += 1;
+    at = haystack.indexOf(needle, at + needle.length);
+  }
+  return count;
+}
+
+/** A 级：预检 old_string 恰好出现一次 → 交 backupEdit 备份 → 放行。 */
+function editProblem(args, target, backupEdit) {
+  if (!PROFILE_RE.test(target)) return undefined;
+  // 文件名比较走 canonName：`CORDIS.YML` 与 `cordis.yml` 是同一份文件（2026-12-02）。
+  const base = canonName(target.split(/[\\/]/).pop() ?? "");
+  if (NEVER_EDIT.has(base)) {
+    return `不改 ${base}：它是宿主生成物或包管理器状态，手改只会让磁盘与声明分歧。改配置请改 ${PATCH_FILE}。`;
+  }
+  if (!EDIT_WITH_BACKUP.has(base)) return undefined;
+  const oldString = typeof args.old_string === "string" ? args.old_string : "";
+  const newString = typeof args.new_string === "string" ? args.new_string : "";
+  if (oldString === "") return `改 ${base} 需要非空 old_string：守卫要先确认这次编辑真的会改文件。`;
+  if (oldString === newString) return `改 ${base} 被拒：old_string 与 new_string 相同，这次 edit 不改变内容。`;
+  let text;
+  try {
+    text = readText(target);
+  } catch (error) {
+    return `改 ${base} 前读不到原文件：${target}（${error?.message ?? error}）`;
+  }
+  const hits = occurrences(text, oldString);
+  if (hits !== 1) {
+    return `改 ${base} 被拒：old_string 在文件里出现 ${hits} 次（必须恰好 1 次）。把上下文写长一点再改。`;
+  }
+  if (typeof backupEdit !== "function") {
+    return `改 ${base} 被拒：没有配置备份实现（backupEdit），不允许无备份地改宿主文件。`;
+  }
+  try {
+    backupEdit(target);
+  } catch (error) {
+    return `改 ${base} 被拒：备份失败（${error?.message ?? error}）。不允许无备份地改宿主文件。`;
+  }
+  return undefined;
+}
+
+export function createWriteGuard({
+  exists = existsSync,
+  stat = statSync,
+  lines = countLines,
+  pluginDir = "",
+  backupEdit = null,
+} = {}) {
+  // agent + 归一化路径 → { mtimeMs, size, windows: [[from, to], ...] }
+  // 同一内容（mtime/size 都没变）的多次读并在一起；内容一变就重置，只认之后的读。
+  const reads = new Map();
+  // agent + 归一化路径 → { mtimeMs, size }：本会话成功写下的文件（写 = 知道全文）。
+  const writes = new Map();
+  // 相对路径的基准＝工作区根（插件是 workspace\_AI协作区\记忆系统\plugin，往上是三层；
+  // `pluginDir/../..` 是 `_AI协作区`，不是工作区根）。归一实现在 lib/guard-path.mjs，
+  // 五处守卫共用一份——否则「同一份参数，一个守卫检查了、另一个静默跳过」。
+  const workspaceRoot = workspaceRootOf(pluginDir);
+  // 记忆图：写入通道是 memory_*。插件在内存持有整图、回合末 flush 整份重写，agent 手改的文件
+  // 会在下一次落盘被写回旧状态（2026-11-30 实测丢过 6 处），所以 edit/write 一律拒。
+  // 数据根只认 lib/paths.mjs（DSH_MEMORY_DATA 会把整根搬走）：自己拼 pluginDir/../data/memory
+  // 时，环境变量一开就保护错对象（2026-12-02）。
+  const dataDir = pluginDir === "" ? "" : MEMORY_DIR;
+  function graphFileOf(target) {
+    if (dataDir === "") return null;
+    for (const base of ["graph.json", "graph.json.bak"]) {
+      if (pathKey(target) === pathKey(resolve(dataDir, base))) return base;
+    }
+    return null;
+  }
+  const keyOf = (execution, target) => `${execution?.agent?.id ?? ""}\u0000${pathKey(target)}`;
+
+  const targetOf = (raw) => resolveTarget(raw, { workspaceRoot });
+
+  // 插件树：变异在跑时改它，会让这一轮结果作废（全表要几分钟）。
+  // 「在树内」只有一处实现（lib/guard-path.mjs 的 isUnder），别在这里再写一份前缀比较。
+  function insidePlugin(target) {
+    return pluginDir !== "" && isUnder(resolve(pluginDir), target);
+  }
+
+  function recordRead(execution, args, target) {
+    try {
+      const st = stat(target);
+      const offset = typeof args.offset === "number" ? args.offset : 1;
+      const limit = typeof args.limit === "number" ? args.limit : DEFAULT_LIMIT;
+      const window = [offset, offset + Math.max(0, Math.floor(limit)) - 1];
+      const key = keyOf(execution, target);
+      const prev = reads.get(key);
+      if (prev === undefined || prev.mtimeMs !== st.mtimeMs || prev.size !== st.size) {
+        // 两次读之间文件变过：旧窗口按旧文本记的，作废；但要把「重置」记下来——
+        // 否则 write 侧只报「第 N 行没读到」，读的人会以为是自己漏读了（2026-11-23 现场）。
+        reads.set(key, { mtimeMs: st.mtimeMs, size: st.size, windows: [window], reset: prev !== undefined });
+      } else {
+        prev.windows.push(window);
+      }
+    } catch {
+      // 文件不在或 stat 不了：不记；write 侧按「没读过」拒。
+    }
+  }
+
+  /** 成功 write 之后记下落盘状态；只有这条路径的覆写可以直接放行。 */
+  function noteWritten(execution) {
+    const args = parseArgs(execution?.arguments);
+    if (args === undefined) return;
+    const raw = filePathOf(args).trim();
+    if (raw === "") return;
+    const target = targetOf(raw);
+    if (target === null) return;
+    try {
+      const st = stat(target);
+      writes.set(keyOf(execution, target), { mtimeMs: st.mtimeMs, size: st.size });
+    } catch {
+      // 记不上不影响调用；下一次 write 仍按「没读过」拒。
+    }
+  }
+
+  const guard = function writeGuard(execution) {
+    const args = parseArgs(execution?.arguments);
+    if (args === undefined) return undefined;
+    const raw = filePathOf(args).trim();
+    if (raw === "") return undefined;
+    const target = targetOf(raw);
+    if (target === null) return undefined;
+
+    if (execution.name === "edit" || execution.name === "write") {
+      const lock = mutationInFlight(pluginDir);
+      if (lock.active && insidePlugin(target)) {
+        return `变异正在跑（pid ${lock.lock.pid}，起于 ${new Date(lock.lock.startedAt).toISOString()}）：改源码会让这一轮结果作废，白等几分钟。等它结束再改。`;
+      }
+      const graph = graphFileOf(target);
+      if (graph !== null) {
+        return `不手改 ${graph}：记忆图的唯一写者是插件（内存整图 + 回合末 flush），手改会在下一次落盘被写回。写记忆走 memory_*（改内容用 memory_write，含 supersedes）；手改只能由一次性脚本在插件停用时做。`;
+      }
+    }
+    if (execution.name === "read") {
+      recordRead(execution, args, target);
+      return undefined;
+    }
+    if (execution.name === "edit") return editProblem(args, target, backupEdit);
+    if (execution.name !== "write") return undefined;
+
+    // profile 的组合与依赖不归插件管：这两类路径直接拒绝（不是"已存在"才拒）。
+    const base = canonName(target.split(/[\\/]/).pop() ?? "");
+    // B 级（宿主生成物 / 包管理器状态）整份覆盖一样没有正当用途：edit 分支的 NEVER_EDIT
+    // 对 write 同样成立（2026-12-01 实测：edit 拒了、write 先读一遍就放行）。
+    if (PROFILE_RE.test(target) && NEVER_EDIT.has(base)) {
+      return `不写 ${base}：它是宿主生成物或包管理器状态，整份覆盖只会让磁盘与声明分歧。改配置请改 ${PATCH_FILE}。`;
+    }
+    if (base === PATCH_FILE) {
+      return `不写 ${PATCH_FILE}：插件组合由 profile 管。要重载，跑 node gate.mjs（绿了会自动重载）；急用可 node plugin\\reload.mjs。`;
+    }
+    if (base === "package.json" && !insidePlugin(target)) {
+      return "不写 profile 的 package.json：依赖与安装只放插件自己的清单。";
+    }
+    if (!exists(target)) return undefined;
+
+    // 本会话写过且写后没变 → 内容已知，直接放行；写后变过就作废，落回读校验。
+    const written = writes.get(keyOf(execution, target));
+    if (written !== undefined) {
+      let now;
+      try {
+        now = stat(target);
+      } catch {
+        now = null;
+      }
+      if (now !== null && now.mtimeMs === written.mtimeMs && now.size === written.size) return undefined;
+      writes.delete(keyOf(execution, target));
+    }
+
+    const seen = reads.get(keyOf(execution, target));
+    if (seen === undefined) {
+      return `write 覆写需要先读过全文：${target}。先 read 整个文件（分几段读也可以），或改用 edit（当前全文当 old_string）。`;
+    }
+    let now;
+    try {
+      now = stat(target);
+    } catch {
+      return `write 覆写被拒：读不到 ${target} 的状态。改用 edit。`;
+    }
+    if (now.mtimeMs !== seen.mtimeMs || now.size !== seen.size) {
+      return `write 覆写被拒：${target} 在你读过之后变过。重读全文再写，或改用 edit。`;
+    }
+    let total;
+    try {
+      total = lines(target);
+    } catch {
+      return `write 覆写被拒：读不到 ${target} 的全文。改用 edit。`;
+    }
+    const gap = firstUnreadLine(seen.windows, total);
+    if (gap > 0) {
+      if (seen.reset === true) {
+        return `write 覆写被拒：${target} 的读记录在读过之后重置过（文件当时变过），只认重置之后的读；第 ${gap} 行没读到（全文 ${total} 行）。重读缺的段再写，或改用 edit。`;
+      }
+      return `write 覆写被拒：${target} 的第 ${gap} 行没读到（全文 ${total} 行）。把缺的那段读完再写，或改用 edit。`;
+    }
+    return undefined;
+  };
+
+  guard.noteWritten = noteWritten;
+  return guard;
+}

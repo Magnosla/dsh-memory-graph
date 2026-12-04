@@ -1,0 +1,185 @@
+// 网络导入检测：只看 import 语句的模块名，不看文件里出现的字符串——
+// 否则"检测器自己的模块清单"也会被自己判成违规（本轮实测踩到）。
+// 2026-12-02：把「剥注释」换成词法化 sanitize——整条扫一遍：注释变空格、换行保留；
+// 除 from / import / ( 之后的字符串外一律空白化（长度不变）。这样两头的病一起治：
+//   模板字符串里的 import 文本、`opt:// note; import …` 不再误报；
+//   多行静态 import（最常见 ESM 排版）不再漏检。
+export const NET_MODULES = ["node:http", "node:https", "node:http2", "node:net", "node:tls", "node:dns", "undici"];
+
+/**
+ * 去注释 + 空白化非模块说明的字符串；返回可直接跑 IMPORT_RE 的代码。
+ * 保留字符串 = 它可能是模块说明（前面是 from / import / (）；其余字符串不可能是 import 语句。
+ *
+ * 2026-12-02（G-1）：词法状态补上**正则字面量**。原先只认引号，`/["']/` 里的引号会开启字符串态、
+ * 跨行吞掉后文真实 import——而这是 node:* 唯一的一道墙。现在状态是闭合集合：
+ *   普通 / 行注释 / 块注释 / 字符串 / 模板 / 正则。
+ * 判不出「这个 / 是除号还是正则开头」时偏向按正则处理：漏报比误报坏。
+ */
+const KEYWORDS_BEFORE_REGEX = new Set([
+  "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "case", "do", "else", "yield", "await", "throw",
+]);
+
+/** 上一个有效 token 是否允许紧跟一个正则字面量（而不是除号）。 */
+function regexAllowedAfter(prev) {
+  if (prev === undefined) return true;
+  if (prev.kind === "word") return KEYWORDS_BEFORE_REGEX.has(prev.text);
+  if (prev.kind === "number") return false;
+  if (prev.kind === "string" || prev.kind === "regex" || prev.kind === "template") return false;
+  if (prev.text === ")" || prev.text === "]" || prev.text === "}") return false; // 保守：当除号
+  return true;
+}
+
+export function sanitize(source) {
+  const text = String(source ?? "");
+  let out = "";
+  let i = 0;
+  let prev;
+  let prevPrev;
+
+  const blankOut = (from, to) => {
+    for (let k = from; k < to; k += 1) out += text[k] === "\n" ? "\n" : " ";
+  };
+  const advance = (token) => {
+    prevPrev = prev;
+    prev = token;
+  };
+
+  while (i < text.length) {
+    const ch = text[i];
+    // 行注释
+    if (ch === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i);
+      const stop = end < 0 ? text.length : end;
+      blankOut(i, stop);
+      i = stop;
+      continue;
+    }
+    // 块注释
+    if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end < 0 ? text.length : end + 2;
+      blankOut(i, stop);
+      i = stop;
+      continue;
+    }
+    // 字符串 / 模板
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < text.length) {
+        if (text[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (text[j] === ch) break;
+        if (ch !== "`" && text[j] === "\n") break; // 未闭合的普通字符串到行尾为止
+        j += 1;
+      }
+      const stop = Math.min(j + 1, text.length);
+      const lit = text.slice(i, stop);
+      // 模块说明的三种形态：from "x"、import "x"、import("x")。
+      const afterFromOrImport = prev !== undefined && prev.kind === "word" && (prev.text === "from" || prev.text === "import");
+      const afterImportParen = prev !== undefined && prev.text === "(" && prevPrev !== undefined && prevPrev.kind === "word" && prevPrev.text === "import";
+      if (afterFromOrImport || afterImportParen) out += lit;
+      else out += `${ch}${" ".repeat(Math.max(0, lit.length - 2))}${ch}`;
+      advance({ kind: ch === "`" ? "template" : "string", text: "" });
+      i = stop;
+      continue;
+    }
+    // 正则字面量（歧义时偏向这里）
+    if (ch === "/" && regexAllowedAfter(prev)) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < text.length) {
+        const c = text[j];
+        if (c === "\\") {
+          j += 2;
+          continue;
+        }
+        if (c === "\n") break; // 未闭合：到行尾为止，别吞掉后文
+        if (inClass) {
+          if (c === "]") inClass = false;
+          j += 1;
+          continue;
+        }
+        if (c === "[") {
+          inClass = true;
+          j += 1;
+          continue;
+        }
+        if (c === "/") break;
+        j += 1;
+      }
+      const stop = Math.min(j + 1, text.length);
+      blankOut(i, stop);
+      advance({ kind: "regex", text: "" });
+      i = stop;
+      continue;
+    }
+    // 标识符 / 关键字
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i;
+      while (j < text.length && /[\w$]/.test(text[j])) j += 1;
+      const word = text.slice(i, j);
+      out += word;
+      advance({ kind: "word", text: word });
+      i = j;
+      continue;
+    }
+    // 数字
+    if (/[0-9]/.test(ch)) {
+      let j = i;
+      while (j < text.length && /[0-9a-fA-FxX._]/.test(text[j])) j += 1;
+      out += text.slice(i, j);
+      advance({ kind: "number", text: "" });
+      i = j;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    out += ch;
+    advance({ kind: "punct", text: ch });
+    i += 1;
+  }
+  return out;
+}
+
+// 多行允许：import 子句里只有标识符/大括号/逗号/星号/空白，不会跨语句吃进别的代码。
+const IMPORT_RE =
+  /(?:^|;)\s*(?:import|export)\b[\w\s*{},$]*?\bfrom\s*["']([^"']+)["']|(?:^|;)\s*import\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']/gm;
+
+/** files: [{ rel, src }] → 形如 "lib/a.mjs → node:http" 的清单。 */
+export function findNetImports(files) {
+  const offenders = [];
+  for (const { rel, src } of files) {
+    const code = sanitize(src);
+    for (const hit of code.matchAll(IMPORT_RE)) {
+      const mod = hit[1] ?? hit[2] ?? hit[3];
+      if (NET_MODULES.includes(mod)) offenders.push(`${rel} → ${mod}`);
+    }
+  }
+  return offenders;
+}
+
+/** 血管只收 ctx：返回 wire 文件里不合法的 import（指向 organs/ 或 index）。 */
+export function badWireImports(specs) {
+  return specs.filter((s) => /(^|\/)organs\//.test(s) || /(^|\/)index(\.js)?$/.test(s));
+}
+
+/** 导入白名单：只允许 node: 内置与相对路径；裸包名一律拒绝。 */
+export function isAllowedImport(spec) {
+  return spec.startsWith("node:") || spec.startsWith(".");
+}
+
+const ATOMIC_IMPORT_RE = /from\s+["'][^"']*\/atomic\.mjs["']/;
+
+/** 拿到原子写原语、却不在白名单里的文件。entries: [{ rel, src }]。 */
+export function checkAtomicWriters(entries, whitelist) {
+  const allowed = whitelist instanceof Set ? whitelist : new Set(whitelist);
+  return entries
+    .filter(({ src }) => ATOMIC_IMPORT_RE.test(String(src)))
+    .map(({ rel }) => rel)
+    .filter((rel) => !allowed.has(rel));
+}

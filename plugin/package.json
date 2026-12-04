@@ -1,0 +1,51 @@
+{
+  "name": "dsh-memory-graph",
+  "version": "2.12.8",
+  "description": "像一部书的眉批：写下的判断留在页边，被推翻的退成注脚，用不到的，就沉在旧页里。",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "overview": "node code-overview.mjs",
+    "test": "node tests/selftest.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "profile-backup.mjs",
+    "reload.mjs",
+    "lib/",
+    "immunity/",
+    "domains/",
+    "organs/",
+    "tools/",
+    "wire/",
+    "diary.mjs",
+    "backup.mjs",
+    "migrate.mjs",
+    "code-overview.mjs",
+    "sync-docs.mjs",
+    "graph-stats.mjs",
+    "check-injection.mjs",
+    "graph-report.mjs",
+    "train-turn-kind.mjs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

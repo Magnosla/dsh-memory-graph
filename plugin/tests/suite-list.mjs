@@ -1,0 +1,62 @@
+// 套件清单：selftest 与 mutate-check 共用，避免两处各写一份。
+import * as write from "./suites/write-selftest.mjs";
+import * as ledger from "./suites/ledger-selftest.mjs";
+import * as recall from "./suites/recall-selftest.mjs";
+import * as relations from "./suites/relations-selftest.mjs";
+import * as areas from "./suites/areas-selftest.mjs";
+import * as usage from "./suites/usage-selftest.mjs";
+import * as turnkind from "./suites/turnkind-selftest.mjs";
+import * as host_boundary from "./suites/host-boundary-selftest.mjs";
+import * as diary_write from "./suites/diary-write-selftest.mjs";
+import * as tools from "./suites/tools-selftest.mjs";
+import * as host_text from "./suites/host-text-selftest.mjs";
+import * as status from "./suites/status-selftest.mjs";
+import * as host_wiring from "./suites/host-wiring-selftest.mjs";
+import * as guards from "./suites/guards-selftest.mjs";
+import * as diary_cli from "./suites/diary-cli-selftest.mjs";
+import * as write_guard from "./suites/write-guard-selftest.mjs";
+import * as static_guards from "./suites/static-guards-selftest.mjs";
+import * as messages from "./suites/messages-selftest.mjs";
+import * as affected from "./suites/affected-selftest.mjs";
+import * as gate from "./suites/gate-selftest.mjs";
+import * as entry_surface from "./suites/entry-surface-selftest.mjs";
+import * as protection from "./suites/protection-selftest.mjs";
+import * as policy from "./suites/policy-selftest.mjs";
+import * as recall_gate from "./suites/recall-gate-selftest.mjs";
+import * as post_execute from "./suites/post-execute-selftest.mjs";
+import * as grep_summary from "./suites/grep-summary-selftest.mjs";
+import * as release from "./suites/release-selftest.mjs";
+import * as p1 from "./suites/p1-selftest.mjs";
+import * as p4 from "./suites/p4-selftest.mjs";
+
+export const SUITES = [
+  { name: "write", module: write },
+  { name: "ledger", module: ledger },
+  { name: "recall", module: recall },
+  { name: "relations", module: relations },
+  { name: "areas", module: areas },
+  { name: "usage", module: usage },
+  { name: "turnkind", module: turnkind },
+  { name: "host-boundary", module: host_boundary },
+  { name: "diary-write", module: diary_write },
+  { name: "tools", module: tools },
+  { name: "host-text", module: host_text },
+  { name: "status", module: status },
+  { name: "host-wiring", module: host_wiring },
+  { name: "guards", module: guards },
+  { name: "diary-cli", module: diary_cli },
+  { name: "write-guard", module: write_guard },
+  { name: "static-guards", module: static_guards },
+  { name: "messages", module: messages },
+  { name: "affected", module: affected },
+  { name: "gate", module: gate },
+  { name: "entry-surface", module: entry_surface },
+  { name: "protection", module: protection },
+  { name: "policy", module: policy },
+  { name: "recall-gate", module: recall_gate },
+  { name: "post-execute", module: post_execute },
+  { name: "grep-summary", module: grep_summary },
+  { name: "release", module: release },
+  { name: "p1", module: p1 },
+  { name: "p4", module: p4 },
+];

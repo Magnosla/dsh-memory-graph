@@ -1,0 +1,92 @@
+// 审阅请求器官：用户点一次「回顾」按钮 = 登记一条待处理请求；启动子代理即清账。
+// 2026-11-25 从 lib 搬入（待办 19）：状态与写盘归器官，lib 只准读。
+import { copyFileSync, existsSync } from "node:fs";
+import { readText, writeText } from "../lib/text-io.mjs";
+import { localStamp } from "../lib/stamp.mjs";
+
+/** 严格解析：坏 JSON 要能被上层看见，所以这里不吞异常。 */
+function parse(raw) {
+  const data = JSON.parse(raw);
+  return Array.isArray(data?.requests) ? data.requests : [];
+}
+
+export function createReviewRequests({ path, now = () => new Date().toISOString() }) {
+  // 坏文件：门必须放行（否则连"清账"都写不进去，等于永久锁死），但必须留下可感知的信号。
+  let broken = false;
+
+  function read() {
+    let raw;
+    try {
+      raw = readText(path);
+    } catch {
+      broken = false; // 文件不存在＝还没有人点过回顾，这是正常态
+      return [];
+    }
+    try {
+      const requests = parse(raw);
+      broken = false;
+      return requests;
+    } catch {
+      broken = true;
+      return [];
+    }
+  }
+
+  function save(requests) {
+    // 坏文件先留一份再覆盖：解析不了不等于没有内容，手修还要原文（2026-12-02）。
+    // 留不下副本也照样放行——门不能锁死，状态行的 broken 仍会报。
+    if (broken) {
+      try {
+        if (existsSync(path)) copyFileSync(path, `${path}.bad-${localStamp()}`);
+      } catch {
+        // 副本没留下就算了：主文件马上会被一份合法内容顶替。
+      }
+    }
+    writeText(path, `${JSON.stringify({ requests }, null, 2)}\n`);
+    broken = false; // 写一次就把坏文件修好
+  }
+
+  /** 该会话当前待处理的请求（一次只认最早一条：先点的先处理）。 */
+  function pending(sessionId) {
+    const id = String(sessionId ?? "");
+    if (id === "") return undefined;
+    return read().find((item) => String(item?.sessionId ?? "") === id);
+  }
+
+  function add(sessionId) {
+    const id = String(sessionId ?? "").trim();
+    if (id === "") throw new Error("登记回顾请求需要会话 id。");
+    const requests = read();
+    // 同一会话的多次点击合并成一条：点击是「我要回顾」，不是「N 件事」。
+    // 否则一次 subagent_fork 会把多条一起清掉，后面的点击被静默吞掉（2026-11-22 核验发现）。
+    const existing = requests.find((item) => String(item?.sessionId ?? "") === id);
+    if (existing !== undefined) {
+      existing.count = (Number(existing.count) || 1) + 1;
+      existing.ts = now();
+      save(requests);
+      return existing;
+    }
+    const request = { id: `r_${Date.now().toString(36)}_${requests.length + 1}`, sessionId: id, count: 1, ts: now() };
+    requests.push(request);
+    save(requests);
+    return request;
+  }
+
+  /** 启动子代理即算完成（用户 2026-11-22 定的判据）：清掉该会话的全部请求，返回清掉的条数。 */
+  function clear(sessionId) {
+    const id = String(sessionId ?? "").trim();
+    if (id === "") return 0;
+    const requests = read();
+    const kept = requests.filter((item) => String(item?.sessionId ?? "") !== id);
+    const removed = requests.length - kept.length;
+    if (removed > 0) save(kept);
+    return removed;
+  }
+
+  /** 状态行用：文件坏了要报，不能静默变成"没有请求"。 */
+  function health() {
+    return { broken };
+  }
+
+  return { read, pending, add, clear, health };
+}

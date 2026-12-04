@@ -1,0 +1,325 @@
+// 日记调用的卡片渲染为空：日记是私记层，不进入用户的对话框。
+// 只替换 diary_write 这一个 key；其余工具仍走各自的视图或 generic row。
+// 另加一个输入框下方的「本轮类型」徽标：显示机器分类，点开可判错。
+// 明文客户端模块（无构建）：写法与 cordis-plugin-development/templates/decoration/client.js 同构。
+window.__ModuleLoader__.load({
+  id: 'dsh-memory-graph',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+
+    // 四个类型的颜色（续做不是类型，只用于徽标显示）：都在白底上过 4.5:1。
+    const KIND_META = {
+      verification: { label: '验证型', color: '#2563eb' },
+      decision: { label: '决策型', color: '#b45309' },
+      production: { label: '产出型', color: '#15803d' },
+      divergence: { label: '发散型', color: '#7c3aed' },
+      continuation: { label: '接着上一回合', color: '#0e7490' },
+      unknown: { label: '未判定', color: '#64748b' },
+    };
+
+    const SMALL = {
+      padding: '1px 8px',
+      borderRadius: 999,
+      border: '1px solid var(--dsw-alias-border-l1, rgba(0,0,0,0.12))',
+      background: 'transparent',
+      fontSize: 11,
+      lineHeight: '16px',
+      cursor: 'pointer',
+      whiteSpace: 'nowrap',
+    };
+
+    // 纯函数：组件与 selftest 共用同一段判断，测试才算真的测到东西。
+    function confirmArgs(sessionId, kind) {
+      return [sessionId, `/memory-correct-${kind}`, []];
+    }
+    function badgeLabel(info) {
+      const manual = info && info.manual ? info.manual.kind : null;
+      const meta = KIND_META[manual] ?? KIND_META[info && info.kind] ?? KIND_META.unknown;
+      return manual ? `已确认：${meta.label}` : `本轮：${meta.label}`;
+    }
+
+    // 纯函数：与 selftest 共用；命令通道的形态与判错按钮一致（sessionId, line, []）。
+    function reviewArgs(sessionId) {
+      return [sessionId, '/memory-review', []];
+    }
+
+    // 「回顾」按钮：只登记一条请求，不起回合；下一回合开头由回顾子代理处理。
+    function ReviewButton(props) {
+      const [state, setState] = React.useState(null);
+      const sessionId = props?.sessionId;
+      const onClick = () => {
+        if (!sessionId) {
+          setState('没有会话 id');
+          return;
+        }
+        if (typeof remoteApi !== 'function') {
+          setState('没有命令通道，改用 /memory-review');
+          return;
+        }
+        remoteApi(...reviewArgs(sessionId), new AbortController().signal)
+          .then((execution) => {
+            const error = execution && execution.error;
+            if (!execution || error || execution.ok === false) {
+              setState(`未登记：${(error && error.code) || '命令未执行'}`);
+              return;
+            }
+            setState('已登记：下回合开头审阅');
+          })
+          .catch((error) => {
+            const detail = String((error && error.message) || error || '').slice(0, 80);
+            setState(`未登记：${detail || '发送失败'}`);
+          });
+      };
+      const text = state === null ? '回顾' : state;
+      return h(
+        'button',
+        {
+          type: 'button',
+          title: '为本回合登记一条回顾请求；下回合开头由子代理审阅。不起回合。',
+          onClick,
+          style: {
+            ...SMALL,
+            alignSelf: 'flex-start',
+            marginTop: 4,
+            color: 'var(--dsw-alias-label-secondary, #555)',
+          },
+        },
+        text,
+      );
+    }
+
+    let remoteApi = null;
+    // 点完之后强制刷新投影：徽标只认宿主的 manual，不再用本地乐观状态。
+    let refreshProjections = null;
+
+    function Hidden() {
+      return null;
+    }
+
+    function TurnKindBadge(props) {
+      const projection = props?.useProjection?.('memory-turn-kind');
+      const [open, setOpen] = React.useState(false);
+      const [pending, setPending] = React.useState(null);
+      const [failure, setFailure] = React.useState(null);
+      const info =
+        projection && typeof projection === 'object' && projection.value !== undefined && projection.kind === undefined
+          ? projection.value
+          : projection;
+      if (!info || typeof info.kind !== 'string') return null;
+
+      const sessionId = props?.sessionId;
+      const machineKind = String(info.kind ?? 'unknown');
+      // 宿主给的 manual 已经按回合过滤过；客户端不再二次比对 turn。
+      const hostConfirmed = info.manual ? info.manual.kind : null;
+      // 只认宿主：投影里出现 manual 才算确认，本地乐观状态已废掉。
+      const confirmed = hostConfirmed;
+      const displayKind = confirmed ?? machineKind;
+      const meta = KIND_META[displayKind] ?? KIND_META.unknown;
+
+      const tooltip = [
+        `机器：${info.label ?? machineKind}`,
+        info.budget ? `预算：${info.budget}` : '',
+        Array.isArray(info.evidence) && info.evidence.length > 0 ? `依据：${info.evidence.join('、')}` : '',
+        confirmed ? `已确认：${(KIND_META[confirmed] ?? KIND_META.unknown).label}` : '',
+        '点击判错；判错直接说也行',
+      ]
+        .filter((part) => part.length > 0)
+        .join('；');
+
+      // 菜单点选只落 pending，不发命令：误触不写日志。确认才发。
+      // 可用形态只有一种：remote.commands.execute(sessionId, line, [], signal)
+      // （3 个业务参数 + 可选 AbortSignal，第一个参数是 SessionId 字符串）。
+      const commit = (kind) => {
+        setPending(null);
+        setOpen(false);
+        setFailure(null);
+        if (!sessionId) {
+          setFailure('没有会话 id');
+          return;
+        }
+        const command = `/memory-correct-${kind}`;
+        // client api 层的报错说得很清楚：execute 要 3 个业务参数 + 可选 AbortSignal。
+        // 第一个参数直接给 sessionId 字符串（agent 在 wire 上就是 agentId）。
+        if (typeof remoteApi !== 'function') {
+          setFailure(`请改用 ${command} 提交；没有命令通道`);
+          return;
+        }
+        remoteApi(...confirmArgs(sessionId, kind), new AbortController().signal)
+          .then((execution) => {
+            // 返回值没有稳定的 result 字段：undefined 是「没到宿主」（admission miss），
+            // 有 error/ok:false 是网关拒绝；其余都视为已执行（日志里由宿主自己写）。
+            const error = execution && execution.error;
+            if (!execution || error || execution.ok === false) {
+              const code = (error && error.code) || (execution ? '命令未执行' : '命令未到达宿主');
+              setFailure(`请改用 ${command} 提交；${code}`);
+              return;
+            }
+            // 不写本地状态：徽标只认宿主回传的 manual；写完强制刷新投影让它出现。
+            if (typeof refreshProjections === 'function') {
+              Promise.resolve(refreshProjections(sessionId)).catch(() => undefined);
+            }
+          })
+          .catch((error) => {
+            const detail = String((error && error.message) || error || '').slice(0, 120);
+            setFailure(`请改用 ${command} 提交；发送失败${detail ? '：' + detail : ''}`);
+          });
+      };
+
+      const badge = h(
+        'button',
+        {
+          type: 'button',
+          title: tooltip,
+          onClick: () => {
+            setPending(null);
+            setOpen((value) => !value);
+          },
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            alignSelf: 'flex-start',
+            marginTop: 4,
+            padding: '1px 9px',
+            borderRadius: 999,
+            border: '1px solid var(--dsw-alias-border-l1, rgba(0,0,0,0.12))',
+            background: 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,0.03))',
+            color: 'var(--dsw-alias-label-secondary, #555)',
+            fontSize: 12,
+            lineHeight: '18px',
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+          },
+        },
+        h('span', {
+          'aria-hidden': true,
+          style: { width: 6, height: 6, borderRadius: '50%', background: meta.color, flex: '0 0 auto' },
+        }),
+        badgeLabel(info),
+      );
+      const wrapper = { display: 'flex', flexDirection: 'column', alignItems: 'flex-start' };
+      // 命令失败要说出来——以前无论成败都显示「已确认」，失败用户看不见。
+      const failureLine = failure
+        ? h('span', { style: { fontSize: 11, color: '#b91c1c', marginTop: 2 } }, `未记录：${failure}`)
+        : null;
+      // 鼠标移开就收回菜单（没做选择时）；已经点出一项待确认的，留着那行。
+      const box = (children) =>
+        h(
+          'div',
+          { style: wrapper, onMouseLeave: () => { if (pending === null) setOpen(false); } },
+          failureLine === null ? children : [...children, failureLine],
+        );
+
+      if (pending !== null) {
+        const pendingMeta = KIND_META[pending] ?? KIND_META.unknown;
+        const strip = h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 } },
+          h(
+            'span',
+            { style: { fontSize: 11, fontWeight: 600, color: pendingMeta.color } },
+            `标为${pendingMeta.label}？`,
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => commit(pending),
+              style: {
+                ...SMALL,
+                color: '#ffffff',
+                background: '#1d4ed8',
+                borderColor: '#1d4ed8',
+                fontWeight: 600,
+              },
+            },
+            '确认',
+          ),
+          h('button', { type: 'button', onClick: () => setPending(null), style: SMALL }, '取消'),
+        );
+        return box([badge, strip]);
+      }
+      if (!open) return box([badge]);
+
+      // 续做不是可纠正的类型：菜单只放四类。
+      const choices = Object.entries(KIND_META).filter(([kind]) => kind !== 'unknown' && kind !== 'continuation');
+      const menu = h(
+        'div',
+        { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4, alignSelf: 'flex-start' } },
+        ...choices.map(([kind, item]) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              key: kind,
+              title: `标为${item.label}`,
+              onClick: () => setPending(kind),
+              style: {
+                ...SMALL,
+                color: item.color,
+                borderColor: kind === displayKind ? item.color : 'var(--dsw-alias-border-l1, rgba(0,0,0,0.12))',
+                fontWeight: kind === displayKind ? 600 : 400,
+                background: kind === displayKind ? 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,0.04))' : 'transparent',
+              },
+            },
+            item.label,
+          ),
+        ),
+      );
+      return box([badge, menu]);
+    }
+
+    return {
+      inject: ['slots', 'remote.commands'],
+      // selftest 用：只暴露两段纯判断，不是新的运行面。
+      _test: { confirmArgs, badgeLabel, reviewArgs },
+      apply(ctx) {
+        // 在 apply（本插件 ctx，带 remote.commands inject）里取出并绑定 execute；
+        // 组件只调这个函数，避免运行期再触碰被守卫的 remote.commands 属性。
+        try {
+          if (typeof ctx.get === 'function') {
+            const remote = ctx.get('remote');
+            const commands = ctx.get('remote.commands') ?? (remote ? remote.commands : undefined);
+            remoteApi = commands && typeof commands.execute === 'function' ? commands.execute.bind(commands) : null;
+          }
+        } catch {
+          remoteApi = null;
+        }
+        // 官方派发通道 commandUi 不再使用（它的 args 形状与网关不一致）。
+        // 写完强制刷新投影：徽标只认宿主回传的 manual，不用本地乐观状态。
+        try {
+          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+          refreshProjections =
+            sessions && typeof sessions.refreshProjections === 'function'
+              ? sessions.refreshProjections.bind(sessions)
+              : null;
+        } catch {
+          refreshProjections = null;
+        }
+        // slot 名漂移时只降级该组件：整段抛出会让 client 插件加载失败，损失更大（2026-12-02 修）。
+        try {
+          ctx.slots.inject('tool.call.toolview', () => {
+            ctx.slots.register({ name: 'tool.call.toolview', key: 'diary_write' }, Hidden);
+          });
+        } catch {
+          // 工具视图不挂就不挂，工具面照常。
+        }
+        try {
+          ctx.slots.inject('conversation.composer.dock', () => {
+            ctx.slots.register(
+              { name: 'conversation.composer.dock', id: 'memory-turn-kind', order: 2 },
+              TurnKindBadge,
+            );
+            ctx.slots.register(
+              { name: 'conversation.composer.dock', id: 'memory-review', order: 3 },
+              ReviewButton,
+            );
+          });
+        } catch {
+          // 徽标与回顾按钮一起降级，不影响会话。
+        }
+      },
+    };
+  },
+});

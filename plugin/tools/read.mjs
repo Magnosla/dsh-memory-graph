@@ -1,0 +1,88 @@
+// 读取域：memory_read。
+//
+// 拆分试点的第一条（2026-11-11）。规矩只有一条：**工具只通过 store 取状态，不持有任何索引**。
+// 自己留一份 nodes / byKey 正是这个项目最忌讳的 bug 类型——重放只有一份、原子写只有一份，
+// 两条教训都是"复制实现"换来的。
+//
+// store 是循环系统（账本 + 重放 + 索引），这个文件只是把管子的一头接上去：
+// 参数形状、渲染、presentCall 在这里；取血的动作全在 store 里。
+
+export function createReadTool({ defineTool, formatNode, ledger, usage }) {
+  return defineTool({
+    name: "memory_read",
+    description:
+      "读取一条记忆的全文（含正文、标签、出边与入边）。先用 memory_search 拿到 id。被「压实」版本取代的旧版默认折叠正文，加 includeBody:true 展开。",
+    parameters: {
+      id: {
+        type: "string",
+        required: true,
+        description: "memory_search 返回的完整 id（m_加 uuid）。",
+      },
+      includeBody: {
+        type: "boolean",
+        description: "被压实取代的旧版默认不返回正文；设为 true 才展开原文。",
+      },
+    },
+    output: {
+      schema: { type: "object" },
+      render: (_args, value) =>
+        [
+          {
+            type: "text",
+            text:
+              formatNode(
+                value.node,
+                value.incoming ?? [],
+                value.out ?? null,
+                value.chain ?? {},
+              ) +
+              (value.bodyHidden
+                ? "\n\n（正文已折叠：这条被一个「压实」版本取代。加 includeBody:true 可展开原文。）"
+                : ""),
+          },
+        ],
+    },
+    async execute(args, ctx) {
+      const sessionId = ctx?.sessionId;
+      return ledger.serial(async () => {
+        ledger.requireLoaded();
+        const id = String(args.id ?? "").trim();
+        if (id === "") throw new Error("memory_read 需要 id：先用 memory_search 取准确 id。");
+        // 图里只有一张表：归档/被取代的块仍在 nodes 里，只是不进召回池。
+        const live = ledger.live(id);
+        const node = ledger.get(id);
+        if (live !== undefined && live.status === "active") {
+          // 读过是弱信号：看过不等于用上，但完全没被看过的东西更可疑。
+          // 审计写入失败不该让"读一条记忆"整个失败——读是弱操作。
+          await usage.touch(id, sessionId);
+        }
+        // 找不到时必须给 null 而不是 undefined：undefined 会让工具输出
+        // 变成非 lossless JSON，整次调用报错（手册 §3③）。
+        const chain =
+          node === undefined
+            ? { supersedesTo: "", supersedesKind: "", replacedBy: "", replacedByKind: "" }
+            : ledger.chain(node);
+        // includeBody 只认布尔（2026-12-02）：`"true"` / `1` 会被静默当 false，正文悄悄折叠。
+        if (args.includeBody !== undefined && typeof args.includeBody !== "boolean") {
+          throw new Error(`memory_read 的 includeBody 必须是布尔；收到 ${JSON.stringify(args.includeBody)}。`);
+        }
+        const bodyHidden = chain.replacedByKind === "compact" && args.includeBody !== true;
+        return {
+          node: bodyHidden ? { ...node, body: "" } : node ?? null,
+          out: node === undefined ? [] : ledger.outLinks(node),
+          incoming: node === undefined ? [] : ledger.incoming(id),
+          chain,
+          supersedesTo: chain.supersedesTo,
+          replacedBy: chain.replacedBy,
+          bodyHidden,
+        };
+      });
+    },
+    presentCall: (args) => ({
+      card: "generic",
+      title: "Read memory",
+      kind: "other",
+      rawInput: args,
+    }),
+  });
+}

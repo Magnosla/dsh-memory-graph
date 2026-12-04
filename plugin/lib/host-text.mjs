@@ -1,0 +1,57 @@
+// 宿主文本适配：把宿主的事件/消息形状折成纯文本。
+// 从 index.js 抽出来（2026-11-14）：这四件是插件里**唯一**知道宿主消息/事件长什么样的代码，
+// 宿主契约是外部假设（从 session 事件里反推的），单独成块才好核对、好替换。
+//
+// 拥有：contentText 的三种形态归一；messages/session 里的「最后一条 user」。
+// 不拥有：分类与结算（organs/turn-kind、organs/usage）、工具面、状态行。
+// 依赖：无（纯函数，不读文件、不碰 ctx）。
+// 契约：
+//   contentText(content) → string        string / 文本块数组 / {text}；其它形态给 ""
+//   latestUserText(messages) → string    messages 里最后一条 role=user 的文本
+//   latestUserTextFromSession(agent) → string
+//       agent.session.surface.nodes 是 id 数组；eventAt(id) 取事件；type 同时含 "user" 与 "message"；
+//       内容在 data.message.content ?? data.content。取不到给 ""（分类只是提示，不抛错）
+//   两处都跳过 source.kind === "runtime-context"：那是宿主每步追加的 reminder（状态/步数），
+//   不是用户说的话；拿它分类会把回合类型判成「未判定」（2026-12-01 实测）。
+
+/** 从 string / 文本块数组 / { text } 里取纯文本。 */
+export function contentText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((block) => (block?.type === "text" ? String(block.text ?? "") : "")).join("\n");
+  }
+  if (content !== null && typeof content === "object" && typeof content.text === "string") return content.text;
+  return "";
+}
+
+/** pre-step 的 messages 里最后一条 user 消息的文本。 */
+export function latestUserText(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const message = list[i];
+    if (message?.role !== "user") continue;
+    if (message?.source?.kind === "runtime-context") continue;
+    return contentText(message.content);
+  }
+  return "";
+}
+
+/** pre-step 的 messages 有时不带本轮 user 文本；回退到 session 最后一条 user 消息。 */
+export function latestUserTextFromSession(agent) {
+  try {
+    const surface = agent?.session?.surface?.nodes;
+    if (!Array.isArray(surface) || typeof agent.session.eventAt !== "function") return "";
+    for (let i = surface.length - 1; i >= 0; i -= 1) {
+      const event = agent.session.eventAt(surface[i]);
+      const type = String(event?.type ?? "");
+      if (!type.includes("user") || !type.includes("message")) continue;
+      const source = event?.data?.message?.source ?? event?.data?.source;
+      if (source?.kind === "runtime-context") continue;
+      const text = contentText(event?.data?.message?.content ?? event?.data?.content);
+      if (text.trim().length > 0) return text;
+    }
+  } catch {
+    // 取不到就当没有；分类只是提示。
+  }
+  return "";
+}

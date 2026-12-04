@@ -1,0 +1,155 @@
+// 2026-12-02 P1 批次新增判据的钉子：注入上限、grep 摘要格式哨兵、body 散文判定。
+//
+// 拥有：这三条判据本身——0/负上限是配置错误（不再兜成 4000 或原样透传）；宿主渲染格式认不出时
+//       不摘要（不发「N 个文件、前 0 条」的假摘要）；以 [ 或 { 开头但解析不成 JSON 的散文放行。
+// 不拥有：注入预算与截断（host-boundary / check-injection）、grep 阈值（grep-summary）、
+//         memory_write 的完整写入路径（write）。
+// 依赖：../harness.mjs（check/runEach）+ 三个模块。
+// covers: lib/inject-read.mjs, organs/grep-summary.mjs, domains/intake.mjs
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { check, runEach } from "../harness.mjs";
+import { DEFAULT_CAP, capOf } from "../../lib/inject-read.mjs";
+import { createGrepSummary } from "../../organs/grep-summary.mjs";
+import { createIntake } from "../../domains/intake.mjs";
+import { createRetryGate } from "../../lib/retry-gate.mjs";
+import { pathKey } from "../../lib/guard-path.mjs";
+import { assertCanon, assertIn, assertShape } from "../../lib/validate.mjs";
+import { importersOf } from "../../lib/set-registry.mjs";
+
+function errorOf(fn) {
+  try {
+    fn();
+    return null;
+  } catch (error) {
+    return error;
+  }
+}
+
+async function errorOfAsync(fn) {
+  try {
+    await fn();
+    return null;
+  } catch (error) {
+    return error;
+  }
+}
+
+/** 只够跑通 apply 的假下游：不落盘、不分拣；未实现的 ledger 方法一律返回 undefined。 */
+function fakeIntake() {
+  const base = { live: () => undefined, append: async () => {}, byKeyOf: () => undefined };
+  const ledger = new Proxy(base, { get: (target, key) => (key in target ? target[key] : () => undefined) });
+  const areas = {
+    classifyDetailed: () => ({ areas: [], tie: [] }),
+    table: () => ({ publicIds: [] }),
+  };
+  return createIntake({ ledger, areas, now: () => "2026-12-02T10:00:00.000Z" });
+}
+
+async function testCapOf() {
+  check("上限缺省是 DEFAULT_CAP", capOf({}) === DEFAULT_CAP && capOf(undefined) === DEFAULT_CAP);
+  check("上限按 maxChars", capOf({ maxChars: 200 }) === 200);
+  check("maxChars:0 是配置错误（不再兜成 4000）", errorOf(() => capOf({ maxChars: 0 })) !== null);
+  check("负上限是配置错误（不再原样透传）", errorOf(() => capOf({ maxChars: -5 })) !== null);
+}
+
+async function testGrepSentinel() {
+  // 溢出目录必须是临时目录：以前写死成相对名字 `unused-in-sentinel`，每跑一次就在插件树里留一个目录
+  // （2026-12-02 发现 plugin/unused-in-sentinel/ 就是这么来的）。
+  const dir = mkdtempSync(join(tmpdir(), "memory-grep-sentinel-"));
+  try {
+    const summary = createGrepSummary({ dir });
+    // 认不出的格式：每行都被当成一个「文件」，命中 0 条——不能摘要成「N 个文件、前 0 条」。
+    const unknown = "some/path/a.mjs\nsome/path/b.mjs\nsome/path/c.mjs\n";
+    check("格式认不出时不摘要", summary.summarize(unknown) === null);
+    // 认得的小结果本来就不摘要（阈值仍起作用）。
+    const known = "Found 1 match\nsrc/a.mjs\nLine 3: const x = 1;\n";
+    check("认得的小结果不摘要", summary.summarize(known) === null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function testBodyGuard() {
+  const intake = fakeIntake();
+  const write = (body) => intake.apply({ kind: "fact", key: "k", summary: "s", body });
+  check("以 [ 开头的散文放行", (await errorOfAsync(() => write("[2026-12-01] 读完《草窗》"))) === null);
+  check("以 { 开头的散文放行", (await errorOfAsync(() => write("{注} 这是散文"))) === null);
+  const json = await errorOfAsync(() => write('{"a": 1}'));
+  check("真 JSON 对象仍拒", json !== null && String(json.message).includes("只写散文"));
+  const array = await errorOfAsync(() => write("[1, 2]"));
+  check("真 JSON 数组仍拒", array !== null && String(array.message).includes("只写散文"));
+}
+
+async function testRetryGate() {
+  let clock = 1_000;
+  const gate = createRetryGate({ now: () => clock });
+  check("首次要确认", gate.confirmed("k") === false);
+  clock += 1_000;
+  check("窗口内第二次放行", gate.confirmed("k") === true);
+  check("放行后要重新确认", gate.confirmed("k") === false);
+  clock += 6 * 60 * 1000;
+  check("超窗重新确认", gate.confirmed("k") === false);
+  check("不同键不共享窗口", gate.confirmed("other") === false);
+}
+
+async function testPathKey() {
+  // 只在 Windows 上有意义：剥 `\\?\` 前缀 + 折大小写，让五道守卫认得出「同一份文件」。
+  if (process.platform !== "win32") {
+    check("pathKey 非 Windows 原样返回", pathKey("C:\\A\\B.md") === "C:\\A\\B.md");
+    return;
+  }
+  check("pathKey 折大小写", pathKey("D:\\A\\B.MD") === "d:\\a\\b.md");
+  check("pathKey 剥 \\\\?\\ 前缀", pathKey("\\\\?\\D:\\a\\B.md") === "d:\\a\\b.md");
+  check("pathKey 剥 \\\\.\\ 前缀", pathKey("\\\\.\\D:\\a\\B.md") === "d:\\a\\b.md");
+  check("pathKey 去尾点（a.md. 与 a.md 同判）", pathKey("D:\\a\\B.md.") === "d:\\a\\b.md");
+  check("pathKey 保留 UNC 形态", pathKey("\\\\?\\UNC\\Srv\\Share\\x.md") === "\\\\srv\\share\\x.md");
+}
+
+async function testValidate() {
+  check("assertIn 放行集合内", assertIn(["a", "b"], "a", "x") === "a");
+  check("assertIn 拒绝集合外", errorOf(() => assertIn(["a", "b"], "c", "x")) !== null);
+  check("assertIn 报可用值", String(errorOf(() => assertIn(["a", "b"], "c", "x"))?.message).includes("a、b"));
+  check("assertCanon 放行规范形", assertCanon((v) => v.trim(), "a", "x") === "a");
+  check("assertCanon 拒绝非规范形", errorOf(() => assertCanon((v) => v.trim(), " a ", "x")) !== null);
+  const spec = { name: { type: "string", required: true }, n: { type: "integer", enum: [1, 2] } };
+  check("assertShape 放行合法形状", assertShape(spec, { name: "a", n: 1 }, "x") !== undefined);
+  check("assertShape 拒绝未知键", errorOf(() => assertShape(spec, { name: "a", oops: 1 }, "x")) !== null);
+  check("assertShape 拒绝缺必填", errorOf(() => assertShape(spec, {}, "x")) !== null);
+  check("assertShape 拒绝类型不符", errorOf(() => assertShape(spec, { name: 1 }, "x")) !== null);
+  check("assertShape 拒绝枚举外", errorOf(() => assertShape(spec, { name: "a", n: 3 }, "x")) !== null);
+}
+
+async function testRegistryReaderScan() {
+  // 同目录的 ./x.mjs 也必须算「读到了」——第一版只认 lib/ 前缀，漏了 graph-file 对 graph-check 的 import。
+  const pluginDir = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+  const readers = importersOf(pluginDir, "lib/graph-check.mjs");
+  check("同目录相对 import 也算读者", readers.includes("lib/graph-file.mjs"), readers.join("、"));
+  check("读者清单不含测试", !readers.some((rel) => rel.startsWith("tests/")), readers.join("、"));
+}
+
+export const covers = [
+  "lib/inject-read.mjs",
+  "organs/grep-summary.mjs",
+  "domains/intake.mjs",
+  "lib/retry-gate.mjs",
+  "lib/guard-path.mjs",
+  "lib/validate.mjs",
+  "lib/set-registry.mjs",
+];
+
+export async function run() {
+  await runEach([
+    ["testCapOf", testCapOf],
+    ["testGrepSentinel", testGrepSentinel],
+    ["testBodyGuard", testBodyGuard],
+    ["testRetryGate", testRetryGate],
+    ["testPathKey", testPathKey],
+    ["testValidate", testValidate],
+    ["testRegistryReaderScan", testRegistryReaderScan],
+  ]);
+}

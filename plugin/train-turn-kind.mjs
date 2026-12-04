@@ -1,0 +1,230 @@
+#!/usr/bin/env node
+// 第一轮 trainer：seed md + correction 日志 → JSONL → 五类 softmax → LOO/规则对比 → 门禁 → 候选/模型。
+// 纯 JS、零依赖；训练与（未来的）模型推理共用 lib/turn-kind-features.mjs。
+
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { classifyTurn, DEFAULT_RULES } from "./lib/turn-kind.mjs";
+import { FEATURE_VERSION, FEATURE_BUCKETS, featuresFor } from "./lib/turn-kind-features.mjs";
+import { MEMORY_DIR } from "./lib/paths.mjs";
+import { readText, writeText } from "./lib/text-io.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN = HERE;
+const DATA = MEMORY_DIR;
+const SEED_MD = join(DATA, "turn-kind-seed.md");
+const LOG = join(DATA, "turn-kinds.jsonl");
+const SEED_JSONL = join(DATA, "turn-kind-seed.jsonl");
+const CANDIDATE = join(DATA, "turn-kind-model.candidate.json");
+const MODEL = join(DATA, "turn-kind-model.json");
+
+const CLASSES = ["verification", "decision", "production", "divergence", "continuation"];
+const LABEL_TO_KIND = {
+  验证型: "verification",
+  决策型: "decision",
+  产出型: "production",
+  发散型: "divergence",
+  继续型: "continuation",
+};
+const KIND_TO_LABEL = Object.fromEntries(Object.entries(LABEL_TO_KIND).map(([label, kind]) => [kind, label]));
+const CLASS_INDEX = new Map(CLASSES.map((kind, index) => [kind, index]));
+
+function parseSeed(markdown) {
+  const rows = [];
+  let pending = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    const match = /^\|\s*(\d+)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|$/.exec(line);
+    if (match !== null) {
+      pending = {
+        row: Number(match[1]),
+        text: match[2].trim(),
+        suggestion: match[3].trim(),
+        final: match[4].trim(),
+        note: match[5].trim(),
+        excluded: false,
+        changed: "",
+      };
+      rows.push(pending);
+      continue;
+    }
+    if (pending !== null && line.startsWith("- ")) {
+      if (line.includes("**未验证**") || line.includes("不建议这条写入类型")) {
+        pending.excluded = true;
+      } else {
+        const label = /(验证型|决策型|产出型|发散型|继续型)/.exec(line);
+        if (label !== null) pending.changed = label[1];
+      }
+    }
+  }
+  return rows
+    .map((row) => {
+      const normalize = (value) => String(value ?? "").replace(/[？?]/g, "").trim();
+      const suggestion = normalize(row.suggestion);
+      const final = normalize(row.changed || row.final || suggestion);
+      const verified = !row.excluded;
+      return { ...row, suggestion, final, verified, label: LABEL_TO_KIND[final] ?? null };
+    })
+    .filter((row) => row.label !== null);
+}
+
+function readCorrections(file) {
+  if (!existsSync(file)) return [];
+  const out = [];
+  for (const line of readText(file).split(/\r?\n/)) {
+    if (line.trim().length === 0) continue;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (record?.t !== "correction") continue;
+    const label = LABEL_TO_KIND[String(record.corrected ?? "")];
+    const text = String(record.text ?? "").trim();
+    if (label === undefined || text.length === 0) continue;
+    out.push({ row: 0, text, suggestion: "", final: String(record.corrected ?? ""), verified: true, label, source: record.source ?? "correction" });
+  }
+  return out;
+}
+
+function softmax(scores) {
+  const max = Math.max(...scores);
+  const exps = scores.map((score) => Math.exp(score - max));
+  const total = exps.reduce((sum, value) => sum + value, 0);
+  return exps.map((value) => value / total);
+}
+
+const EPOCHS = 220;
+const LR = 0.5;
+const L2 = 0.0001;
+
+function train(samples) {
+  const weights = Array.from({ length: CLASSES.length }, () => new Float64Array(FEATURE_BUCKETS));
+  const bias = new Float64Array(CLASSES.length);
+  const counts = new Array(CLASSES.length).fill(0);
+  for (const sample of samples) counts[sample.labelIndex] += 1;
+  const total = samples.length;
+  const classWeights = counts.map((count) => (count === 0 ? 0 : total / (CLASSES.length * count)));
+  let state = 123456789;
+  const random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  const order = samples.slice();
+  for (let epoch = 0; epoch < EPOCHS; epoch += 1) {
+    for (let i = order.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(random() * (i + 1));
+      const swap = order[i];
+      order[i] = order[j];
+      order[j] = swap;
+    }
+    for (const sample of order) {
+      const scores = CLASSES.map(
+        (_kind, c) => bias[c] + sample.features.reduce((sum, [index, value]) => sum + weights[c][index] * value, 0),
+      );
+      const probs = softmax(scores);
+      const weight = classWeights[sample.labelIndex] || 1;
+      for (let c = 0; c < CLASSES.length; c += 1) {
+        const gradient = (probs[c] - (c === sample.labelIndex ? 1 : 0)) * weight;
+        for (const [index, value] of sample.features) {
+          weights[c][index] -= LR * (gradient * value + L2 * weights[c][index]);
+        }
+        bias[c] -= LR * gradient;
+      }
+    }
+  }
+  return { weights, bias };
+}
+
+function predict(model, features) {
+  const scores = CLASSES.map(
+    (_kind, c) => model.bias[c] + features.reduce((sum, [index, value]) => sum + model.weights[c][index] * value, 0),
+  );
+  const probs = softmax(scores);
+  let best = 0;
+  for (let c = 1; c < probs.length; c += 1) if (probs[c] > probs[best]) best = c;
+  const sorted = probs.slice().sort((a, b) => b - a);
+  return { index: best, confidence: sorted[0], margin: sorted[0] - sorted[1] };
+}
+
+function metrics(predictions, actuals) {
+  const confusion = Array.from({ length: CLASSES.length }, () => new Array(CLASSES.length).fill(0));
+  for (let i = 0; i < predictions.length; i += 1) {
+    if (predictions[i] >= 0) confusion[actuals[i]][predictions[i]] += 1;
+  }
+  const support = confusion.map((row) => row.reduce((sum, value) => sum + value, 0));
+  const recall = confusion.map((row, i) => (support[i] === 0 ? null : row[i] / support[i]));
+  const correct = confusion.reduce((sum, row, i) => sum + row[i], 0);
+  return { confusion, support, recall, accuracy: correct / actuals.length };
+}
+
+const seed = parseSeed(readText(SEED_MD));
+const corrections = readCorrections(LOG);
+const all = [...seed, ...corrections];
+const verified = all.filter((item) => item.verified);
+const unverified = all.filter((item) => !item.verified);
+
+const samples = verified.map((item) => ({
+  text: item.text,
+  label: item.label,
+  labelIndex: CLASS_INDEX.get(item.label),
+  features: featuresFor(item.text, DEFAULT_RULES),
+  source: item.source ?? "seed",
+}));
+
+writeText(
+  SEED_JSONL,
+  `${all
+    .map((item) => JSON.stringify({ row: item.row, text: item.text, label: item.label, verified: item.verified, source: item.source ?? "seed" }))
+    .join("\n")}\n`,
+);
+
+const counts = new Array(CLASSES.length).fill(0);
+for (const sample of samples) counts[sample.labelIndex] += 1;
+
+const rulesPred = samples.map((sample) => {
+  const result = classifyTurn(sample.text, DEFAULT_RULES);
+  return result.kind === "unknown" ? -1 : CLASS_INDEX.get(result.kind) ?? -1;
+});
+const actuals = samples.map((sample) => sample.labelIndex);
+const rulesMetrics = metrics(rulesPred, actuals);
+
+const looPred = [];
+for (let i = 0; i < samples.length; i += 1) {
+  const model = train(samples.filter((_, index) => index !== i));
+  looPred.push(predict(model, samples[i].features).index);
+}
+const modelMetrics = metrics(looPred, actuals);
+
+const gate = modelMetrics.accuracy >= rulesMetrics.accuracy + 0.1 && modelMetrics.recall.every((value) => value === null || value >= 0.6);
+
+const finalModel = train(samples);
+const model = {
+  version: FEATURE_VERSION,
+  featureVersion: FEATURE_VERSION,
+  featureBuckets: FEATURE_BUCKETS,
+  classes: CLASSES,
+  weights: finalModel.weights.map((row) => Array.from(row)),
+  bias: Array.from(finalModel.bias),
+  threshold: 0.45,
+  margin: 0.1,
+  trainedAt: new Date().toISOString(),
+  counts: { seed: seed.length, corrections: corrections.length, verified: verified.length, unverified: unverified.length, classes: counts },
+  metrics: { rules: rulesMetrics, model: modelMetrics, gate },
+};
+writeText(CANDIDATE, `${JSON.stringify(model)}\n`);
+if (gate) writeText(MODEL, `${JSON.stringify(model)}\n`);
+
+const percent = (value) => (value === null ? "n/a" : `${(value * 100).toFixed(1)}%`);
+console.log(`seed=${seed.length} verified=${verified.length} unverified=${unverified.length} corrections=${corrections.length}`);
+console.log(`classes: ${CLASSES.map((kind) => `${KIND_TO_LABEL[kind]}=${counts[CLASS_INDEX.get(kind)]}`).join(" ")}`);
+console.log(`rules  acc=${percent(rulesMetrics.accuracy)} recall=${rulesMetrics.recall.map(percent).join("/")} unknown=${rulesPred.filter((value) => value < 0).length}`);
+console.log(`model  acc=${percent(modelMetrics.accuracy)} recall=${modelMetrics.recall.map(percent).join("/")}`);
+console.log("confusion (rows=actual, cols=pred):");
+for (let i = 0; i < CLASSES.length; i += 1) {
+  console.log(`  ${KIND_TO_LABEL[CLASSES[i]]}: ${modelMetrics.confusion[i].join(" ")}`);
+}
+console.log(`gate: ${gate ? "PASS" : "FAIL"}`);
+console.log(`candidate: ${CANDIDATE}`);
+if (gate) console.log(`deployed: ${MODEL}`);

@@ -1,0 +1,587 @@
+// 存储：graph.json 记录模型、原子落盘、取代/检验/区/边、计数、坏文件恢复。
+//
+// 拥有：本套件的断言；跨域断言只在这里留一份。
+// 不拥有：夹具（../harness.mjs）、其他套件的断言、场景编排（../selftest.mjs）。
+// covers: organs/ledger.mjs, lib/graph-file.mjs, lib/model.mjs, lib/atomic.mjs
+
+import { check, freshRoot, makeHarness, PLUGIN, runEach, testId } from "../harness.mjs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { createLedger } from "../../organs/ledger.mjs";
+
+const TS = "2026-11-14T00:00:00.000Z";
+
+function node(id, over = {}) {
+  return {
+    id,
+    scope: "global",
+    kind: "fact",
+    key: `键${id}`,
+    summary: `摘要${id}`,
+    body: "",
+    tags: [],
+    area: [],
+    provenance: "doc",
+    weight: 0.5,
+    ts: TS,
+    status: "active",
+    edges: [],
+    ...over,
+  };
+}
+
+function freshLedger(root, now = () => TS) {
+  return createLedger({ graphPath: join(root, "graph.json"), now });
+}
+
+async function appendWrite(ledger, n) {
+  await ledger.append({ t: "write", node: n });
+}
+
+async function testStatusKeyCollision() {
+  // 同 key 只能有一个 active。工具路径有前置查重，CLI / 迁移直接发 status 时只能靠器官拒绝；
+  // 不拒绝就会留下「活着但没索引」的节点（byKey 指回不活跃的那条）。
+  const root = freshRoot("status-collision");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    await appendWrite(ledger, node(testId("m_old"), { key: "撞同一个 key" }));
+    await ledger.append({ t: "status", id: testId("m_old"), status: "archived" });
+    await appendWrite(ledger, node(testId("m_new"), { key: "撞同一个 key" }));
+    let message = "";
+    try {
+      await ledger.append({ t: "status", id: testId("m_old"), status: "active" });
+    } catch (error) {
+      message = String(error?.message ?? error);
+    }
+    check("同 key 已有 active 时恢复被拒", message.includes("key 冲突"), message);
+    check(
+      "被拒后旧节点仍是 archived",
+      ledger.get(testId("m_old"))?.status === "archived",
+      String(ledger.get(testId("m_old"))?.status),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testWriteKeyCollision() {
+  // 工具路径有 intake 前置查重，migrate / CLI 可以直接发 write——器官必须拒绝同 key 的第二个 active，
+  // 否则 byKey 静默指向后一条，旧条目变成「活着但没索引」。
+  const root = freshRoot("write-collision");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    await appendWrite(ledger, node(testId("m_first"), { key: "同 key 直写" }));
+    let message = "";
+    try {
+      await appendWrite(ledger, node(testId("m_second"), { key: "同 key 直写" }));
+    } catch (error) {
+      message = String(error?.message ?? error);
+    }
+    check(
+      "write 撞同 key active 被拒（byKey 仍指原节点）",
+      message.includes("key 冲突") && ledger.byKeyOf("global", "同 key 直写")?.id === testId("m_first"),
+      message,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testRetitleKeyLimit() {
+  // 上限只在器官查一次：入口（intake）不再重复，两层各查一次测不出来。
+  const root = freshRoot("retitle-limit");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    await appendWrite(ledger, node(testId("m_title")));
+    let message = "";
+    try {
+      await ledger.append({ t: "retitle", id: testId("m_title"), key: "长".repeat(41) });
+    } catch (error) {
+      message = String(error?.message ?? error);
+    }
+    check("retitle 的 key 超过 40 字被拒", message.includes("40"), message);
+    await ledger.append({ t: "retitle", id: testId("m_title"), key: "换成一个合法的短标题" });
+    check("retitle 合法长度照常生效", ledger.get(testId("m_title"))?.key === "换成一个合法的短标题");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testStoreCore() {
+  const root = freshRoot("store-core");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    await appendWrite(ledger, node(testId("m_a"), { key: "同一个标题" }));
+    await appendWrite(ledger, node(testId("m_b"), { key: "同一个标题", replaces: testId("m_a"), replacesKind: "compact", edges: [{ to: testId("m_a"), type: "supersedes", kind: "compact" }] }));
+    await appendWrite(ledger, node(testId("m_lesson"), { kind: "lesson", key: "站住的教训" }));
+    await ledger.append({ t: "test", id: testId("m_lesson"), verdict: "held", note: "反驳过" });
+    await appendWrite(ledger, node(testId("m_broken"), { kind: "lesson", key: "被推翻的教训" }));
+    await ledger.append({ t: "test", id: testId("m_broken"), verdict: "broken", note: "反例" });
+    await ledger.append({ t: "areaDef", id: "临时区", layer: "special", desc: "x" });
+    await ledger.append({ t: "area", id: testId("m_b"), area: ["临时区"] });
+    await ledger.append({ t: "link", from: testId("m_b"), to: testId("m_lesson"), type: "related_to", note: "凭什么" });
+    await ledger.append({ t: "link", from: testId("m_b"), to: testId("m_lesson"), type: "related_to" });
+    await ledger.append({ t: "link", from: testId("m_b"), to: testId("m_lesson"), type: "related_to" });
+    await ledger.append({ t: "unlink", from: testId("m_b"), to: testId("m_lesson"), type: "related_to" });
+
+    check("取代写在 write 里生效：旧版本 superseded", ledger.get(testId("m_a"))?.status === "superseded");
+    check("byKey 跟着取代走", ledger.byKeyOf("global", "同一个标题")?.id === testId("m_b"));
+    check(
+      "取代方式读得出来（新端 compact、旧端 replacedByKind）",
+      ledger.chain(ledger.get(testId("m_b")))?.supersedesKind === "compact" &&
+        ledger.chain(ledger.get(testId("m_a")))?.replacedByKind === "compact",
+      JSON.stringify(ledger.chain(ledger.get(testId("m_b")))),
+    );
+    check("held 的教训 tested=true", ledger.get(testId("m_lesson"))?.tested === true);
+    check("broken 的教训直接归档", ledger.get(testId("m_broken"))?.status === "archived");
+    check("归档后同 key 可以重写", ledger.byKeyOf("global", "被推翻的教训") === undefined);
+    check(
+      "重复建边幂等、unlink 后清空",
+      (ledger.get(testId("m_b"))?.edges ?? []).filter((e) => e?.type !== "supersedes").length === 0,
+    );
+    check("area 事件整组覆盖", JSON.stringify(ledger.get(testId("m_b"))?.area) === JSON.stringify(["临时区"]));
+    await ledger.append({ t: "areaUndef", id: "临时区" });
+    const areaState = ledger.areaState();
+    check("areaUndef 后区被移除", !areaState.defs.has("临时区") && areaState.removed.has("临时区"));
+
+    // 计数只进内存，flush 才落盘
+    check("bump 命中节点", ledger.bump(testId("m_b"), "cite") === true);
+    ledger.bump(testId("m_b"), "touch");
+    ledger.bump(testId("m_b"), "miss");
+    check("计数在内存里累加", ledger.get(testId("m_b"))?.stats?.cite === 1 && ledger.get(testId("m_b"))?.stats?.touch === 1);
+    check("bump 不落盘（文件里还是 0）", (() => {
+      const text = readFileSync(join(root, "graph.json"), "utf8");
+      return !text.includes('"cite":1');
+    })());
+    await ledger.flush();
+    check("flush 后计数落盘", readFileSync(join(root, "graph.json"), "utf8").includes('"cite":1'));
+
+    // 重载：内容、状态、计数、区都回来
+    const again = freshLedger(root);
+    again.load();
+    check("重载后节点仍在", again.get(testId("m_b"))?.key === "同一个标题");
+    check("重载后计数仍在", again.get(testId("m_b"))?.stats?.cite === 1 && again.get(testId("m_b"))?.stats?.touch === 1);
+    check("重载后状态仍在", again.get(testId("m_broken"))?.status === "archived");
+
+    // 使用信号不是操作
+    let rejected = null;
+    try {
+      await again.append({ t: "cite", id: testId("m_b") });
+    } catch (error) {
+      rejected = error;
+    }
+    check(
+      "cite/touch/miss/naked 不再是结构操作",
+      rejected !== null && String(rejected.message).includes("未知的结构操作"),
+      rejected?.message ?? "",
+    );
+
+    // 原子写：每次覆盖前留上一版
+    check("graph.json 有 .bak", existsSync(join(root, "graph.json.bak")));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testBadFieldsNormalized() {
+  const root = freshRoot("bad-fields");
+  try {
+    const id = testId("m_badfields");
+    writeFileSync(
+      join(root, "graph.json"),
+      JSON.stringify({
+        version: 1,
+        savedAt: "",
+        areas: { defs: {}, removed: [] },
+        nodes: [
+          {
+            id,
+            scope: "global",
+            kind: "fact",
+            key: "坏字段节点",
+            summary: "tags 不是数组但应能召回",
+            tags: "不是数组",
+            provenance: "doc",
+            ts: TS,
+            status: "active",
+            stats: "坏 stats",
+          },
+          {
+            id: testId("m_oldlesson"),
+            scope: "global",
+            kind: "lesson",
+            key: "旧教训没有 tested",
+            summary: "旧数据没有 tested 字段",
+            provenance: "inferred",
+            ts: TS,
+            status: "active",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const h = makeHarness(root);
+    const found = await h.call("memory_search", { query: "tags 不是数组但应能召回" });
+    check("坏 tags 不阻断搜索", found.results.some((item) => item.id === id));
+    const readBack = await h.call("memory_read", { id });
+    check("坏 tags 读取归一化", readBack.node?.id === id && Array.isArray(readBack.node?.tags));
+    check("坏 stats 归一成整数计数", readBack.node?.stats?.cite === 0 && Array.isArray(readBack.node?.stats?.tests));
+    const oldLesson = await h.call("memory_read", { id: testId("m_oldlesson") });
+    check("旧 lesson 缺 tested 时归一为 false", oldLesson.node?.tested === false, JSON.stringify(oldLesson.node?.tested));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testMissingFieldsRender() {
+  const root = freshRoot("missing-fields");
+  try {
+    writeFileSync(
+      join(root, "graph.json"),
+      JSON.stringify({
+        version: 1,
+        savedAt: "",
+        areas: { defs: {}, removed: [] },
+        nodes: [{ id: testId("m_missingfields"), kind: "fact", key: "缺字段节点" }],
+      }),
+      "utf8",
+    );
+    const h = makeHarness(root);
+    const readBack = await h.call("memory_read", { id: testId("m_missingfields") });
+    check("缺 scope 归一为 global", readBack.node?.scope === "global");
+    const rendered = h.render("memory_read", {}, readBack);
+    check("缺 summary 渲染不出现 undefined", !rendered.includes("undefined") && rendered.includes("(无摘要)"));
+    check("缺 summary 仍进自检", h.status().includes("缺必填字段"), h.status());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testLoadRetry() {
+  const root = freshRoot("load-retry");
+  try {
+    const h = makeHarness(root);
+    const created = await h.call("memory_write", {
+      kind: "fact",
+      key: "加载重试",
+      summary: "第一次读不到、第二次应能读到",
+      provenance: "doc",
+    });
+    const saved = readFileSync(join(root, "graph.json"), "utf8");
+    const graphPath = join(root, "graph.json");
+    rmSync(graphPath);
+    mkdirSync(graphPath);
+
+    const flaky = makeHarness(root);
+    let searchErr = null;
+    try {
+      await flaky.call("memory_search", { query: "第一次读不到" });
+    } catch (error) {
+      searchErr = error;
+    }
+    check(
+      "图读不到时检索 fail-closed（不再返回空）",
+      searchErr !== null && String(searchErr.message).includes("记忆图不可用"),
+      searchErr?.message ?? "",
+    );
+
+    let writeErr = null;
+    try {
+      await flaky.call("memory_write", {
+        kind: "fact",
+        key: "坏图时写入",
+        summary: "图读不到时不该落盘",
+        provenance: "doc",
+      });
+    } catch (error) {
+      writeErr = error;
+    }
+    check(
+      "图读不到时写入 fail-closed",
+      writeErr !== null && String(writeErr.message).includes("记忆图不可用"),
+      writeErr?.message ?? "",
+    );
+    check("读不到时自检行会报警", flaky.status().includes("读不到"));
+
+    rmSync(graphPath, { recursive: true, force: true });
+    writeFileSync(graphPath, saved, "utf8");
+    const second = await flaky.call("memory_search", { query: "第一次读不到、第二次应能读到" });
+    check("故障恢复后同一实例能重试加载", second.results.some((item) => item.id === created.id));
+    const noHalf = await flaky.call("memory_search", { query: "图读不到时不该落盘", limit: 20 });
+    check("fail-closed 的写入没有落成节点", !noHalf.results.some((item) => item.key === "坏图时写入"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testCorruptionRecovery() {
+  const root = freshRoot("corrupt");
+  try {
+    const first = makeHarness(root);
+    await first.call("memory_write", { kind: "fact", key: "旧的一版", summary: "应留在 .bak", provenance: "doc" });
+    await first.call("memory_write", { kind: "fact", key: "新的一版", summary: "主文件里", provenance: "doc" });
+
+    writeFileSync(join(root, "graph.json"), "{ 这不是 JSON\n", "utf8");
+    const recovered = makeHarness(root);
+    const found = await recovered.call("memory_search", { query: "应留在 .bak" });
+    check("主文件坏了能从 .bak 恢复", found.results.some((item) => item.key === "旧的一版"));
+    check("恢复后自检行说明丢了最后一次写", recovered.status().includes("从上一次 .bak 恢复"), recovered.status());
+    let repaired = false;
+    try {
+      JSON.parse(readFileSync(join(root, "graph.json"), "utf8"));
+      repaired = true;
+    } catch {
+      // 留在下面一条断言里报。
+    }
+    check("恢复后主文件已修好（下一次写不会备份坏文件）", repaired);
+
+    writeFileSync(join(root, "graph.json"), "{ 再坏一次\n", "utf8");
+    writeFileSync(join(root, "graph.json.bak"), "{ 也坏了\n", "utf8");
+    const broken = makeHarness(root);
+    let err = null;
+    try {
+      await broken.call("memory_search", { query: "任何" });
+    } catch (error) {
+      err = error;
+    }
+    check("主文件与 .bak 都坏：fail-closed", err !== null && String(err.message).includes("记忆图不可用"));
+    check("都坏时自检行报警", broken.status().includes("读不到"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testDanglingReferences() {
+  const root = freshRoot("dangling");
+  try {
+    writeFileSync(
+      join(root, "graph.json"),
+      JSON.stringify({
+        version: 1,
+        savedAt: "",
+        areas: { defs: {}, removed: [] },
+        nodes: [
+          node(testId("m_ok")),
+          node(testId("m_orphan"), { replaces: testId("m_missing"), edges: [{ to: testId("m_ghost"), type: "related_to" }] }),
+        ],
+      }),
+      "utf8",
+    );
+    const h = makeHarness(root);
+    const section = h.status();
+    check("悬空 replaces 进自检行", section.includes("replaces 指向不存在的节点"), section);
+    check("悬空边进自检行", section.includes("条边指向不存在的节点"), section);
+    const back = await h.call("memory_read", { id: testId("m_orphan") });
+    check("悬空引用不阻断读取", back.node?.status === "active");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testHealthLineText() {
+  // 自检行的两条「坏」：非法 status、缺 id 的节点。只数计数不够——要看文案真的出现。
+  const root = freshRoot("health-text");
+  try {
+    writeFileSync(
+      join(root, "graph.json"),
+      JSON.stringify({
+        version: 1,
+        savedAt: "",
+        areas: { defs: {}, removed: [] },
+        nodes: [node(testId("m_good")), node(testId("m_badstatus"), { status: "actve" }), { foo: "not-a-node" }],
+      }),
+      "utf8",
+    );
+    const h = makeHarness(root);
+    const section = h.status();
+    check("非法 status 进自检行（带文案）", section.includes("status 非法，已按 active 收留"), section);
+    check("坏节点进自检行（带文案）", section.includes("个节点缺 id 或不是对象，已跳过"), section);
+    const readBack = await h.call("memory_read", { id: testId("m_badstatus") });
+    check("非法 status 被按 active 收留", readBack.node?.status === "active", String(readBack.node?.status));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testNotifications() {
+  const root = freshRoot("notify");
+  try {
+    const ledger = createLedger({ graphPath: join(root, "graph.json"), now: () => TS });
+    ledger.load();
+    const seen = [];
+    const off = ledger.onAppend((op) => seen.push(op.t));
+    await ledger.append({ t: "write", node: node(testId("m_notify"), { key: "通知契约" }) });
+    check("结构写成功后同步通知一次", seen.length === 1 && seen[0] === "write", seen.join(","));
+    check("通知时节点已可查", ledger.get(testId("m_notify"))?.key === "通知契约");
+    ledger.load();
+    check("load 不通知", seen.length === 1, seen.join(","));
+    off();
+
+    let called = false;
+    let nestedError = null;
+    ledger.onAppend(() => {
+      called = true;
+      try {
+        const pending = ledger.append({ t: "write", node: node(testId("m_reenter")) });
+        if (pending !== undefined && typeof pending.catch === "function") {
+          pending.catch((error) => {
+            nestedError = error;
+          });
+        }
+      } catch (error) {
+        nestedError = error;
+        throw error; // 通知层要把它记进自检行，别在这里吞掉
+      }
+    });
+    await ledger.append({ t: "write", node: node(testId("m_again")) });
+    check(
+      "回调里再 append 被拒",
+      called && nestedError !== null && String(nestedError.message).includes("通知期间"),
+      nestedError === null ? "(嵌套 append 没被拒)" : String(nestedError.message),
+    );
+    check("回调失败记进自检行", ledger.healthLine().includes("落盘通知回调失败"), ledger.healthLine());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testVersionGuard() {
+  const root = freshRoot("version-guard");
+  try {
+    const path = join(root, "graph.json");
+    const data = JSON.parse(readFileSync(path, "utf8"));
+    data.version = 99;
+    writeFileSync(path, JSON.stringify(data), "utf8");
+    const h = makeHarness(root);
+    let err = null;
+    try {
+      await h.call("memory_search", { query: "任意" });
+    } catch (error) {
+      err = error;
+    }
+    check(
+      "版本号不认识时 fail-closed",
+      err !== null && String(err.message).includes("记忆图不可用"),
+      err?.message ?? "",
+    );
+    check("版本号不认识时自检行报警", h.status().includes("读不到"), h.status());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testBatchMutation() {
+  const root = freshRoot("batch");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    await appendWrite(ledger, node(testId("m_x")));
+    await appendWrite(ledger, node(testId("m_y")));
+    await ledger.mutate([
+      { t: "status", id: testId("m_x"), status: "archived" },
+      { t: "area", id: testId("m_y"), area: [] },
+    ]);
+    check("批量变更一次生效", ledger.get(testId("m_x"))?.status === "archived");
+    const persisted = JSON.parse(readFileSync(join(root, "graph.json"), "utf8"));
+    check(
+      "批量变更一次落盘",
+      persisted.nodes.find((item) => item.id === testId("m_x"))?.status === "archived",
+    );
+
+    let err = null;
+    try {
+      await ledger.mutate([
+        { t: "status", id: testId("m_y"), status: "archived" },
+        { t: "status", id: testId("m_x"), status: "not-a-status" },
+      ]);
+    } catch (error) {
+      err = error;
+    }
+    check("批量中途失败整体回滚（内存）", err !== null && ledger.get(testId("m_y"))?.status === "active");
+    const after = JSON.parse(readFileSync(join(root, "graph.json"), "utf8"));
+    check(
+      "批量中途失败磁盘未变",
+      after.nodes.find((item) => item.id === testId("m_y"))?.status === "active",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testExternalWriterNotOverwritten() {
+  // 2026-12-01：另一个进程（migrate / 第二个会话）写图之后，本实例的整图落盘会把它抹掉。
+  // 现在落盘基准是「读入那一刻的 sha」：不一致就拒绝，重载之后才允许再写。
+  const root = freshRoot("external-write");
+  try {
+    const graphPath = join(root, "graph.json");
+    const ledger = freshLedger(root);
+    ledger.load();
+    await appendWrite(ledger, node(testId("m_local")));
+
+    // 模拟第二个写者：直接改盘，加一条本实例不知道的节点。
+    const data = JSON.parse(readFileSync(graphPath, "utf8"));
+    data.nodes.push(node(testId("m_other")));
+    writeFileSync(graphPath, JSON.stringify(data), "utf8");
+
+    // A. 结构写撞上外部写入（没先 flush）：重载到磁盘状态后重放这批操作。
+    let retryError = null;
+    try {
+      await appendWrite(ledger, node(testId("m_after")));
+    } catch (error) {
+      retryError = error;
+    }
+    const afterRetry = JSON.parse(readFileSync(graphPath, "utf8")).nodes.map((item) => item.id);
+    check(
+      "重载后重写成功，且三个节点都在",
+      retryError === null && [testId("m_local"), testId("m_other"), testId("m_after")].every((id) => afterRetry.includes(id)),
+      retryError === null ? afterRetry.join(",") : String(retryError.message),
+    );
+
+    // B. 再来一个外部写者，这次走 flush（只落计数）：更不能整图覆盖。
+    const again = JSON.parse(readFileSync(graphPath, "utf8"));
+    again.nodes.push(node(testId("m_more")));
+    writeFileSync(graphPath, JSON.stringify(again), "utf8");
+    ledger.bump(testId("m_local"), "cite");
+    const flushed = await ledger.flush();
+    const afterFlush = JSON.parse(readFileSync(graphPath, "utf8")).nodes.map((item) => item.id);
+    check(
+      "别的进程写的节点不会被我这边落盘抹掉",
+      flushed === false && afterFlush.includes(testId("m_more")),
+      `flush=${flushed} 磁盘=${afterFlush.join(",")}`,
+    );
+    check("撞上外部写入时顺手重载，内存能看到别人的节点", ledger.get(testId("m_more")) !== undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export const covers = ["organs/ledger.mjs", "lib/graph-file.mjs", "lib/model.mjs", "lib/atomic.mjs"];
+
+export async function run() {
+  await runEach([
+    ["testStoreCore", testStoreCore],
+    ["testStatusKeyCollision", testStatusKeyCollision],
+    ["testWriteKeyCollision", testWriteKeyCollision],
+    ["testRetitleKeyLimit", testRetitleKeyLimit],
+    ["testBadFieldsNormalized", testBadFieldsNormalized],
+    ["testMissingFieldsRender", testMissingFieldsRender],
+    ["testLoadRetry", testLoadRetry],
+    ["testCorruptionRecovery", testCorruptionRecovery],
+    ["testDanglingReferences", testDanglingReferences],
+    ["testHealthLineText", testHealthLineText],
+    ["testNotifications", testNotifications],
+    ["testVersionGuard", testVersionGuard],
+    ["testBatchMutation", testBatchMutation],
+    ["testExternalWriterNotOverwritten", testExternalWriterNotOverwritten],
+  ]);
+}

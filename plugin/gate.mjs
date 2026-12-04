@@ -1,0 +1,439 @@
+// 改动闸门：一次命令回答「这轮改了什么、该跑什么、跑过没有」。
+//
+// 分级由路径定，不靠人记：
+//   B 测试或测试工具 / C 运行时逻辑 / D 契约（index、client、package.json）。
+//   哈希树只收代码件，`.md` 不在树里：纯文档批次这里报「无改动」，但 doc-check 照跑——
+//   文档策略是闸门，不是文档里的提醒。
+// 闸门：doc-check 常跑；B/C/D 加 verify。变异**默认不跑**（2026-11-23 定：验证器已过成本拐点），
+// 要跑时显式给 --mutation；仍按改动选（B 测试 → 测试图；C 运行时 → 文件闭包）。
+// 成功才写 baseline（整棵树哈希 + 时间）；失败不动它——重载守卫靠 baseline 判断「脏」。
+//
+// 可注入 runner：测试用假命令，不真跑 selftest/变异。
+
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, posix, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
+import { readBytes, readText, writeText } from "./lib/text-io.mjs";
+import { writeTextAtomic } from "./lib/atomic.mjs";
+import { planReload, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
+import { PATCH_FILE } from "./lib/paths.mjs";
+import { latestLoggedDate, latestLoggedVersion } from "./lib/version-log.mjs";
+import { localStamp } from "./lib/stamp.mjs";
+import { captureEntrySurface, hashSurface } from "./lib/entry-surface.mjs";
+import { snapshot } from "./lib/backup.mjs";
+import { clearMarker, readBaseline, writeBaseline } from "./immunity/state.mjs";
+import { checkParams } from "./lib/params-check.mjs";
+import { checkSwitches } from "./lib/switch-check.mjs";
+import { verdictLine } from "./lib/verify/refuse.mjs";
+import { catalog } from "./lib/verify/catalog.mjs";
+import { expectProblems } from "./lib/verify/expects.mjs";
+
+// 代码树清单、整树哈希与 A/B/C/D 分级只有一份：lib/change-set.mjs（gate 与重载守卫共用）。
+import { classify, diffCount, gatedFiles, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles, treeHash } from "./lib/change-set.mjs";
+export { classify, gatedFiles, treeHash };
+import { canaryMismatch, changedFiles, logicChanged, mutationArgs, pkgFingerprintOf, reloadDecision } from "./lib/gate-steps.mjs";
+import { upgradePlan } from "./lib/upgrade.mjs";
+import { UPGRADE_TIMEOUT_MS } from "./lib/verify/timeouts.mjs";
+
+// 报表类函数（静态核 expect 名、selftest 步、覆盖行、失败行、变异失败要点）搬去
+// lib/gate-report.mjs（2026-12-02）：它们只回答「红了怎么告诉人」，与「这轮该跑哪些检查」无关。
+// writeFailureDigest 留在本文件——它要写盘，而 lib 只准读。这里转发导出，
+// 既有的 `import { coverageLine, … } from "./gate.mjs"` 不用改。
+import { coverageLine, defaultRun, expectNameProblems, failureLines, mutationFailureLines, runSelftestStep, unrunCount } from "./lib/gate-report.mjs";
+export { coverageLine, expectNameProblems, failureLines, runSelftestStep };
+
+/**
+ * 失败摘要：stdout 可能被截断或被管道过滤，摘要必须自己留在盘上（2026-11-22 被吞过一次）。
+ * 返回摘要路径；成功时返回 null。`log` 可注入，测试用它接住打印。
+ */
+export function writeFailureDigest({ ok, level, changed, ran, selftestOutPath, mutationReportPath, mutationOutPath = null, log = console.log }) {
+  if (ok) return null;
+  // 路径带 pid：并行变异时多个 selftest 进程会同时写摘要，共用固定名会读到别的进程那份（偶发红）。
+  const failurePath = join(tmpdir(), `dsh-gate-failure-${process.pid}.txt`);
+  const parts = [
+    `gate 失败 ${new Date().toISOString()}`,
+    `level=${level}`,
+    `changed=${changed.join(",")}`,
+    `ran=${ran.join("、") || "无"}`,
+  ];
+  // 控制台只留断言名，这里存全部 FAIL/CRASH 详情（期望/实际、临时路径）——诊断从这里读。
+  try {
+    const detail = readText(selftestOutPath)
+      .split(/\r?\n/)
+      .filter((line) => /^== |\bFAIL\b|\bCRASH\b|^通过 \d+ 项/.test(line))
+      .join("\n");
+    parts.push(`--- selftest 失败详情 ---\n${detail.length > 0 ? detail : "（输出里没有 FAIL/CRASH 行）"}`);
+  } catch {
+    parts.push("（selftest 输出读不到）");
+  }
+  try {
+    parts.push(`--- 变异报表 ---\n${readText(mutationReportPath)}`);
+  } catch {
+    parts.push("（变异报表读不到：预检/选择器在写报表前就退出了，看下面的「变异失败要点」）");
+  }
+  // 变异输出是唯一同时含「失败变异名」与「!! 块」的地方（2026-11-23）：报表里没有这两类。
+  if (mutationOutPath !== null) {
+    const lines = mutationFailureLines(mutationOutPath);
+    parts.push(
+      `--- 变异失败要点（完整输出 ${mutationOutPath}）---\n${lines.length > 0 ? lines.join("\n") : "（输出里没有 - M / !! 行）"}`,
+    );
+  }
+  try {
+    writeText(failurePath, `${parts.join("\n")}\n`);
+    log(`!! 失败摘要：${failurePath}`);
+    return failurePath;
+  } catch {
+    // 摘要写不出去时，控制台是唯一副本：回显详情，否则「只报红、不给原因」。
+    log("!! 失败摘要写不出去（不影响判定），回显失败详情：");
+    try {
+      const text = readText(selftestOutPath);
+      const detail = text
+        .split(/\r?\n/)
+        .filter((line) => /^== |\bFAIL\b|\bCRASH\b|^通过 \d+ 项/.test(line))
+        .join("\n");
+      log(detail.length > 0 ? detail : text.slice(-2000));
+    } catch {
+      log("（selftest 输出也读不到）");
+    }
+    return null;
+  }
+}
+
+/**
+ * execute() → { ok, level, changed, ran:[], reload }
+ * 成功才写 baseline；写失败返回 ok=false（不能把没记上的成功当成功）。
+ */
+export function createGate({
+  pluginDir,
+  run = defaultRun(pluginDir),
+  baselinePath = join(pluginDir, ".gate-baseline.json"),
+  mutationReportPath = join(tmpdir(), `memory-mutation-report-${process.pid}.json`),
+  selftestOutPath = join(tmpdir(), `memory-selftest-${process.pid}.txt`),
+  mutationOutPath = join(tmpdir(), `memory-mutation-out-${process.pid}.txt`),
+  mutation = false,
+  allowFull = null,
+  log = console.log,
+}) {
+
+  /** 入口的基：跑一次 apply，抓工具/提示节/事件顺序。抓不到就 null（按“变了”处理）。 */
+  async function surfaceHash() {
+    const dir = join(tmpdir(), `memory-entry-${process.pid}-${Date.now()}`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      const { apply } = await import(pathToFileURL(join(pluginDir, "index.js")).href);
+      if (typeof apply !== "function") return null;
+      return hashSurface(captureEntrySurface(apply, dir));
+    } catch {
+      return null;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  async function execute() {
+    const baseline = readBaseline(baselinePath);
+    const current = treeHash(pluginDir);
+    const changed = changedFiles({ baseline, current });
+    const level = classify(changed);
+    const ran = [];
+    const runStep = (label, args, capture) => {
+      ran.push(label);
+      return run(label, args, capture);
+    };
+    // 文档不在代码树里：纯文档批次 changed=0，但 doc-check 必须照跑。
+    const docOk = runStep("doc-check", [join(pluginDir, "sync-docs.mjs"), "--check"]) === 0;
+    if (changed.length === 0 && baseline !== null) {
+      return { ok: docOk, level: "A", changed, ran, reload: false, refreshPage: false, mutation: null, note: "自上次 gate 无改动" };
+    }
+
+    let ok = docOk;
+    let mutationReport = null;
+    // 参数清单与开关登记也必须对得上：params.json 说参数在哪个文件，switches.json 说
+    // 开关的读者在哪。副本/夹具里没有清单时跳过——只有真实仓库才要求它们在。
+    if (ok && existsSync(join(pluginDir, "params.json"))) {
+      ran.push("params");
+      let missing;
+      try {
+        missing = [...checkParams(pluginDir), ...checkSwitches(pluginDir)];
+      } catch (error) {
+        // 2026-12-02（W-4）：清单坏了（readJson 抛）原先是裸抛穿 gate，崩栈绕过全部摘要机制。
+        missing = [`清单读不了：${String(error?.message ?? error)}`];
+      }
+      if (missing.length > 0) {
+        console.log(`!! params.json / switches.json 与代码对不上：\n- ${missing.join("\n- ")}`);
+        ok = false;
+      }
+    }
+    // 版本号只认最新一条带版本的变更记录；与 package.json 对齐（locale 三处由 M65 盯）。
+    let pkgVersion = null;
+    try {
+      pkgVersion = JSON.parse(readText(join(pluginDir, "package.json"))).version ?? null;
+    } catch {
+      pkgVersion = null; // 副本里可能没有 package.json
+    }
+    const versionLogPath = join(pluginDir, "..", "变更记录.md");
+    if (ok && pkgVersion && existsSync(versionLogPath)) {
+      ran.push("version-log");
+      const logged = latestLoggedVersion(readText(versionLogPath));
+      if (logged !== pkgVersion) {
+        console.log(
+          `!! 版本号不一致：变更记录最新 v${logged ?? "(无)"}，package.json ${pkgVersion}。给最新一行补版本列，或同步 package.json/locale。`,
+        );
+        ok = false;
+      }
+    }
+    // 改了逻辑文件就该在变更记录里留一行（总则 §一）。没有今天的行，等于这次改动没有出处。
+    const touchesLogic = logicChanged(changed);
+    if (ok && touchesLogic && existsSync(versionLogPath)) {
+      ran.push("changelog");
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const loggedDate = latestLoggedDate(readText(versionLogPath));
+      if (loggedDate !== today) {
+        console.log(
+          `!! 改了逻辑文件，但变更记录没有今天的行（最新 ${loggedDate ?? "(无)"}，今天 ${today}）。先补一行再 gate。`,
+        );
+        ok = false;
+      }
+    }
+
+    if (ok && level !== "A") {
+      // 输出落到 selftestOutPath：变异检查复用它，省第二轮 selftest。
+      // 失败时把这份输出打出来（runSelftestStep）——否则只看到「失败」，细节在临时文件里，等于逼人重跑。
+      // --verbose：变异检查的基线要从这份输出里读全部断言名（2026-12-02：verify 默认不再打印逐条）。
+      if (
+        !runSelftestStep({
+          run: runStep,
+          selftestPath: join(pluginDir, "tests", "verify.mjs"),
+          outPath: selftestOutPath,
+          extraArgs: ["--verbose"],
+        })
+      ) {
+        ok = false;
+      } else {
+        // 默认链路不跑变异，但 expect 写错名（或断言被改名）必须当场红：变异「表面绿、实际没测」的入口之一。
+        const problems = expectNameProblems(pluginDir, selftestOutPath);
+        if (problems.length > 0) {
+          ok = false;
+          log(`!! 变异 expect 名不存在（默认链路不跑变异，但名字必须真实）：\n- ${problems.map((p) => `${p.name} → 「${p.expect}」`).join("\n- ")}`);
+        }
+      }
+    }
+    if (mutation && ok && level !== "A") {
+      // package.json 不是变异目标：版本/描述改动不该把整张表跑一遍（全表也不测它）。
+      // 只改它时显式承认零选中；有别的代码改动就按那些文件选。规则在 lib/gate-steps.mjs。
+      const args = mutationArgs({ pluginDir, changed, allowFull, selftestOutPath, mutationReportPath });
+      // 变异输出落文件：终端里的输出会被截断、被管道过滤，失败要点就没了（2026-11-23）。
+      log(`变异：输出写到 ${mutationOutPath}（失败时只回显 - M / !! 行）`);
+      const mutationStatus = runStep("mutation:changed", args, mutationOutPath);
+      // 红之后的续跑（2026-11-23）：--fail-fast 停在第一条红，报表就只有前半截；
+      // 而 audit/prune 现在拒收「有没跑的条目」的报表。gate 自己补跑剩下的（不带 fail-fast），
+      // 让「完整冲突集」只有一个生产者。续跑的身份校验在 mutate-check 里（树/名单/选择集）。
+      if (mutationStatus !== 0 && unrunCount(mutationReportPath) > 0) {
+        const resumeArgs = [
+          ...args.filter((arg) => arg !== "--fail-fast"),
+          `--resume=${mutationReportPath}`,
+        ];
+        log(`变异：早停留下没跑的条目，续跑补齐冲突集（不带 --fail-fast）……`);
+        const resumeStatus = runStep("mutation:resume", resumeArgs, mutationOutPath);
+        if (resumeStatus === 2) {
+          log("!! 续跑判不了（exit 2）：树/名单/选择集与报表不一致，或工具坏了——报表保持半截，tables 会拒收。");
+        } else if (resumeStatus !== 0) {
+          log("!! 续跑也是红（完整冲突集已写进报表，红还是红）。");
+        }
+      }
+      if (mutationStatus !== 0) {
+        ok = false;
+        // exit 2 = 判不了（参数/基线/报表/工具坏），不是断言红、也不是名单该改。
+        if (mutationStatus === 2) {
+          log("!! 变异检查判不了（exit 2）：参数、基线、报表或工具坏了——不是断言红。");
+        } else if (mutationStatus === 1) {
+          log("!! 变异检查红（exit 1）：有变异没命中指定断言——改断言。");
+        }
+        // 真因都在 stdout 里：失败变异名（- M）、错误块（!!）、预检失败。
+        const lines = mutationFailureLines(mutationOutPath);
+        log(`!! 变异失败要点（完整输出 ${mutationOutPath}）：`);
+        if (lines.length === 0) log("   （输出里没有 - M / !! 行）");
+        for (const line of lines) log(line);
+      }
+      try {
+        mutationReport = JSON.parse(readText(mutationReportPath));
+      } catch {
+        mutationReport = null; // 报表写不出来不改变判定，只是没有覆盖数。
+      }
+      // 0 选中不该只藏在日志里：把 mutate-check 的承认行提到控制台（2026-12-02）。
+      // 典型场景：本轮只新增/删除文件，它们还没有变异条目。
+      if (mutationReport !== null && Number(mutationReport.selected) === 0) {
+        const ack = readText(mutationOutPath)
+          .split(/\r?\n/)
+          .find((line) => line.includes("没有变异条目") || line.includes("空选中已承认"));
+        log(`变异：0 选中${ack === undefined ? "" : `——${ack}`}`);
+      }
+      // extras 的归因明细只由 mutate-check 打印一次；gate 不再重复（2026-11-22 用户指出重复行）。
+      // 自检代码警告（2026-11-22）：报告里没有约定数量的金丝雀记录，说明自检可能被跳过。
+      if (mutationReport !== null) {
+        let expectedCanaries = null;
+        try {
+          expectedCanaries = Number(JSON.parse(readText(join(pluginDir, "tests", "self-check.json"))).canaries);
+        } catch {
+          expectedCanaries = null;
+        }
+        const canariesRan = Number(mutationReport.canaries);
+        const warning = canaryMismatch(expectedCanaries, canariesRan);
+        if (warning !== null) log(warning);
+      }
+    }
+
+    // package.json 是否真的影响运行期：只比运行期字段，files / description 变不算。
+    // 取不到（副本里没有 package.json）返回 null，调用方按「变了」保守处理。
+    let pkgText = null;
+    try {
+      pkgText = readText(join(pluginDir, "package.json"));
+    } catch {
+      pkgText = null;
+    }
+    const pkgNow = pkgText === null ? null : pkgFingerprintOf(pkgText);
+    if (ok) {
+      try {
+        mkdirSync(dirname(baselinePath), { recursive: true });
+        // baseline 存一份「这次通过时的变异表」（2026-11-23）：表差分永远拿得到旧表，
+        // 不必赌备份快照早于改动（快照在改动之后拍时，diff 一字不差、判成「算不出」）。
+        const tableText = readText(join(pluginDir, "tests", "mutate-check.mjs"));
+        const savedMutation = mutationReport === null ? null : { ...mutationReport, table: tableText };
+        writeBaseline(baselinePath, { files: current, entrySurface: await surfaceHash(), mutation: savedMutation, pkgRuntime: pkgNow });
+        // 接受的新状态留一份备份：成功后自动快照。
+        // 随后清掉标记：下一轮改前必须重新快照——否则守卫只在首次生效（2026-11-20）。
+        // 失败路径不动标记——改前那份备份仍然适用，修好直接重跑，不必再备份。
+        let snapshotOk = true;
+        try {
+          snapshot({ pluginDir, backupsDir: join(pluginDir, "backups") });
+        } catch (error) {
+          const message = String(error?.message ?? error);
+          // 2026-12-02（C-2）：只吞「同一秒内重复快照」——那表示这一轮的备份已经存在。
+          // 其余失败要报出来，而且**不清 marker**：marker 留着，下一轮改前就不会重新拍，
+          // 「接受态备份缺失」因此成为可见的后果，而不是被一个无范围 catch 吞成绿。
+          if (message.includes("批次已存在")) {
+            // 同秒重复：备份已在，按成功处理。
+          } else {
+            snapshotOk = false;
+            console.error(`!! 接受态快照失败（marker 保留，下一轮改前会重拍）：${message}`);
+          }
+        }
+        if (snapshotOk) clearMarker(pluginDir);
+      } catch (error) {
+        return { ok: false, level, changed, ran, reload: false, refreshPage: false, mutation: null, note: `baseline 写不进去：${String(error?.message ?? error)}` };
+      }
+    }
+    // 谁真的被插件加载：index.js 的 import 闭包。闭包外（CLI/测试专用 lib 文件）不用重载。
+    // package.json 单独判：只改 files 不必换实例，运行期字段变了才要。没有 baseline 时保守算「变了」。
+    const runtime = runtimeFiles(pluginDir);
+    const { reload, refreshPage } = reloadDecision({ changed, baseline, pkgNow, runtime });
+    writeFailureDigest({ ok, level, changed, ran, selftestOutPath, mutationReportPath, mutationOutPath, log });
+    return { ok, level, changed, ran, reload, refreshPage, mutation: mutationReport };
+  }
+
+  return { execute };
+}
+
+/**
+ * 绿了且运行期有改：自动重载（只改 profile patch 的 reload-marker）。
+ * 副本（mutation 的 tmp 拷贝）跳过——那里的“绿”不能上线真实例。
+ * 返回 { note, reloaded }：reloaded 为真时，调用方还要单独打印重载窗口的读法
+ * （lib/reload.mjs 的 RELOAD_WINDOW_NOTE）——那句是预测，不是汇报，别并进总结行。
+ */
+function autoReloadNote(pluginDir) {
+  const real = resolve(pluginDir).toLowerCase();
+  if (real.startsWith(resolve(tmpdir()).toLowerCase())) return { note: "；运行时已改（副本里不自动重载）", reloaded: false };
+  const profileDir = process.env.DSH_PROFILE_DIR ?? "";
+  const patchPath = profileDir === "" ? "" : join(profileDir, PATCH_FILE);
+  if (patchPath === "" || !existsSync(patchPath)) {
+    return { note: "；运行时已改，需要重载（没有 DSH_PROFILE_DIR 或 patch）", reloaded: false };
+  }
+  try {
+    const plan = planReload(readText(patchPath), Date.now());
+    if (!plan.ok) throw new Error(plan.error);
+    if (plan.changed) writeTextAtomic(patchPath, plan.after);
+    return { note: `；已自动重载（${plan.afterLine}）`, reloaded: plan.changed === true };
+  } catch (error) {
+    return { note: `；自动重载失败：${String(error?.message ?? error)}`, reloaded: false };
+  }
+}
+
+// CLI：node gate.mjs [--init]
+// --init 只写当前 baseline（首次接入用），不跑闸门。
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const pluginDir = dirname(fileURLToPath(import.meta.url));
+  const argv = process.argv.slice(2);
+  // 2026-12-02（C-10）：未知参数一律 exit 2。原先只认精确 token，`--mutaiton` 拼错一个字母
+  // 就等于「操作者要求的变异检查被静默跳过」，拿到的是一张没跑变异的绿。
+  const KNOWN_ARGS = new Set(["--mutation", "--upgrade", "--init"]);
+  const unknownArgs = argv.filter((arg) => !KNOWN_ARGS.has(arg) && !arg.startsWith("--allow-full="));
+  if (unknownArgs.length > 0) {
+    console.error(`未知参数：${unknownArgs.join(" ")}。gate 只认 --mutation / --upgrade / --init / --allow-full=<原因>。`);
+    process.exit(2);
+  }
+  // 全量承认由操作者给：node gate.mjs --allow-full="<原因>"（会转发给变异检查并记进日志）。
+  const allowFull = argv.find((arg) => arg.startsWith("--allow-full=")) ?? null;
+  const mutation = argv.includes("--mutation");
+  if (process.argv.includes("--upgrade")) {
+    // 升级检查：清单来自 lib/upgrade.mjs（可测的数据），这里只负责跑与打印。
+    const plan = upgradePlan();
+    const runCli = (args) =>
+      spawnSync(process.execPath, args, { stdio: "inherit", cwd: pluginDir, timeout: UPGRADE_TIMEOUT_MS }).status ?? 1;
+    const missing = [...checkParams(pluginDir), ...checkSwitches(pluginDir)];
+    if (missing.length > 0) console.log(`!! params.json / switches.json 与代码对不上：\n- ${missing.join("\n- ")}`);
+    const results = {
+      "doc-check": runCli([join(pluginDir, "sync-docs.mjs"), "--check"]),
+      params: missing.length === 0 ? 0 : 1,
+      selftest: runCli([join(pluginDir, "tests", "selftest.mjs")]),
+      "check-injection": runCli([join(pluginDir, "check-injection.mjs")]),
+    };
+    const checks = plan.checks.map((name) => [name, results[name] ?? 1]);
+    const ok = checks.every(([, status]) => status === 0);
+    console.log(`\n升级静态检查：${ok ? "通过" : "失败"}（${checks.map(([name, s]) => `${name}=${s}`).join("、")}）`);
+    console.log(`下面 ${plan.live.length} 件要实机做（gate 调不到活插件）：`);
+    plan.live.forEach((line, i) => console.log(`${i + 1}. ${line}`));
+    process.exitCode = ok ? 0 : 1;
+  } else if (process.argv.includes("--init")) {
+    const pluginDir = dirname(fileURLToPath(import.meta.url));
+    let surface = null;
+    try {
+      const { apply } = await import(pathToFileURL(join(pluginDir, "index.js")).href);
+      const dir = join(tmpdir(), `memory-entry-${process.pid}-${Date.now()}`);
+      try {
+        mkdirSync(dir, { recursive: true });
+        surface = typeof apply === "function" ? hashSurface(captureEntrySurface(apply, dir)) : null;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    } catch {
+      surface = null;
+    }
+    writeBaseline(join(pluginDir, ".gate-baseline.json"), { files: treeHash(pluginDir), entrySurface: surface });
+    console.log(`gate：已写 baseline（--init，未跑闸门；entrySurface=${surface === null ? "未捕获" : "已记录"}）`);
+  } else {
+    const result = await createGate({ pluginDir: dirname(fileURLToPath(import.meta.url)), allowFull, mutation }).execute();
+    const coverage = coverageLine(result);
+    let pkgVersion = "?";
+    try {
+      pkgVersion = JSON.parse(readText(join(dirname(fileURLToPath(import.meta.url)), "package.json"))).version;
+    } catch {
+      pkgVersion = "?";
+    }
+    const reloadInfo = result.reload && result.ok ? autoReloadNote(pluginDir) : null;
+    const reloadTail = reloadInfo !== null ? reloadInfo.note : result.reload ? "；运行时已改，需要重载" : "";
+    console.log(
+      `gate：level=${result.level} 改动 ${result.changed.length} 个，跑了 ${result.ran.join("、") || "无"}；${
+        result.ok ? "通过" : "失败"
+      }${reloadTail}\n构建：v${pkgVersion}+${localStamp()}\n${coverage}`,
+    );
+    // 重载窗口单独一行：它是给下一步的预测，混在「通过」后面会被当成装饰。
+    if (reloadInfo !== null && reloadInfo.reloaded) console.log(RELOAD_WINDOW_NOTE);
+    // 最后一行是给人/智能体读的结论：退出码会被 shell 管道篡改，这一行不会（2026-11-22）。
+    console.log(verdictLine({ code: result.ok ? 0 : 1 }));
+    process.exitCode = result.ok ? 0 : 1;
+  }
+}

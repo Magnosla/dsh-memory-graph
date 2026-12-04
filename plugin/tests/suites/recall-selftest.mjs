@@ -1,0 +1,511 @@
+// 召回与排序：分词、BM25、阈值、scope 提示、区可见性、空查询。
+//
+// 拥有：本套件的断言；跨域断言只在这里留一份。
+// 不拥有：夹具（../harness.mjs）、其他套件的断言、场景编排（../selftest.mjs）。
+// 依赖：../harness.mjs + 下面这些模块。
+// covers: domains/recall.mjs, lib/text.mjs, lib/scoring.mjs, organs/areas.mjs（可见性）
+
+import { check, freshRoot, makeHarness, patchGraph, runEach, testId } from "../harness.mjs";
+import { tokenize } from "../../lib/text.mjs";
+import { normKey } from "../../lib/model.mjs";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+
+async function testQuota() {
+  // 2026-11-21 删掉 tag 配额：同族条目不互相挤占，只受 limit 约束。
+  const root = freshRoot("quota");
+  try {
+    const h = makeHarness(root);
+    for (let i = 0; i < 8; i += 1) {
+      await h.call("memory_write", {
+        kind: "fact",
+        key: `填充${i}`,
+        summary: `无关内容第${i}条`,
+        tags: ["填充"],
+        provenance: "doc",
+      });
+    }
+    for (let i = 0; i < 3; i += 1) {
+      await h.call("memory_write", {
+        kind: "fact",
+        key: `同族${i}`,
+        summary: "同族测试同一句话",
+        tags: ["同族标签Z"],
+        provenance: "doc",
+      });
+    }
+    const all = await h.call("memory_search", { query: "同族测试同一句话", limit: 10 });
+    check("无配额：3 条同族全出", all.results.length === 3, `实得 ${all.results.length}`);
+    const capped = await h.call("memory_search", { query: "同族测试同一句话", limit: 2 });
+    check("limit 仍然截断", capped.results.length === 2, `实得 ${capped.results.length}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testWeight() {
+  const root = freshRoot("weight");
+  try {
+    const h = makeHarness(root);
+    // 顺序很关键：高权重先写、低权重后写。
+    // 后写的 ts 更近，recency 分略高——所以"低权重排第一"是默认结果，
+    // 只有权重真的生效，高权重那条才能逆着这个偏差排到前面。
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "高权重",
+      summary: "同等相关权重测试",
+      tags: ["权重"],
+      provenance: "doc",
+      weight: 0.9,
+    });
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "低权重",
+      summary: "同等相关权重测试",
+      tags: ["权重"],
+      provenance: "doc",
+      weight: 0.1,
+    });
+    const found = await h.call("memory_search", { query: "同等相关权重测试", limit: 2 });
+    check(
+      "同等相关下高权重排前（逆着时间戳偏差）",
+      found.results[0]?.key === "高权重",
+      `实得首条 ${found.results[0]?.key}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testLengthBias() {
+  const root = freshRoot("length");
+  try {
+    const h = makeHarness(root);
+    // 短而准：命中集中，字段短。
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "精确短路",
+      summary: "水意象典故",
+      tags: ["n"],
+      provenance: "doc",
+    });
+    // 长而散：关键词只出现一次，其余是大量无关填充。
+    // 注意不能把查询词重复几十次——那是"极度聚焦"，BM25 判它高度相关是对的。
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "冗长铺陈",
+      summary: "水意象典故",
+      tags: ["n"],
+      provenance: "doc",
+      body: `水意象典故${"无关填充内容".repeat(400)}`,
+    });
+    const found = await h.call("memory_search", { query: "水意象典故", limit: 2 });
+    check("短而准的排在长而散的前面", found.results[0]?.key === "精确短路", `实得首条 ${found.results[0]?.key}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testUnicodeFolding() {
+  // 2026-12-02（Q-4 / W-1）：全角字母、假名、ExtB 汉字、零宽字符此前整类静默丢失或另占一槽。
+  const full = tokenize("ＡＰＩ接口");
+  check("全角字母折成半角后进索引", full.has("api") && full.has("接口"), JSON.stringify([...full]));
+  const kana = tokenize("メモリ");
+  check("假名进索引", kana.size > 0, JSON.stringify([...kana]));
+  const extB = tokenize("𠀀𠀁");
+  check("ExtB 汉字进索引", extB.size > 0, JSON.stringify([...extB]));
+  check("零宽字符不制造第二个 key", normKey("密码\u200B策略") === normKey("密码策略"));
+  check("全角 key 与半角同槽", normKey("ＡＰＩ") === normKey("api"));
+}
+
+async function testTokenizer() {
+  const root = freshRoot("tokenizer");
+  try {
+    const h = makeHarness(root);
+    // 先铺 9 条无关节点。语料太小的话，单字的 idf 会被压到阈值以下，
+    // 这个测试就测不出"单字制造虚假重叠"——它必须在一个够大的候选池里跑。
+    for (let i = 0; i < 9; i += 1) {
+      await h.call("memory_write", {
+        kind: "fact",
+        key: `垫底${i}`,
+        summary: `完全无关的第${i}条`,
+        tags: ["t"],
+        provenance: "doc",
+      });
+    }
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "存折",
+      summary: "银行存折挂失",
+      tags: ["t"],
+      provenance: "doc",
+    });
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "存在",
+      summary: "存在主义哲学",
+      tags: ["t"],
+      provenance: "doc",
+    });
+    const found = await h.call("memory_search", { query: "存折", limit: 5 });
+    const keys = found.results.map((item) => item.key);
+    check("真正的命中在结果里", keys.includes("存折"));
+    // 只共享一个汉字「存」的节点不该被召回——这是单字 token 制造的虚假重叠。
+    check("只共享单字不应命中", !keys.includes("存在"), `实得 ${keys.join(" / ")}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testSearchBelowThreshold() {
+  // 短查询在长节点上算出 rel < 0.15：不返回“什么都没发生”，而是 empty + hint，且算作检索过。
+  const root = freshRoot("below-threshold");
+  try {
+    const agent = { session: { id: "s-threshold" } };
+    const exec = { agent };
+    const h = makeHarness(root, agent);
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "长节点",
+      summary: "填充",
+      body: `${"填充".repeat(900)}孤词${"填充".repeat(100)}`,
+    }, exec);
+    const result = await h.call("memory_search", { query: "孤词" }, exec);
+    check(
+      "低 rel 时返回 empty:true + 低于阈值 hint",
+      result.empty === true && String(result.hint ?? "").includes("低于 0.15"),
+      JSON.stringify(result),
+    );
+    const stats = h.status().split("\n").find((line) => line.includes("本次运行")) ?? "";
+    check("空结果也算检索过（状态行召回 0 条）", stats.includes("本轮召回 0 条"), stats);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testWordBoundaryAndTypes() {
+  const root = freshRoot("word");
+  try {
+    const h = makeHarness(root);
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "rapid 响应",
+      summary: "rapid 响应服务",
+      tags: ["rapid"],
+    });
+    const api = await h.call("memory_search", { query: "api" });
+    check("英文词边界：api 不命中 rapid", api.results.length === 0, String(api.results.length));
+    const id = await h.call("memory_search", { query: "id" });
+    check("英文词边界：id 不命中 rapid 内部", id.results.length === 0, String(id.results.length));
+    const whole = await h.call("memory_search", { query: "rapid" });
+    check("英文整词仍然命中", whole.results.length === 1, String(whole.results.length));
+
+    let badTypeError = null;
+    try {
+      await h.call("memory_expand", { id: whole.results[0].id, types: ["support"] });
+    } catch (error) {
+      badTypeError = error;
+    }
+    check(
+      "expand 的未知 types 报错（不再静默空结果）",
+      badTypeError !== null,
+      String(badTypeError?.message ?? ""),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testScopeHint() {
+  const root = freshRoot("scope-hint");
+  try {
+    const h = makeHarness(root);
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "项目内的一条",
+      summary: "只属于项目",
+      scope: "project:proj",
+    });
+    const out = await h.call("memory_search", { query: "项目内的一条", scope: "global" });
+    check(
+      "scope 过滤后空结果：hint 说 scope",
+      out.empty === true && String(out.hint ?? "").includes("scope=global"),
+      String(out.hint),
+    );
+    // 2026-12-03（M194）：空串 scope 按省略处理，别把它当成一个不存在的 scope 去过滤。
+    let emptyScope = null;
+    let emptyScopeError = "";
+    try {
+      emptyScope = await h.call("memory_search", { query: "项目内的一条", scope: "" });
+    } catch (error) {
+      emptyScopeError = String(error?.message ?? error);
+    }
+    check(
+      "空 scope 当作省略（域层）",
+      emptyScope !== null && (emptyScope.results?.length ?? 0) > 0,
+      emptyScopeError || String(emptyScope?.results?.length),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testEmptyQuery() {
+  // 纯标点查询：分词为空，不是「没有相关记忆」——给专门 hint；但检索确实执行了，
+  // 所以 searched=true，状态行报「本轮召回 0 条」。空池由 usage.recordRecall 忽略，
+  // 不会带出 miss（2026-11-30 核实）。旧行为记为「本轮未检索」，召回门会据此拦下紧接着的 memory_write。
+  const root = freshRoot("empty-query");
+  try {
+    const agent = { session: { id: "s-empty-query" } };
+    const exec = { agent };
+    const h = makeHarness(root, agent);
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "有内容的一条",
+      summary: "随便什么内容",
+    }, exec);
+    const out = await h.call("memory_search", { query: "？？" }, exec);
+    check(
+      "纯标点查询：空结果 + 专门 hint",
+      out.empty === true && String(out.hint ?? "").includes("没有可检索的字词"),
+      JSON.stringify(out),
+    );
+    const line = h.status().split("\n").find((item) => item.includes("本次运行")) ?? "";
+    check("纯标点查询算一次检索（召回 0 条）", line.includes("本轮召回 0 条"), line);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testEmptyGraphCountsAsSearch() {
+  // B1（2026-11-30 修）：空图上的检索也算检索——searched:true 让 usage 记下这一回合，
+  // 召回门才不会拦下紧接着的 memory_write。旧行为是「本轮未检索」，全新安装第一次写就死锁。
+  // 这里钉的是「recall 置位 → search 工具记账 → usage.hasTurn → 门放行」整条链；
+  // 门本身的判定只由 recall-gate 套件负责。
+  const root = freshRoot("empty-graph");
+  try {
+    const agent = { session: { id: "s-empty-graph" } };
+    const exec = { agent };
+    const h = makeHarness(root, agent);
+    check("空图检索前：状态行报未检索", h.status().includes("本轮未检索"), h.status());
+    const blocked = h.guard({ name: "memory_write", ...exec });
+    check("空图检索前：门拦 memory_write", typeof blocked === "string", String(blocked));
+
+    const out = await h.call("memory_search", { query: "空图上的第一次检索" }, exec);
+    check(
+      "空图检索：空结果 + 空库 hint",
+      out.empty === true && String(out.hint ?? "").includes("记忆库为空"),
+      JSON.stringify(out),
+    );
+    check("空图检索算一次检索（召回 0 条）", h.status().includes("本轮召回 0 条"), h.status());
+    check("空图检索后：门放行 memory_write", h.guard({ name: "memory_write", ...exec }) === undefined, "仍被拒");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testSmokeSpecialOnlyFirstNode() {
+  // B2（2026-11-30 修）：首条 active 只属于专项区时，冒烟必须仍通过。
+  // 不传 area:["*"] 时默认检索看不到它，状态行会常驻「冒烟：失败」，
+  // 按手册 §5 去修一个不存在的问题。夹具只造这一条，保证它就是首条。
+  const root = freshRoot("smoke-special");
+  try {
+    patchGraph(root, (data) => {
+      data.nodes.push({
+        id: testId("m_spec0001"),
+        scope: "global",
+        kind: "fact",
+        key: "专项区冒烟探针",
+        summary: "只属于专项区",
+        tags: [],
+        area: ["插件"],
+        provenance: "doc",
+        ts: "2026-11-30T00:00:00.000Z",
+        status: "active",
+        stats: { cite: 0, miss: 0, touch: 0, lastCited: "2026-11-30T00:00:00.000Z", tests: [] },
+      });
+    });
+    const h = makeHarness(root);
+    check("专项区首节点：冒烟不假失败", !h.status().includes("冒烟"), h.status());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 从 testAreas 迁入（Phase 3.5）：默认隐藏专项区、点名可见、[*] 全见、自建专项区默认隐藏。
+// 夹具独立：原断言借 areas 的节点，这里自建；断言的判据与文本逐字未改。
+async function testAreaVisibility() {
+  const root = freshRoot("area-visibility");
+  try {
+    const h = makeHarness(root);
+    const pluginNode = await h.call("memory_write", {
+      kind: "fact",
+      key: "插件区条目",
+      summary: "只在插件区可见",
+      area: ["插件"],
+      provenance: "doc",
+    });
+
+    const byDefault = await h.call("memory_search", { query: "只在插件区可见" });
+    check(
+      "默认检索看不到专项区条目",
+      !byDefault.results.some((item) => item.id === pluginNode.id),
+    );
+    check("默认检索会报告被挡住的条数", byDefault.hiddenMatches === 1, `实得 ${byDefault.hiddenMatches}`);
+
+    const byExplicit = await h.call("memory_search", { query: "只在插件区可见", area: ["插件"] });
+    check(
+      "点名专项区后能查到",
+      byExplicit.results.some((item) => item.id === pluginNode.id),
+    );
+    // 尾注只数「这次查询够得着阈值」的被挡命中（用户 2026-11-22 定的三条判据）。
+    const unrelated = await h.call("memory_search", { query: "完全不相干的词" });
+    check(
+      "无关查询与点名区都不报被挡条数",
+      unrelated.hiddenMatches === 0 && byExplicit.hiddenMatches === 0,
+      `无关=${unrelated.hiddenMatches} 点名=${byExplicit.hiddenMatches}`,
+    );
+
+    const byAll = await h.call("memory_search", { query: "只在插件区可见", area: ["*"] });
+    check("area:[\"*\"] 不限区", byAll.results.some((item) => item.id === pluginNode.id));
+
+    await h.call("memory_area", { id: "新项目", action: "create", layer: "special", desc: "可见性用" });
+    const inNew = await h.call("memory_write", {
+      kind: "fact",
+      key: "新区的条目",
+      summary: "自建区里的一条",
+      area: ["新项目"],
+      provenance: "doc",
+    });
+    const hiddenNew = await h.call("memory_search", { query: "自建区里的一条" });
+    check("自建专项区默认不可见", !hiddenNew.results.some((item) => item.id === inNew.id));
+
+    // B 定义（用户 2026-11-22 定）：只报「本来会出现在这次结果里」的被挡命中。
+    await h.call("memory_area", { id: "弱命中", action: "create", layer: "special", desc: "弱命中用" });
+    await h.call("memory_write", { kind: "fact", key: "弱命中条目", summary: "插件区", area: ["弱命中"], provenance: "doc" });
+    await h.call("memory_write", { kind: "fact", key: "公共对照", summary: "只在插件区可见 强命中 对照", provenance: "doc" });
+    const narrow = await h.call("memory_search", { query: "只在插件区可见 强命中", limit: 1 });
+    check("被挡命中在结果额度外时不报", narrow.hiddenMatches === 0, `实得 ${narrow.hiddenMatches}`);
+    const wide = await h.call("memory_search", { query: "只在插件区可见 强命中", limit: 10 });
+    check("被挡命中在额度内时照报", wide.hiddenMatches >= 1, `实得 ${wide.hiddenMatches}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testLimitFloor() {
+  // limit 是整数契约：2.5 过去会取到 3 条（Math.max 不取整），调用方以为拿的是 2。
+  const root = freshRoot("limit-floor");
+  try {
+    const h = makeHarness(root);
+    for (let i = 0; i < 4; i += 1) {
+      await h.call("memory_write", {
+        kind: "fact",
+        key: `限流条目${i}`,
+        summary: "共享检索词限流",
+        provenance: "doc",
+      });
+    }
+    const found = await h.call("memory_search", { query: "共享检索词限流", limit: 2.5 });
+    check("limit 小数向下取整", found.results.length === 2, `实得 ${found.results.length}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testSmokeLine() {
+  // 加载期冒烟：2026-11-21 起健康项正常不占位——空库与通过都不进状态行，只有失败才出现。
+  // 失败分支由 status 套件用纯函数钉住（冒烟失败才出现）。
+  const root = freshRoot("smoke");
+  try {
+    const h = makeHarness(root);
+    check("空库冒烟：不出现", !h.status().includes("冒烟"), h.status());
+    await h.call("memory_write", { kind: "fact", key: "冒烟探针", summary: "冒烟探针" });
+    check("冒烟通过：不出现", !h.status().includes("冒烟"), h.status());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testExactKeyBeatsPenalty() {
+  // 标题精确命中应该置顶：被 miss 罚到 prior≈0.82 的节点，仍要压过被引用抬高先验的对手。
+  // 冒烟按第一条 active 节点的 key 召回它自己；不置顶时 rel=0.95 的节点会被压到第 8（2026-11-21 实测）。
+  const root = freshRoot("exact-key");
+  try {
+    patchGraph(root, (data) => {
+      data.nodes.push({
+        id: testId("m_sunk0001"),
+        scope: "global",
+        kind: "decision",
+        key: "冒烟探针标题",
+        summary: "它被罚到排序最后",
+        tags: [],
+        provenance: "doc",
+        ts: "2026-11-01T00:00:00.000Z",
+        status: "active",
+        stats: { cite: 0, miss: 43, touch: 0, lastCited: "2026-11-01T00:00:00.000Z", tests: [] },
+      });
+      data.nodes.push({
+        id: testId("m_rival001"),
+        scope: "global",
+        kind: "fact",
+        key: "冒烟探针标题 变体",
+        summary: "高频引用的对手",
+        tags: [],
+        provenance: "doc",
+        ts: new Date().toISOString(),
+        status: "active",
+        stats: { cite: 20, miss: 0, touch: 0, lastCited: new Date().toISOString(), tests: [] },
+      });
+    });
+    const h = makeHarness(root);
+    const found = await h.call("memory_search", { query: "冒烟探针标题", limit: 5 });
+    check(
+      "精确 key 命中置顶",
+      found.results[0]?.id === testId("m_sunk0001"),
+      `实得 ${found.results.map((item) => item.key).join(" > ")}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testSingleNodeExactKey() {
+  // 2026-12-01：新装的库只有一条时，只命中标题的 rel≈0.1396 < 0.15，绝对门槛把「查的就是它」
+  // 一起筛掉——冒烟报失败、search 返回 0 条（状态行会常驻「冒烟：失败」）。
+  // 现在：精确 key 命中不受门槛约束。弱命中仍被筛的情形由 testSearchBelowThreshold 覆盖。
+  const root = freshRoot("single-node");
+  try {
+    const h = makeHarness(root);
+    // 两个字的 key = 一个二字组：单 token 时 rel = 0.487/3.487 ≈ 0.1396，正好在门槛下面。
+    await h.call("memory_write", { kind: "fact", key: "甲乙", summary: "只有这一条" });
+    check("单条库的冒烟通过（状态行不出现冒烟）", !h.status().includes("冒烟"), h.status());
+    const found = await h.call("memory_search", { query: "甲乙" });
+    check("单条库按 key 查得到自己", found.results.length === 1, JSON.stringify(found));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export const covers = ["domains/recall.mjs", "lib/text.mjs", "lib/scoring.mjs", "organs/areas.mjs"];
+
+export async function run() {
+  await runEach([
+    ["testUnicodeFolding", testUnicodeFolding],
+    ["testQuota", testQuota],
+    ["testWeight", testWeight],
+    ["testLengthBias", testLengthBias],
+    ["testTokenizer", testTokenizer],
+    ["testSearchBelowThreshold", testSearchBelowThreshold],
+    ["testWordBoundaryAndTypes", testWordBoundaryAndTypes],
+    ["testScopeHint", testScopeHint],
+    ["testEmptyQuery", testEmptyQuery],
+    ["testEmptyGraphCountsAsSearch", testEmptyGraphCountsAsSearch],
+    ["testAreaVisibility", testAreaVisibility],
+    ["testLimitFloor", testLimitFloor],
+    ["testSmokeLine", testSmokeLine],
+    ["testSmokeSpecialOnlyFirstNode", testSmokeSpecialOnlyFirstNode],
+    ["testExactKeyBeatsPenalty", testExactKeyBeatsPenalty],
+    ["testSingleNodeExactKey", testSingleNodeExactKey],
+  ]);
+}

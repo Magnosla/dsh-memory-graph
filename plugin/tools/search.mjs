@@ -1,0 +1,111 @@
+// 检索域：memory_search。
+//
+// 从 index.js 搬出（2026-11-14）：参数校验、schema、渲染全在这里；取状态只经器官端口
+// （ledger 的写序与守卫、recall 的检索、usage 的召回记账），不持有任何索引。
+//
+// 契约：createSearchTool({ defineTool, formatResults, ledger, recall, usage }) → 工具定义。
+// 依赖：无（不 import index；guards 会查这条）。
+
+// 条数只有一个来源：schema 文案与执行兜底都取这两个常量，否则文案写 10、代码截 5，没人发现。
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 20;
+
+export function createSearchTool({ defineTool, formatResults, ledger, recall, usage }) {
+  return defineTool({
+    name: "memory_search",
+    description:
+      "按词法检索跨会话记忆（中文按二字组切分，英文按词）。terms 用于自行扩展同义词、别名、出处名——这一步决定召回质量。只返回摘要与 id，不返回正文；需要细节再用 memory_read。",
+    parameters: {
+      query: { type: "string", required: true, description: "用户问题的原始表述。" },
+      terms: {
+        type: "array",
+        items: { type: "string" },
+        description: "扩展检索词：同义词、别名、人物/作品名、可能的原文字眼。",
+      },
+      scope: {
+        type: "string",
+        description: "限定作用域，如 global 或 project:文学史。省略则不限定。",
+      },
+      area: {
+        type: "array",
+        items: { type: "string" },
+        description:
+          "要查的专项区，如 [\"文学史\"]。默认只查公共区与未分区；[\"*\"] 表示不限区。可用区见 areas.json。",
+      },
+      limit: { type: "integer", description: `返回条数，默认 ${DEFAULT_LIMIT}，上限 ${MAX_LIMIT}。` },
+    },
+    output: {
+      schema: { type: "object" },
+      render: (_args, value) => [{ type: "text", text: formatResults(value) }],
+    },
+    async execute(args, ctx) {
+      const sessionId = ctx?.sessionId;
+      return ledger.serial(async () => {
+        ledger.requireLoaded();
+        // 只收有限数字（2026-12-02）：NaN/字符串以前被兜成默认 10 条，调用方以为参数生效了。
+        // 2.5 仍按既有契约向下取整；越界与非法值直接报错，不再夹取。
+        const requested = args.limit === undefined ? DEFAULT_LIMIT : args.limit;
+        if (typeof requested !== "number" || !Number.isFinite(requested) || requested < 1) {
+          throw new Error(`memory_search 的 limit 必须是不小于 1 的数字；收到 ${JSON.stringify(args.limit)}。`);
+        }
+        const limit = Math.floor(requested);
+        if (limit > MAX_LIMIT) {
+          throw new Error(`memory_search 的 limit 不能超过 ${MAX_LIMIT}；收到 ${JSON.stringify(args.limit)}。`);
+        }
+        // area 传成字符串会被静默丢弃 → 只查公共区，「库里没有」是假象。宁可报错。
+        if (
+          args.area !== undefined &&
+          (!Array.isArray(args.area) || args.area.some((id) => typeof id !== "string"))
+        ) {
+          throw new Error(
+            `memory_search 的 area 必须是字符串数组（如 ["文学史"] 或 ["*"]）；收到 ${JSON.stringify(args.area)}。`,
+          );
+        }
+        // terms 同属「传错类型就悄悄换语义」：字符串会被丢成 []，召回变差却没有任何信号。
+        if (
+          args.terms !== undefined &&
+          (!Array.isArray(args.terms) || args.terms.some((x) => typeof x !== "string"))
+        ) {
+          throw new Error(`memory_search 的 terms 必须是字符串数组；收到 ${JSON.stringify(args.terms)}。`);
+        }
+        // scope 同属「传错类型就悄悄换语义」：数字/对象会让过滤结果直接为空，
+        // 空串又会被当成一个不存在的 scope。空串按“省略”处理，非字符串报错。
+        if (args.scope !== undefined && typeof args.scope !== "string") {
+          throw new Error(
+            `memory_search 的 scope 必须是字符串（如 global 或 project:名）；收到 ${JSON.stringify(args.scope)}。`,
+          );
+        }
+        // query 必填：空串原本会静默走完——返回"有 N 条可见候选，但相关度都低于 0.15"，
+        // 还被记成一次召回。没有 query 的检索不是检索，缺了就报错。
+        if (typeof args.query !== "string" || args.query.trim().length === 0) {
+          throw new Error("memory_search 的 query 必填（非空字符串）。");
+        }
+        const scopeFilter = args.scope;
+        const out = recall.search({
+          query: args.query,
+          terms: Array.isArray(args.terms) ? args.terms.map(String) : [],
+          scope: scopeFilter,
+          area: args.area,
+          limit,
+        });
+        if (out.searched && sessionId !== undefined) {
+          usage.recordRecall(sessionId, out.results.map((item) => item.id));
+        }
+        return {
+          results: out.results,
+          empty: out.empty,
+          hiddenMatches: out.hiddenMatches ?? 0,
+          hiddenMatchAreas: out.hiddenMatchAreas ?? [],
+          areaRequested: out.areaRequested === true,
+          ...(out.hint === undefined ? {} : { hint: out.hint }),
+        };
+      });
+    },
+    presentCall: (args) => ({
+      card: "generic",
+      title: "Search memory",
+      kind: "other",
+      rawInput: args,
+    }),
+  });
+}

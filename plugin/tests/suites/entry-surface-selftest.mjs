@@ -1,0 +1,63 @@
+// 入口的“基”：工具、提示节、事件订阅（含顺序）一致 → 入口的对外效果没变。
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { captureEntrySurface, hashSurface } from "../../lib/entry-surface.mjs";
+
+export const covers = ["lib/entry-surface.mjs", "*"];
+
+export async function run() {
+  const root = mkdtempSync(join(tmpdir(), "memory-entry-"));
+  mkdirSync(root, { recursive: true });
+  try {
+    const surface = (events) => {
+      const apply = (ctx) => {
+        ctx.tools.register({ name: "b", parameters: { type: "object", properties: {} } });
+        ctx.tools.register({ name: "a", parameters: { type: "object", properties: {} } });
+        for (const event of events) ctx.on(event, () => {});
+        ctx.systemPrompt.section({ text: "hello" });
+      };
+      return captureEntrySurface(apply, root);
+    };
+    const one = surface(["agent/pre-step", "agent/turn-stopping"]);
+    const two = surface(["agent/pre-step", "agent/turn-stopping"]);
+    const reordered = surface(["agent/turn-stopping", "agent/pre-step"]);
+    const extra = surface(["agent/pre-step", "agent/turn-stopping", "tools/pre-execute"]);
+    const renamed = (() => {
+      const apply = (ctx) => {
+        ctx.tools.register({ name: "a", parameters: { type: "object", properties: { x: {} } } });
+        ctx.systemPrompt.section({ text: "hello" });
+      };
+      return captureEntrySurface(apply, root);
+    })();
+    // 动态面（context）也是入口的对外基：名字/顺序/标志或文本一变，下游看到的入口就变了。
+    const withContext = (text) => {
+      const apply = (ctx) => {
+        ctx.systemPrompt.section({ text: "hello" });
+        ctx.systemPrompt.context({ name: "status", order: 300, required: true, interpolate: false, text });
+      };
+      return captureEntrySurface(apply, root);
+    };
+
+    check("同样的组装 → 同样的基", hashSurface(one) === hashSurface(two), "");
+    check("事件顺序变了 → 基变", hashSurface(one) !== hashSurface(reordered), "");
+    check("多一个事件 → 基变", hashSurface(one) !== hashSurface(extra), "");
+    check("工具参数变了 → 基变", hashSurface(one) !== hashSurface(renamed), "");
+    check(
+      "context 文本变了 → 基变",
+      hashSurface(withContext(() => "a")) !== hashSurface(withContext(() => "b")),
+      "",
+    );
+
+    // 真实入口能被捕获（不比较内容，只证明能跑通）。
+    const entryPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "index.js");
+    const { apply } = await import(pathToFileURL(entryPath).href);
+    const real = captureEntrySurface(apply, root);
+    check("真实 index.js 的基非空", real.length > 10 && real.includes("memory_search"), real.slice(0, 80));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+import { check } from "../harness.mjs";

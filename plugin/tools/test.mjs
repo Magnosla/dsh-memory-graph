@@ -1,0 +1,59 @@
+// 检验域：memory_test（只对 lesson）。
+//
+// 从 index.js 搬出（2026-11-14）：schema、渲染、校验顺序在这里；业务（可否检验、归档）
+// 在 domains/intake.mjs 的 test 里。没有检验的教训一直算「未经检验」，不靠时间变可信。
+//
+// 2026-11-24：并入原 memory_uncite 的「关闭且不留继任」——retired。归档是状态转移，
+// 归写/测试，不单开常驻工具；每个死法都必须留下 note。
+//
+// 契约：createTestTool({ defineTool, ledger, write }) → 工具定义。
+// 依赖：无（不 import index）。
+export function createTestTool({ defineTool, ledger, write }) {
+  return defineTool({
+    name: "memory_test",
+    description:
+      "检验或关闭一条教训（lesson）。held＝真的拿反例试过、它站住了 → 升为默认可信；broken＝被推翻 → 归档、退出召回（随后用 memory_write 写修订版）；merged＝与另一条 lesson 是同一教训、已并入某条 → 归档、退出召回，不算被推翻；retired＝对象已不存在、不再需要，关闭且不留继任（归档、退出召回）。note 必填：broken 写拿什么反驳它，merged 写并入哪一条，retired 写为什么关。没有检验的教训一直算「未经检验」，不靠时间变可信。",
+    parameters: {
+      id: { type: "string", required: true, description: "被检验/关闭的 lesson 节点 id。" },
+      verdict: {
+        type: "string",
+        required: true,
+        enum: ["held", "broken", "merged", "retired"],
+        description: "held=反驳后站住；broken=被推翻；merged=重复合并（归档，不算被推翻）；retired=关闭且不留继任（归档）。",
+      },
+      note: {
+        type: "string",
+        required: true,
+        description: "broken：一句话写你用什么事例反驳它；merged：写并入哪一条（id 或标题）；retired：写为什么关（对象是什么、何时消失）。",
+      },
+    },
+    output: {
+      schema: { type: "object" },
+      render: (_args, value) => [
+        {
+          type: "text",
+          text:
+            value.verdict === "held"
+              ? `已检验：${value.id}「${value.key}」站住了，今后默认可信。依据：${value.note}`
+              : value.verdict === "merged"
+                ? `已合并：${value.id}「${value.key}」退出召回（不算被推翻）。依据：${value.note}`
+                : value.verdict === "retired"
+                  ? `已关闭：${value.id}「${value.key}」归档、退出召回。依据：${value.note}`
+                  : `已归档：${value.id}「${value.key}」被推翻，退出召回。别就此结束——用 memory_write 写一条修订后的版本。依据：${value.note}`,
+        },
+      ],
+    },
+    async execute(args) {
+      return ledger.serial(async () => {
+        ledger.requireLoaded();
+        return write.test(args);
+      });
+    },
+    presentCall: (args) => ({
+      card: "generic",
+      title: `Test memory: ${args.verdict ?? ""}`,
+      kind: "other",
+      rawInput: args,
+    }),
+  });
+}

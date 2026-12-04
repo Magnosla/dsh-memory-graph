@@ -1,0 +1,176 @@
+// write 守卫的单元测试：规则本身，用注入的 stat/lines，不碰真实工作区。
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { check, PLUGIN } from "../harness.mjs";
+import { MEMORY_DIR } from "../../lib/paths.mjs";
+import { createWriteGuard } from "../../lib/write-guard.mjs";
+
+export const covers = ["lib/write-guard.mjs"];
+
+export async function run() {
+  const files = new Map([
+    ["C:\\x\\a.md", { text: "第一行\n第二行\n第三行\n", mtimeMs: 100, size: 30 }],
+    ["C:\\x\\b.md", { text: "x\n第二行\n", mtimeMs: 100, size: 10 }],
+  ]);
+  const exists = (path) => files.has(path);
+  const stat = (path) => ({ mtimeMs: files.get(path).mtimeMs, size: files.get(path).size });
+  const lines = (path) => {
+    const text = files.get(path).text;
+    return text.endsWith("\n") ? text.split(/\r?\n/).length - 1 : text.split(/\r?\n/).length;
+  };
+  const guard = createWriteGuard({ exists, stat, lines });
+
+  check("write 新建放行", guard({ name: "write", arguments: { file_path: "C:\\x\\new.md" } }) === undefined);
+  const unread = guard({ name: "write", arguments: { file_path: "C:\\x\\a.md" } });
+  check("没读过的覆写被拒", typeof unread === "string" && unread.includes("先 read"), unread ?? "");
+
+  check("read 自身放行", guard({ name: "read", arguments: { file_path: "C:\\x\\a.md" } }) === undefined);
+  check(
+    "读全文后覆写放行",
+    guard({ name: "write", arguments: { file_path: "C:\\x\\a.md" } }) === undefined,
+    "读过 a.md 之后仍被拒",
+  );
+
+  guard({ name: "read", arguments: { file_path: "C:\\x\\b.md", limit: 1 } });
+  const partial = guard({ name: "write", arguments: { file_path: "C:\\x\\b.md" } });
+  check("只读部分不算读过", typeof partial === "string" && partial.includes("没读到"), partial ?? "");
+
+  files.get("C:\\x\\a.md").mtimeMs = 200;
+  const changed = guard({ name: "write", arguments: { file_path: "C:\\x\\a.md" } });
+  check("读过后文件变了仍拒", typeof changed === "string" && changed.includes("变过"), changed ?? "");
+
+  // 2026-12-01：成功 write 也算知道全文（新建后立刻覆写放行）；写后变过就失效。
+  const fresh = "C:\\x\\c.md";
+  check("新建 write 放行", guard({ name: "write", arguments: { file_path: fresh } }) === undefined);
+  files.set(fresh, { text: "a\n", mtimeMs: 100, size: 2 });
+  guard.noteWritten({ name: "write", arguments: { file_path: fresh } });
+  check("写后立即覆写放行", guard({ name: "write", arguments: { file_path: fresh } }) === undefined);
+  files.get(fresh).mtimeMs = 200;
+  const afterWriteChange = guard({ name: "write", arguments: { file_path: fresh } });
+  check("写后文件变了仍拒", typeof afterWriteChange === "string", afterWriteChange ?? "");
+
+  // edit 成功不授予「已知全文」：它只证明改的那段与磁盘一致。
+  const edited = "C:\\x\\d.md";
+  files.set(edited, { text: "a\nb\n", mtimeMs: 100, size: 4 });
+  guard({ name: "read", arguments: { file_path: edited } });
+  guard({ name: "edit", arguments: { file_path: edited } });
+  files.get(edited).mtimeMs = 150; // edit 让文件变了
+  const afterEdit = guard({ name: "write", arguments: { file_path: edited } });
+  check("edit 后覆写仍要读", typeof afterEdit === "string", afterEdit ?? "");
+
+  check("非 write 工具放行", guard({ name: "edit", arguments: { file_path: "C:\\x\\a.md" } }) === undefined);
+  check("缺路径放行", guard({ name: "write", arguments: {} }) === undefined);
+
+  // 记忆图：agent 的 edit/write 一律拒（2026-11-30：手改会被插件回合末 flush 写回，实测丢过 6 处）。
+  const graphGuard = createWriteGuard({
+    exists: () => true,
+    stat: () => ({ mtimeMs: 1, size: 1 }),
+    lines: () => 2,
+    pluginDir: "C:\\ws\\_AI协作区\\记忆系统\\plugin",
+  });
+  const graphPath = join(MEMORY_DIR, "graph.json");
+  // 数据根只认 lib/paths.mjs：自己拼 pluginDir/../data/memory 时，DSH_MEMORY_DATA 一指到别处
+  // 就保护错对象（2026-12-02）。静态口径钉住「别再拼第二处」。
+  const wgSource = readFileSync(join(PLUGIN, "lib", "write-guard.mjs"), "utf8");
+  check(
+    "记忆图保护从 lib/paths.mjs 取数据根",
+    wgSource.includes("MEMORY_DIR") && !wgSource.includes('"..", "data", "memory"'),
+    "",
+  );
+  const graphEdit = graphGuard({
+    name: "edit",
+    arguments: { file_path: graphPath, old_string: "a", new_string: "b" },
+  });
+  check("记忆图不许用 edit 手改", typeof graphEdit === "string" && graphEdit.includes("memory_write"), graphEdit ?? "");
+  const graphWrite = graphGuard({ name: "write", arguments: { file_path: `${graphPath}.bak` } });
+  check(
+    "记忆图的 write 也拒（含 .bak）",
+    typeof graphWrite === "string" && graphWrite.includes("唯一写者"),
+    graphWrite ?? "",
+  );
+
+  // 相对路径：按工作区根（pluginDir/../..）解析。2026-11-21 前相对读整条被跳过，相对读 → 绝对写被误拒。
+  files.set("C:\\ws\\a.md", { text: "第一行\n第二行\n", mtimeMs: 100, size: 20 });
+  files.set("C:\\ws\\b.md", { text: "第一行\n第二行\n第三行\n", mtimeMs: 100, size: 30 });
+  const relDir = "C:\\ws\\_AI协作区\\记忆系统\\plugin";
+  const relGuard = createWriteGuard({ exists, stat, lines, pluginDir: relDir });
+  check("相对路径的新建放行", relGuard({ name: "write", arguments: { file_path: "new.md" } }) === undefined);
+  relGuard({ name: "read", arguments: { file_path: "a.md" } });
+  check("相对读 → 相对写放行", relGuard({ name: "write", arguments: { file_path: "a.md" } }) === undefined);
+  check(
+    "相对读 → 绝对写放行",
+    relGuard({ name: "write", arguments: { file_path: "C:\\ws\\a.md" } }) === undefined,
+  );
+  const halfGuard = createWriteGuard({ exists, stat, lines, pluginDir: relDir });
+  halfGuard({ name: "read", arguments: { file_path: "b.md", limit: 1 } });
+  check(
+    "相对读半段 → 拒",
+    typeof halfGuard({ name: "write", arguments: { file_path: "C:\\ws\\b.md" } }) === "string",
+  );
+
+  // 大小写：Windows 上同一个文件换个写法必须落到同一个 key。
+  const anyStat = () => ({ mtimeMs: 1, size: 1 });
+  const caseGuard = createWriteGuard({
+    exists: () => true,
+    stat: anyStat,
+    lines: () => 2,
+    pluginDir: relDir,
+  });
+  caseGuard({ name: "read", arguments: { file_path: "C:\\WS\\A.MD" } });
+  check(
+    "大小写不同的写法认成同一份",
+    process.platform !== "win32" ||
+      caseGuard({ name: "write", arguments: { file_path: "C:\\ws\\a.md" } }) === undefined,
+  );
+
+  // B 级（宿主生成物 / 包管理器状态）：edit 与 write 必须同判。
+  // 2026-12-01 实测：edit 拒了，write 先 read 一遍就整份覆盖放行。
+  const bGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 2, pluginDir: relDir });
+  const cordis = "C:\\Users\\u\\.dsh\\profiles\\desktop\\cordis.yml";
+  const bEdit = bGuard({ name: "edit", arguments: { file_path: cordis, old_string: "a", new_string: "b" } });
+  bGuard({ name: "read", arguments: { file_path: cordis } });
+  const bWrite = bGuard({ name: "write", arguments: { file_path: cordis } });
+  check("B 级文件 edit 被拒", typeof bEdit === "string" && bEdit.includes("宿主生成物"), bEdit ?? "");
+  check(
+    "B 级文件 write 也被拒（读过后仍然拒）",
+    typeof bWrite === "string" && bWrite.includes("宿主生成物"),
+    bWrite ?? "",
+  );
+  const lockWrite = bGuard({
+    name: "write",
+    arguments: { file_path: "C:\\Users\\u\\.dsh\\profiles\\desktop\\pnpm-lock.yaml" },
+  });
+  check("包管理器状态 write 也拒", typeof lockWrite === "string", lockWrite ?? "");
+
+  // 变异飞行锁（2026-12-02）：变异在跑时改插件树会让整轮作废，守卫直接拒；插件树外不受影响。
+  const lockRoot = mkdtempSync(join(tmpdir(), "memory-guard-lock-"));
+  try {
+    const lockedGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 2, pluginDir: lockRoot });
+    writeFileSync(
+      join(lockRoot, ".gate-mutation.lock"),
+      `${JSON.stringify({ pid: process.pid, startedAt: Date.now() })}\n`,
+      "utf8",
+    );
+    const denied = lockedGuard({
+      name: "edit",
+      arguments: { file_path: join(lockRoot, "lib", "a.mjs"), old_string: "a", new_string: "b" },
+    });
+    check("变异在跑时拒改插件树", typeof denied === "string" && denied.includes("变异正在跑"), denied ?? "");
+    const outside = lockedGuard({ name: "write", arguments: { file_path: join(tmpdir(), "outside-lock.txt") } });
+    check(
+      "变异在跑时插件树外不被锁挡（落回普通规则）",
+      typeof outside === "string" && !outside.includes("变异正在跑"),
+      outside ?? "",
+    );
+    rmSync(join(lockRoot, ".gate-mutation.lock"), { force: true });
+    const afterUnlock = lockedGuard({ name: "write", arguments: { file_path: join(lockRoot, "new.md") } });
+    check(
+      "锁清掉后回到普通规则（不再提变异）",
+      typeof afterUnlock === "string" && afterUnlock.includes("先 read"),
+      afterUnlock ?? "",
+    );
+  } finally {
+    rmSync(lockRoot, { recursive: true, force: true });
+  }
+}

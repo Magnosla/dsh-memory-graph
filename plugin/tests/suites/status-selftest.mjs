@@ -1,0 +1,146 @@
+// 状态行：把快照拼成一句话的分支组合。纯函数，不建 root、不起 harness。
+//
+// 拥有：本套件的断言——健康项何时出现、四种会话分支、标点规则。
+// 不拥有：取数与器官状态（见 index.js 的 statsLine）、其它套件的断言。
+// 依赖：../harness.mjs（check/runEach）+ ../../lib/status-text.mjs
+// covers: lib/status-text.mjs
+
+import { check, runEach } from "../harness.mjs";
+import { formatStatus } from "../../lib/status-text.mjs";
+
+const base = {
+  nodeCount: 0,
+  areaCount: 0,
+  grownAreas: 0,
+  areaWarn: "",
+  loadError: "",
+  loose: 0,
+  dangling: 0,
+  diaryError: "",
+  diaryBad: 0,
+  usage: null,
+  continuation: false,
+  docWarn: "",
+  smoke: "",
+};
+
+function render(over) {
+  return formatStatus({ ...base, ...over });
+}
+
+async function testHealthyIsSilent() {
+  // 2026-11-21 起：健康项正常时不出现；正常且无会话时整行省略。
+  check("空库健康：整行省略", render({}) === "", render({}));
+  check(
+    "有节点/区数也省略（正常不占位）",
+    render({ nodeCount: 5, areaCount: 8, grownAreas: 2 }) === "",
+    render({ nodeCount: 5, areaCount: 8, grownAreas: 2 }),
+  );
+  check("冒烟通过不出现", !render({ smoke: "冒烟：通过" }).includes("冒烟"), render({ smoke: "冒烟：通过" }));
+  check(
+    "冒烟失败才出现",
+    render({ smoke: "冒烟：失败（key=k 未命中）" }).includes("冒烟：失败"),
+    render({ smoke: "冒烟：失败（key=k 未命中）" }),
+  );
+  check("没跑冒烟就不出现这个词", !render({}).includes("冒烟"), render({}));
+}
+
+async function testAnomaliesShowOneLine() {
+  check(
+    "图不存在：带节点数与告警",
+    render({ loadError: "GRAPH_MISSING" }) ===
+      "记忆图：库内 0 个节点，【记忆图文件不存在：写操作已停止，先找回 graph.json】。",
+    render({ loadError: "GRAPH_MISSING" }),
+  );
+  check(
+    "图其它读错误",
+    render({ loadError: "EACCES" }) === "记忆图：库内 0 个节点，【记忆图读不到：EACCES，稍后自动重试】。",
+    render({ loadError: "EACCES" }),
+  );
+  // 未分区条数 2026-11-15 移出状态行：传进来也不显示。
+  check(
+    "悬空区与日记坏行；未分区不显示",
+    render({ nodeCount: 5, loose: 4, dangling: 2, diaryBad: 3 }) ===
+      "记忆图：库内 5 个节点，悬空区 2 条，日记索引 3 行坏行（写操作会被拒）。",
+    render({ nodeCount: 5, loose: 4, dangling: 2, diaryBad: 3 }),
+  );
+  check(
+    "日记读失败压过坏行",
+    render({ diaryError: "EACCES", diaryBad: 3 }) ===
+      "记忆图：库内 0 个节点，日记索引读不到（EACCES；写操作会被拒）。",
+    render({ diaryError: "EACCES", diaryBad: 3 }),
+  );
+  check(
+    "宿主未注入投影服务时报一句",
+    render({ projectionsMissing: true }) === "记忆图：库内 0 个节点，宿主未注入投影服务，徽标不可用。",
+    render({ projectionsMissing: true }),
+  );
+}
+
+async function testWithSession() {
+  check(
+    "未检索；有会话也不报未分区",
+    render({ nodeCount: 10, areaCount: 2, loose: 4, usage: { hasTurn: false, recalled: 0, session: 2 } }) ===
+      "本次运行已落盘 2 条；本轮未检索。",
+    render({ nodeCount: 10, areaCount: 2, loose: 4, usage: { hasTurn: false, recalled: 0, session: 2 } }),
+  );
+  check(
+    "有召回",
+    render({ usage: { hasTurn: true, recalled: 5, session: 1 } }) ===
+      "本次运行已落盘 1 条；本轮召回 5 条 / 引用 0 条。",
+    render({ usage: { hasTurn: true, recalled: 5, session: 1 } }),
+  );
+  check(
+    "有召回未引用：句尾提示 n-m",
+    render({ usage: { hasTurn: true, recalled: 5, session: 1, pendingCount: 1 } }) ===
+      "本次运行已落盘 1 条；本轮召回 5 条 / 引用 0 条，1 次检索未引用。",
+    render({ usage: { hasTurn: true, recalled: 5, session: 1, pendingCount: 1 } }),
+  );
+  check(
+    "已申报：不再提示",
+    render({ usage: { hasTurn: true, recalled: 5, session: 1, pendingCount: 0 } }) ===
+      "本次运行已落盘 1 条；本轮召回 5 条 / 引用 0 条。",
+    render({ usage: { hasTurn: true, recalled: 5, session: 1, pendingCount: 0 } }),
+  );
+  // 续做本来就不查：报「未检索」会把合规读成遗漏。
+  check(
+    "续做不报未检索",
+    render({ usage: { hasTurn: false, recalled: 0, session: 0 }, continuation: true }) ===
+      "本次运行已落盘 0 条。",
+    render({ usage: { hasTurn: false, recalled: 0, session: 0 }, continuation: true }),
+  );
+  // 异常与会话同时存在：健康行在前，可操作的那句在后。
+  check(
+    "异常 + 会话：两段都在",
+    render({ loadError: "EACCES", usage: { hasTurn: false, recalled: 0, session: 0 } }) ===
+      "记忆图：库内 0 个节点，【记忆图读不到：EACCES，稍后自动重试】。本次运行已落盘 0 条；本轮未检索。",
+    render({ loadError: "EACCES", usage: { hasTurn: false, recalled: 0, session: 0 } }),
+  );
+}
+
+async function testPunctuation() {
+  const samples = [
+    render({}),
+    render({ nodeCount: 3, areaCount: 1, grownAreas: 1, loose: 2, dangling: 1, diaryBad: 1 }),
+    render({ usage: { hasTurn: true, recalled: 1, session: 1 } }),
+    render({ loadError: "EACCES", diaryError: "ENOENT" }),
+  ];
+  check(
+    "非空行都以句号结尾、不以标点开头",
+    samples.every((s) => s === "" || (!/^[，。；]/.test(s) && s.endsWith("。"))),
+    samples.join(" | "),
+  );
+  check("不出现「；。」", samples.every((s) => !s.includes("；。")), samples.join(" | "));
+  check("不出现连续标点「，。」", samples.every((s) => !s.includes("，。")), samples.join(" | "));
+}
+
+export const covers = ["lib/status-text.mjs"];
+
+export async function run() {
+  await runEach([
+    ["testHealthyIsSilent", testHealthyIsSilent],
+    ["testAnomaliesShowOneLine", testAnomaliesShowOneLine],
+    ["testWithSession", testWithSession],
+    ["testPunctuation", testPunctuation],
+  ]);
+}

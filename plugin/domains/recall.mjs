@@ -1,0 +1,298 @@
+// recall：召回域。词法打分、区可见性、相近候选都在这里。
+//
+// 拥有：BM25 近似打分、rel 门槛、区可见性过滤、空查询判定、`similar/near` 候选。
+// 不拥有：节点表与重放（ledger）、区表（areas）、回合记账（usage，P4 前由 index 转交）。
+// 依赖：ledger 的 values、areas 的 table/of、lib 的 text/scoring、注入的 incoming 读端口。
+// 契约：search({query,terms,scope,area,limit}) → {results,empty,hiddenMatches,hiddenMatchAreas,hint?,searched}；
+// hiddenMatches 是「命中且被挡住」的条数（不是被挡住的存量）；hiddenMatchAreas 是那些命中所在的区。
+//       similar(node,opts)、near(node)。
+//
+// 纯查询，不改状态。调用方负责 `requireLoaded()` 与把结果记进回合。
+
+import { tokenize, hitCount, FIELD_WEIGHTS, BM25_K1, BM25_B } from "../lib/text.mjs";
+import { fieldMap, priorOf } from "../lib/scoring.mjs";
+
+export function createRecall({ ledger, areas, incoming = () => [] }) {
+  // limit 的兜底默认与 tools/search.mjs 的 DEFAULT_LIMIT 对齐：工具总会显式传参，
+  // 这里只是留给直接调 recall 的内部调用方，两个默认值不能分家。
+  function search({ query, terms = [], scope, area, limit = 10 }) {
+    const table = areas.table();
+    const requested = Array.isArray(area) ? area.map(String) : [];
+    const everything = requested.includes("*");
+    // 点名的区必须在区表里：拼错的区名会静默变成「没有相关记忆」，方向正好反（2026-12-02）。
+    if (table.ok && table.byId.size > 0) {
+      const unknown = requested.filter((id) => id !== "*" && !table.byId.has(id));
+      if (unknown.length > 0) {
+        throw new Error(`未知的区：${unknown.join("、")}。可用：${[...table.byId.keys()].join(" | ")}。`);
+      }
+    }
+    // scope 先 canon 再比：尾空格、空串都按「没传」或直接拒，别让它们静默变成 0 候选（2026-12-02）。
+    const trimmedScope = typeof scope === "string" ? scope.trim() : "";
+    const scopeKey = trimmedScope === "" ? undefined : trimmedScope;
+    if (scopeKey !== undefined && !/^(?:global|project:\S+)$/.test(scopeKey)) {
+      throw new Error(`scope 形状不对：${JSON.stringify(scope)}；应是 global 或 project:<名字>（不带空格）。`);
+    }
+    const allowed = new Set([...table.publicIds, ...requested.filter((id) => id !== "*")]);
+    const visible = (node) => {
+      // 区表读不到时一律可见：宁可多搜，不可让记忆凭空消失。
+      if (!table.ok) return true;
+      // 只让还在区表里的区参与判断：悬空的区 id 当作"没有区"。
+      // 不这样兜底，整模块移除后的残留块会被静默藏起来——删模块反倒让记忆消失，是最坏的反向结果。
+      const list = areas.of(node).filter((id) => table.byId.has(id));
+      if (list.length === 0) return true;
+      return everything || list.some((id) => allowed.has(id));
+    };
+    const live = [...ledger.values()].filter(
+      (node) => node.status !== "archived" && node.status !== "superseded",
+    );
+    const pool = live.filter(visible);
+    // 尾注只在「默认检索」时说：传了 area 的人已经知道自己在查专项区（用户 2026-11-22 定的条件）。
+    const areaRequested = requested.length > 0;
+    // 空库也算检索：searched 的语义是"检索执行了"，不是"有结果"。
+    // 若这里返回 false，search 工具不记召回，召回门会拦下紧接着的 memory_write——
+    // 而 hint 正在叫人去写。全新安装的第一次写入就自锁（2026-11-30 实测）。
+    if (live.length === 0) {
+      return {
+        results: [],
+        empty: true,
+        hiddenMatches: 0,
+        hiddenMatchAreas: [],
+        areaRequested,
+        searched: true,
+        hint: "记忆库为空。没有可召回的东西——先写第一条（memory_write），检索才有意义。",
+      };
+    }
+    const queryTokens = tokenize([String(query ?? ""), ...terms].join(" "));
+    // 分词后为空 = 这次查询里没有可检索的字词（纯标点/符号/空白），不是「没有相关记忆」：
+    // 不能落到「相关度都低于 0.15」。searched 仍为 true——检索确实执行了；
+    // 空池由 usage.recordRecall 忽略，不会带入 miss（2026-11-30 核实）。
+    // 注意 tokenize 返回的是 Set：判空用 size，没有 length。
+    if (queryTokens.size === 0) {
+      return {
+        results: [],
+        empty: true,
+        hiddenMatches: 0,
+        hiddenMatchAreas: [],
+        areaRequested,
+        searched: true,
+        hint: "查询里没有可检索的字词（标点、符号、空白都不成词）；换一个说法，或加 terms——中文按二字组切分。",
+      };
+    }
+    // 打分面是全部活节点：被挡住的节点也要算，否则「另有 N 条」只能数与本次查询无关的存量。
+    const scoped = scopeKey === undefined ? live : live.filter((node) => node.scope === scopeKey);
+    if (scoped.length === 0) {
+      return {
+        results: [],
+        empty: true,
+        hiddenMatches: 0,
+        hiddenMatchAreas: [],
+        areaRequested,
+        searched: true,
+        hint: `scope=${scope} 下没有候选；去掉 scope 或换一个（全局共 ${pool.length} 条可见）。`,
+      };
+    }
+    const docs = scoped.map((node) => {
+      const fields = fieldMap(node);
+      // 加权字符长度当作文档长度：中文二词组与字近等价，字符数是够用的代理，
+      // 而且它是 O(1) 的——不必为了归一化把每个节点重新分词。
+      const dl = fields.key.length * 4 + fields.tags.length * 3 + fields.summary.length * 2 + fields.body.length;
+      return { node, fields, dl };
+    });
+    const avgDl = Math.max(1, docs.reduce((sum, doc) => sum + doc.dl, 0) / Math.max(1, docs.length));
+    const df = new Map();
+    for (const token of queryTokens) {
+      let seen = 0;
+      for (const doc of docs) {
+        const hit = Object.keys(FIELD_WEIGHTS).some((field) => hitCount(doc.fields[field], token) > 0);
+        if (hit) seen += 1;
+      }
+      df.set(token, seen);
+    }
+    const total = docs.length;
+    // 精确 key 命中：查询串就是这条记忆的标题。它不受下面的绝对门槛约束——
+    // 门槛是给「弱命中」的闸，不是给「查的就是这条」的闸（2026-12-01：单条库的 idf 恒为
+    // ln(4/3)，只命中标题时 rel≈0.1396，永远够不到 0.15，新装的库冒烟必然红）。
+    const exactKey = String(query ?? "").trim().toLowerCase();
+    const isExactKey = (node) =>
+      exactKey !== "" && String(node.key ?? "").trim().toLowerCase() === exactKey;
+    const scored = [];
+    for (const doc of docs) {
+      let raw = 0;
+      for (const token of queryTokens) {
+        let tf = 0;
+        for (const [field, weight] of Object.entries(FIELD_WEIGHTS)) {
+          tf += weight * hitCount(doc.fields[field], token);
+        }
+        if (tf === 0) continue;
+        const n = df.get(token) ?? 0;
+        const idf = Math.log(1 + (total - n + 0.5) / (n + 0.5));
+        // BM25 的长度归一化：命中密度而不是命中总量。
+        const norm = (tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + (BM25_B * doc.dl) / avgDl));
+        raw += idf * norm;
+      }
+      if (raw <= 0) continue;
+      const rel = raw / (raw + 3);
+      if (rel < 0.15 && !isExactKey(doc.node)) continue;
+      scored.push({ node: doc.node, rel, score: rel * priorOf(doc.node) });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    // 精确 key 命中置顶：查询串就是这条记忆的标题时，先验不该把它压到后面。
+    // 冒烟用它按 key 召回自己；不置顶时一次 miss 惩罚就能把 rel=0.95 的节点压到第 8。
+    const exactAt = exactKey === "" ? -1 : scored.findIndex((item) => isExactKey(item.node));
+    if (exactAt > 0) {
+      const [exact] = scored.splice(exactAt, 1);
+      scored.unshift(exact);
+    }
+    // 被挡住的命中：只有「这次查询确实够得着阈值」的才算——否则尾注会把整库存量报给一个无关查询。
+    const visibleScored = scored.filter((item) => visible(item.node));
+    // 不做配额：2026-11-21 实测，maxPerTag=2 在 11 条查询里改写了 6 条的前 5 名，
+    // 「环境」「教训」两族被换成不相关条目——同族多而相关度高，本来就该一起出。
+    const picked = visibleScored.slice(0, limit);
+    // B 定义（用户 2026-11-22 定）：只报「本来会出现在这次结果里」的被挡命中——
+    // 先把可见与不可见合成一个榜，取前 limit，再看其中几条是被挡的。
+    // 弱命中（只共享一两个常用字组）挤不进这个额度，就不算「错过」。
+    const board = scored.slice(0, limit);
+    // 名字带 Match：这个数数的是「命中且被挡住」的，不是「被挡住的存量」。
+    const hiddenMatched = board.filter((item) => !visible(item.node));
+    const hiddenMatches = hiddenMatched.length;
+    const hiddenMatchAreas = [
+      ...new Set(hiddenMatched.flatMap((item) => areas.of(item.node).filter((id) => table.byId.has(id)))),
+    ];
+    const results = picked.map((item) => ({
+      id: String(item.node.id ?? ""),
+      key: String(item.node.key ?? "(无标题)"),
+      kind: String(item.node.kind ?? "unclassified"),
+      scope: String(item.node.scope ?? "global"),
+      summary: String(item.node.summary ?? ""),
+      provenance: String(item.node.provenance ?? "inferred"),
+      rel: Number(item.rel) || 0,
+      uses: item.node.stats?.cite ?? 0,
+      // 关联数只数知识关系：取代链是出身，不该让"关联 N"看起来像有 N 条证据。
+      links: (Array.isArray(item.node.edges) ? item.node.edges : []).filter(
+        (edge) => String(edge?.type ?? "related_to") !== "supersedes",
+      ).length,
+      tested: item.node.tested === true,
+      area: areas.of(item.node),
+    }));
+    if (results.length === 0) {
+      if (hiddenMatches > 0 && !areaRequested) {
+        return {
+          results: [],
+          empty: true,
+          hiddenMatches,
+          hiddenMatchAreas,
+          areaRequested,
+          searched: true,
+          // 2026-12-02（L-4）：阈值保持不动（用户定：保持 0.15）。所以话术不能再暗示
+          // 「加 area 就能查到」——area 只放宽可见性，不放宽相关度门槛。
+          hint: `默认区里没有命中；另有 ${hiddenMatches} 条在被挡住的区（${hiddenMatchAreas.join("、")}）。加 area 只放宽可见性，它们仍要过 0.15 阈值；换更具体的词更稳（可用：${[...table.byId.keys()].join(" | ")}）。`,
+        };
+      }
+      return {
+        results: [],
+        empty: true,
+        hiddenMatches: 0,
+        hiddenMatchAreas: [],
+        areaRequested,
+        searched: true,
+        hint: `有 ${scoped.length} 条候选，但相关度都低于 0.15；换更具体的词或加 terms（点名 area 只影响可见性，不改相关度门槛）。`,
+      };
+    }
+    return { results, empty: false, hiddenMatches, hiddenMatchAreas, areaRequested, searched: true };
+  }
+
+  /** 一条记忆的词袋：key/tags/summary/body 都并进来，用来找"像它"的候选。 */
+  function tokensOfNode(node) {
+    const set = new Set();
+    for (const text of [
+      node.key ?? "",
+      Array.isArray(node.tags) ? node.tags.join(" ") : "",
+      node.summary ?? "",
+      node.body ?? "",
+    ]) {
+      for (const token of tokenize(text)) set.add(token);
+    }
+    return set;
+  }
+
+  /**
+   * 「像它、但还没连」的候选：共享词加稀有词加权的 Jaccard。
+   * `memory_suggest` 与 `memory_write` 共用这一份打分——两处口径若分家，
+   * 写完给的候选会和 suggest 自己给的候选不一致，判断就没法解释。
+   */
+  function similar(root, options = {}) {
+    const sharedFloor = Number.isFinite(Number(options.sharedFloor))
+      ? Math.max(1, Number(options.sharedFloor))
+      : 1;
+    const exclude = options.exclude instanceof Set ? options.exclude : new Set();
+    const base = tokensOfNode(root);
+    const live = [...ledger.values()].filter(
+      (node) => node.id !== root.id && node.status === "active" && !exclude.has(String(node.id)),
+    );
+    // 已连的排除：出边（知识关系，取代链不算）与入边都算「已经连着」。
+    const linked = new Set();
+    for (const edge of Array.isArray(root.edges) ? root.edges : []) {
+      if (String(edge?.type ?? "related_to") !== "supersedes") linked.add(String(edge.to));
+    }
+    for (const edge of incoming(root.id)) linked.add(String(edge.from));
+    const liveTokens = live.map((node) => ({ node, tokens: tokensOfNode(node) }));
+    // 只会用到 base 里的词，先算这些词的文档频率；少见词重叠比"共识词重叠"值钱。
+    const df = new Map();
+    for (const token of base) {
+      df.set(token, liveTokens.filter((item) => item.tokens.has(token)).length);
+    }
+    const scored = [];
+    for (const item of liveTokens) {
+      if (linked.has(String(item.node.id))) continue;
+      let shared = 0;
+      let rarity = 0;
+      for (const token of item.tokens) {
+        if (!base.has(token)) continue;
+        shared += 1;
+        rarity += Math.log(1 + liveTokens.length / (1 + (df.get(token) ?? 0)));
+      }
+      if (shared === 0 || shared < sharedFloor) continue;
+      const jaccard = shared / (base.size + item.tokens.size - shared);
+      scored.push({ node: item.node, shared, jaccard, score: jaccard * rarity });
+    }
+    scored.sort((a, b) => b.score - a.score || String(a.node.id).localeCompare(String(b.node.id)));
+    return { base, liveTokens, linked, scored };
+  }
+
+  /**
+   * 写完一条后顺带给的候选。只读、不建边——判断仍留在写的人手里。
+   * 门槛比 suggest 高（至少两个共享词）：没人主动要的提示，宁可沉默也不要刷屏。
+   */
+  function near(node) {
+    try {
+      const { scored } = similar(node, { sharedFloor: 2 });
+      return scored.slice(0, 3).map((item) => ({
+        id: String(item.node.id),
+        key: String(item.node.key ?? "(无标题)"),
+        kind: String(item.node.kind ?? "unclassified"),
+        tested: item.node.tested === true,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * 加载期冒烟：从当前图里取第一条 active 节点，按它的 key 真召回一次。
+   * 命中 → 通过；空库 → 跳过；未命中 → 失败。放在器官里，index 不碰节点字段（静态守卫）。
+   * area 必须传 ["*"]：首节点可能只属于专项区，而默认检索只查公共区——
+   * 不放开就会把「节点在、但被区挡住」误报成冒烟失败（2026-11-30 实测）。
+   */
+  function smoke() {
+    const first = ledger.values().find((node) => node.status === "active");
+    if (!first) return "冒烟：跳过（空库）";
+    // 2026-12-02（Q-3）：key 分不出 token（全角/单字/生僻字）时检索必然空——那是「测不了」，
+    // 不是「失败」。原先这会让状态行每回合常驻一条假警报，久了真异常没人看。
+    if (tokenize(String(first.key ?? "")).size === 0) return "冒烟：跳过（key 分不出 token）";
+    const { results } = search({ query: first.key, limit: 5, area: ["*"] });
+    const hit = results.some((item) => (item.node?.id ?? item.id) === first.id);
+    return hit ? "冒烟：通过" : `冒烟：失败（key=${first.key} 未命中）`;
+  }
+
+  return { search, similar, near, smoke };
+}

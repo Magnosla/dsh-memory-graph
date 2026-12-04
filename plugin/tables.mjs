@@ -1,0 +1,29 @@
+#!/usr/bin/env node
+// 金丝雀清单的写盘 CLI。白名单/归因那套已随免疫系统在 2026-11-23 删除。
+//
+//   node tables.mjs self-check   重新生成 tests/self-check.json（金丝雀哈希与条数）
+import { createHash } from "node:crypto";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readBytes } from "./lib/text-io.mjs";
+import { writeTextAtomic } from "./lib/atomic.mjs";
+import { CANARIES } from "./tests/verify/canaries.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SELF_CHECK_PATH = join(HERE, "tests", "self-check.json");
+const argv = process.argv.slice(2);
+
+function runSelfCheck() {
+  const bytes = readBytes(join(HERE, "tests", "verify", "canaries.mjs"));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const body = { canaries: CANARIES.length, sha256 };
+  writeTextAtomic(SELF_CHECK_PATH, `${JSON.stringify(body, null, 2)}\n`, { backup: false });
+  console.log(`已写 ${SELF_CHECK_PATH}：${body.canaries} 条金丝雀，sha256=${sha256.slice(0, 12)}…`);
+  process.exit(0);
+}
+
+if (argv[0] === "self-check") runSelfCheck();
+else {
+  console.log("用法：node tables.mjs self-check   重新生成 tests/self-check.json（金丝雀哈希与条数）");
+  process.exit(2);
+}

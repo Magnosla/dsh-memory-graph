@@ -1,0 +1,115 @@
+// 渲染：把工具返回值变成给人看的文本。纯函数，无 IO。
+// 从 index.js 抽出来（2026-11-08）：渲染改动最频繁，单独成文件后改它不必读 2000 行。
+
+export function formatResults(value) {
+  const results = value.results ?? [];
+  if (value.empty === true) {
+    return value.hint ?? "记忆库为空：没有任何节点。先写第一条（memory_write），再谈检索。";
+  }
+  if (results.length === 0) {
+    return "没有命中。改用 terms 展开同义词或别名再试；仍然没有，就说明这条记忆还不存在——需要的话直接 memory_write。";
+  }
+  const lines = results.map((item, index) => {
+    // 2026-12-02（Q-2）：渲染层零清洗——key/summary 里的换行能伪造一条结果行（下游没有解析器，
+    // 但观感面一样会被骗）。折叠所有空白，别让内容自己造行。
+    const key = String(item.key ?? "").replace(/\s+/g, " ");
+    const summary = String(item.summary ?? "").replace(/\s+/g, " ");
+    const bits = [`${index + 1}. [${item.kind}] ${key}`, `   ${summary}`];
+    const flag = item.provenance === "inferred" ? " 〔推断·未核实〕" : "";
+    const testFlag = item.kind === "lesson" ? (item.tested === true ? " 〔已检验〕" : " 〔未经检验〕") : "";
+    const areaFlag = Array.isArray(item.area) && item.area.length > 0 ? ` ${item.area.map((id) => `#${id}`).join("")}` : "";
+    // 关联数只是"值得展开"的提示：没有它，图里连了什么永远看不见。
+    const linkFlag = item.links > 0 ? ` 关联${item.links}` : "";
+    bits.push(
+      `   id=${item.id} scope=${item.scope} rel=${Number(item.rel ?? 0).toFixed(2)} 引用${item.uses ?? 0}次${linkFlag}${flag}${testFlag}${areaFlag}`,
+    );
+    return bits.join("\n");
+  });
+  const hiddenNames = Array.isArray(value.hiddenMatchAreas) && value.hiddenMatchAreas.length > 0 ? value.hiddenMatchAreas.join("、") : "没查的专项区";
+  const hiddenNote =
+    value.hiddenMatches > 0 && value.areaRequested !== true
+      ? `\n\n（另有 ${value.hiddenMatches} 条在被挡住的区：${hiddenNames}；需要时给 area 参数，或 area:["*"] 查全部。）`
+      : "";
+  return `命中 ${results.length} 条：\n${lines.join("\n")}${hiddenNote}`;
+}
+
+export function formatNode(node, incoming = [], out = null, chainInfo = {}, legacyReplacedBy = "") {
+  const chainData =
+    typeof chainInfo === "string"
+      ? { supersedesTo: chainInfo, supersedesKind: "", replacedBy: legacyReplacedBy, replacedByKind: "" }
+      : { supersedesTo: "", supersedesKind: "", replacedBy: "", replacedByKind: "", ...chainInfo };
+  const { supersedesTo, supersedesKind, replacedBy, replacedByKind } = chainData;
+  if (node == null) return "没有这个 id。";
+  const testMark =
+    node.kind === "lesson" ? (node.tested === true ? " tested=yes" : " tested=no（未经检验）") : "";
+  // 出口一律字符串：旧节点可能缺 id/scope/provenance/status/summary，直接插模板会显示 undefined。
+  const provenance = String(node.provenance ?? "inferred");
+  const status = String(node.status ?? "active");
+  const id = String(node.id ?? "");
+  const scope = String(node.scope ?? "global");
+  const summary = String(node.summary ?? "(无摘要)");
+  const head = `[${node.kind ?? "unclassified"}] ${String(node.key ?? "(无标题)")}  (id=${id} scope=${scope} provenance=${provenance} status=${status}${testMark})`;
+  const body = node.body ? `\n\n${node.body}` : "";
+  const tagList = Array.isArray(node.tags) ? node.tags : [];
+  const tags = tagList.length > 0 ? `\n标签: ${tagList.join(", ")}` : "";
+  // 出边优先用调用方算好的版本（带活性）；没有就退回节点自带的，至少不崩。
+  const outs =
+    out !== null
+      ? out
+      : (Array.isArray(node.edges) ? node.edges : [])
+          // 取代链是出身，不是知识关系；回退路径也必须和正常路径一样摘掉它。
+          .filter((edge) => String(edge?.type ?? "related_to") !== "supersedes")
+          .map((edge) => ({
+            to: String(edge?.to ?? ""),
+            type: String(edge?.type ?? "related_to"),
+            note: String(edge?.note ?? ""),
+            dead: false,
+          }));
+  const mark = (edge) => (edge.dead ? "(断) " : "");
+  // 邻居标题与 id 一起给：标题用来判断"要不要走"，id 用来再调 memory_link / expand。
+  const showKey = (value) => (value ? `「${value}」` : "");
+  const edges =
+    outs.length > 0
+      ? `\n出边: ${outs.map((e) => `${mark(e)}${e.type}→${showKey(e.toKey)}${e.to}${e.note ? `（${e.note}）` : ""}`).join(" · ")}`
+      : "";
+  // 入边要扫全图才有，所以由调用方算好传进来；没有入边就不渲染这一行。
+  const back =
+    incoming.length > 0
+      ? `\n入边: ${incoming.map((e) => `${mark(e)}${showKey(e.key)}${e.from}→${e.type}${e.note ? `（${e.note}）` : ""}`).join(" · ")}`
+      : "";
+  // 取代链单独一行：它记的是出身（谁取代了谁），不是知识关系，不该混进出边/入边。
+  const kindLabel = (kind) => (kind === "compact" ? "（压实）" : kind === "keep" ? "（保留）" : "");
+  const chain = [
+    supersedesTo ? `取代→${supersedesTo}${kindLabel(supersedesKind)}` : "",
+    replacedBy ? `被 ${replacedBy} 取代${kindLabel(replacedByKind)}` : "",
+  ]
+    .filter((part) => part.length > 0)
+    .join(" · ");
+  const chainLine = chain.length > 0 ? `\n取代链: ${chain}` : "";
+  return `${head}\n${summary}${tags}${edges}${back}${chainLine}${body}`;
+}
+
+export function formatExpand(value) {
+  if (value.node == null) return "没有这个 id。";
+  const rows = Array.isArray(value.nodes) ? value.nodes : [];
+  if (rows.length === 0) {
+    const deadNote =
+      Number(value.deadHidden ?? 0) > 0
+        ? `；另有 ${value.deadHidden} 条指向已归档/被取代的块（加 includeDead:true 可看）`
+        : "";
+    return `${value.node.key || value.node.id} 没有可展开的关联（depth=${value.depth}${value.filtered ? "，已按 types 过滤" : ""}${deadNote}）。`;
+  }
+  const lines = rows.map((item, index) => {
+    const note = item.note ? `（${item.note}）` : "";
+    const path =
+      item.dir === "in"
+        ? `${item.id} --${item.type}--> ${item.via}`
+        : `${item.via} --${item.type}--> ${item.id}`;
+    return `${index + 1}. [${item.kind}] ${item.key}  (id=${item.id} status=${String(item.status ?? "active")}${item.dead ? " 死纤维" : ""} hop=${item.hop})\n   ${item.summary}\n   路径: ${path}${note}`;
+  });
+  const cut =
+    value.truncated === true
+      ? `\n\n（已到上限 ${value.limit} 条，另有 ${value.hiddenNeighbors} 个邻居没展开（它们的子树也没计入）；调大 limit 或收窄 types。）`
+      : "";
+  return `从 ${value.node.key} (id=${value.node.id}) 展开 depth=${value.depth}：\n${lines.join("\n")}${cut}`;
+}

@@ -1,0 +1,229 @@
+// gate 的「怎么报」：静态核 expect 名、跑 selftest 步、覆盖行、失败行、变异失败要点。
+//
+// 2026-12-02 从 gate.mjs 拆出：这些函数只回答「红了怎么告诉人」，与「这轮该跑哪些检查」无关。
+// gate.mjs 保留 createGate（选检查 + 跑 + 汇总）、writeFailureDigest（要写盘，lib 不准写）、
+// autoReloadNote（重载链路）与 CLI 段，并对这里转发导出——既有的
+// `import { coverageLine, … } from "./gate.mjs"` 不用改。
+//
+// 分工不变：控制台 = 哪红；失败摘要文件 = 为什么红。
+
+import { closeSync, openSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { readText } from "./text-io.mjs";
+import { catalog } from "./verify/catalog.mjs";
+import { expectProblems } from "./verify/expects.mjs";
+import { MUTATION_TIMEOUT_MS, VERIFY_TIMEOUT_MS, timedOut } from "./verify/timeouts.mjs";
+
+/** 静态核变异 expect 名：默认链路不跑变异时，写错名（或断言被改名）无人发现。只核「名字真实存在」。 */
+/**
+ * 从变异表源码里取出所有 `{"name":"M…"}` 对象（按括号配平扫，不在行尾切）。
+ * 2026-12-02（C-9）：原实现按「行」解析——同一行写两条变异时只有第一条能解析，第二条
+ * 被静默丢掉（M109/M110 就是这样：110 从来没被这道闸核过）。行切分与「表可以一行多条」不符。
+ */
+function mutationObjects(text) {
+  const start = '{"name":"M';
+  const out = [];
+  let i = text.indexOf(start);
+  while (i >= 0) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let j = i; j < text.length; j += 1) {
+      const ch = text[j];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end < 0) break;
+    out.push(text.slice(i, end + 1));
+    i = text.indexOf(start, end + 1);
+  }
+  return out;
+}
+
+/** 静态核变异 expect 名：默认链路不跑变异时，写错名（或断言被改名）无人发现。只核「名字真实存在」。 */
+export function expectNameProblems(pluginDir, selftestOutPath) {
+  let table;
+  try {
+    table = readText(join(pluginDir, "tests", "mutate-check.mjs"));
+  } catch {
+    return []; // 没有变异表（夹具/副本）：没有可核的东西，不是漂移。
+  }
+  const objects = mutationObjects(table);
+  const mutations = [];
+  for (const raw of objects) {
+    try {
+      mutations.push(JSON.parse(raw));
+    } catch {
+      // 解析不了的对象由下面的哨兵点名，这里不再静默跳过。
+    }
+  }
+  // 2026-12-02（C-9）：没有哨兵时，格式一漂移就解析出 0 条，这道闸返回空 = 静默变绿。
+  if (objects.length > 0 && mutations.length !== objects.length) {
+    return [`变异表解析不出：${objects.length} 个像变异对象的块，只解析出 ${mutations.length} 条（格式漂移会让 expect 核对静默失效）`];
+  }
+  let assertions = [];
+  try {
+    assertions = catalog({ selftestText: readText(selftestOutPath) }).assertions;
+  } catch {
+    assertions = []; // 读不到本轮断言清单：核不了名，但别把它变成 gate 的失败。
+  }
+  return expectProblems({ mutations, assertions });
+}
+
+export function defaultRun(pluginDir) {
+  // DSH_GATE=1：子进程（mutate-check）据此在报表里写 via=gate。手跑的报表 via=hand，不进 tables 的门。
+  return (command, args, capturePath) => {
+    // 输出走文件而不是管道：沙箱下 stdio:"pipe" 可能开不出命名管道而 EPERM。
+    const env = { ...process.env, DSH_GATE: "1" };
+    // 超时（2026-12-02，M-10①）：verify 与变异两步都设上限，挂死就不再是永久挂。
+    // 变异天然慢（全表约 90 s），所以按脚本名分档，别用一个阈值同时管两步。
+    const timeout = String(args[0] ?? "").endsWith("mutate-check.mjs") ? MUTATION_TIMEOUT_MS : VERIFY_TIMEOUT_MS;
+    const settle = (result) => {
+      if (timedOut(result)) {
+        console.error(`!! 超时：${args[0]} 跑了 ${timeout} ms 被掐掉（按工具坏处理，不是断言红）`);
+        return 2;
+      }
+      return result.status ?? 1;
+    };
+    if (capturePath === undefined) {
+      return settle(spawnSync(process.execPath, args, { cwd: pluginDir, stdio: "inherit", env, timeout }));
+    }
+    const fd = openSync(capturePath, "w");
+    try {
+      return settle(spawnSync(process.execPath, args, { cwd: pluginDir, stdio: ["ignore", fd, fd], env, timeout }));
+    } finally {
+      closeSync(fd);
+    }
+  };
+}
+
+/**
+ * 跑 selftest 并把输出落到 outPath；红时控制台只回「索引」：哪些套件红、哪几条断言、汇总行。
+ * 详情（期望/实际、临时路径）进 `writeFailureDigest` 的失败摘要文件——控制台与文件分工：
+ *   控制台 = 哪红；文件 = 为什么红。之前把两者混在一起，34 条 FAIL 详情让 3.3k 字符的输出
+ *   里 70% 是重复的临时路径与协议文本（2026-12-01 实测）。
+ * 认不出的输出形状原样回显：宁可多，不可吞。`log` 可注入，测试用它接住回显。
+ */
+export function runSelftestStep({ run, selftestPath, outPath, extraArgs = [], log = console.log }) {
+  const status = run("verify", [selftestPath, ...extraArgs], outPath);
+  if (status !== 0) {
+    // exit 2 是 verify 自己坏了（跑不起来 / JSON 缺失 / 退出码与 JSON 对不上），不是断言红：分开说。
+    if (status === 2) log("!! verify 工具坏（exit 2）：先修 verify/selftest，别当断言失败修。");
+    try {
+      const text = readText(outPath);
+      const groups = new Map();
+      const summaries = [];
+      let current = "";
+      for (const line of text.split(/\r?\n/)) {
+        if (/^== /.test(line)) {
+          current = line;
+          continue;
+        }
+        if (/^\s*(FAIL|CRASH)\b/.test(line)) {
+          const name = line.trim().replace(/^(FAIL|CRASH)\s*/, "").split(" — ")[0];
+          const key = current || "（未归套件）";
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(name);
+          continue;
+        }
+        if (/^通过 \d+ 项/.test(line)) summaries.push(line);
+      }
+      const total = [...groups.values()].reduce((n, names) => n + names.length, 0);
+      if (total > 0) {
+        log(`!! selftest 红：${total} 条断言失败，详情见失败摘要文件`);
+        for (const [suite, names] of groups) {
+          log(suite);
+          for (const name of names) log(`  ${name}`);
+        }
+        for (const line of summaries) log(line);
+      } else {
+        // 没有可识别的 FAIL/CRASH：形状变了，别把真信息吞掉。
+        log(text);
+      }
+    } catch {
+      log("（selftest 输出文件读不到，细节缺失）");
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 覆盖行：早退路径的 mutation 可能是 undefined（不是 null），只判 null 会抛 TypeError（外部清单 #4）。
+ */
+export function coverageLine(result) {
+  if (result.mutation == null) {
+    const ranMutation = Array.isArray(result.ran) && result.ran.some((step) => String(step).startsWith("mutation"));
+    return ranMutation ? "变异：跑了但没留下报表" : "变异：按需（--mutation）";
+  }
+  return `变异：选中 ${result.mutation.selected}/${result.mutation.total}（${result.mutation.full ? "全表" : "块"}）`;
+}
+
+/**
+ * 变异失败要点：完整 stdout 可能被截断或被管道过滤，摘要把「失败变异名」与工具级问题留下来。
+ * 两类行：`- M…`（每条失败变异的摘要行）与 `!!` 块（预检失败、工具坏等错误块）——
+ * `!!` 块的意思在下一行，所以一直收到空行为止。空数组表示「输出里没有这两类行」，不是「没失败」。
+ */
+export function failureLines(text) {
+  const out = [];
+  let inBlock = false;
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    if (/^!!/.test(line)) {
+      out.push(line);
+      inBlock = true;
+      continue;
+    }
+    // 2026-12-02（T-3）：⚠ 行（如金丝雀表哈希漂移）原先只在 stdout，gate 的失败摘要与红时回显
+    // 都抽不到它，等于唯一日常入口看不见。
+    if (/^⚠/.test(line)) {
+      out.push(line);
+      continue;
+    }
+    if (/^- M/.test(line)) {
+      out.push(line);
+      continue;
+    }
+    if (inBlock) {
+      if (line.trim() === "") inBlock = false;
+      else out.push(line);
+    }
+  }
+  return out;
+}
+
+/**
+ * 报表里还没跑的条目数（2026-11-23）：--fail-fast 停在第一条红时，报表只有前半截。
+ * 读失败/没有 results 都算 0（那不是「没跑完」，是「没有报表」）。
+ */
+export function unrunCount(reportPath) {
+  try {
+    const report = JSON.parse(readText(reportPath));
+    if (!Array.isArray(report.results)) return 0;
+    return report.results.filter((result) => result?.ran !== true).length;
+  } catch {
+    return 0;
+  }
+}
+
+export function mutationFailureLines(path) {
+  try {
+    return failureLines(readText(path));
+  } catch {
+    return [];
+  }
+}
