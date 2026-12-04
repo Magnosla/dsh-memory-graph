@@ -59,7 +59,7 @@
 
 ```powershell
 # 1) 取回仓库（任意目录）
-git clone https://github.com/<your-account>/dsh-memory-graph.git
+git clone https://github.com/Magnosla/dsh-memory-graph.git
 
 # 2) 初始化数据目录：空图、区种子、注入清单、日记索引
 cd dsh-memory-graph
