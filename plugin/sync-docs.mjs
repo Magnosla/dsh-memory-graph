@@ -11,10 +11,11 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileSha, writeTextAtomic, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { createDocSync } from "./lib/doc-sync.mjs";
 import { checkDocs, collectDocs } from "./lib/doc-policy.mjs";
 import { checkRefs, collectCode } from "./lib/doc-refs.mjs";
+import { DATA_DIR } from "./lib/paths.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -60,7 +61,13 @@ const DOC = resolve(params.values.get("--doc") ?? LIVE_DOC);
 const FILE_MAP = params.values.get("--file-map") ?? "";
 const fileMapPath =
   FILE_MAP !== "" ? resolve(FILE_MAP) : DOC !== LIVE_DOC ? join(dirname(DOC), "file-map.json") : undefined;
-const docSync = createDocSync({ pluginDir: HERE, docPath: DOC, fileMapPath });
+const docSync = createDocSync({
+  pluginDir: HERE,
+  docPath: DOC,
+  fileMapPath,
+  // A-2：现场文档用真实数据根；--doc 副本沿用「文档旁边」的旧口径（副本通常没有 data/）。
+  dataRoot: DOC === LIVE_DOC ? DATA_DIR : undefined,
+});
 
 function skip() {
   // 副本（--doc 指到别处，或插件被整棵拷到 tmp 做变异）没有手册/标记，是正常情形。
@@ -120,10 +127,12 @@ const docSha = fileSha(DOC); // 读入前的 sha：写之前要比一次，别�
 // 原来这里硬编码 join(HERE, "file-map.json")，于是 --doc 副本的自检仍会改现场地图。
 const LIVE_MAP = join(HERE, "file-map.json");
 const MAP_PATH = fileMapPath ?? LIVE_MAP;
+// 读地图之前取 sha：autofillPlan 读的就是这一份，写之前要能发现别人改过。
+const mapSha = fileSha(MAP_PATH);
 const map = docSync.autofillPlan();
 const mapChanged = map.filled.length > 0 || map.refreshed.length > 0 || map.removed.length > 0;
 if (mapChanged)
-  writeTextAtomic(MAP_PATH, map.text, {
+  writeTextAtomicChecked(MAP_PATH, map.text, mapSha, {
     // 只有现场地图的旧版要进插件的 atomic 备份；副本旁边留 `${path}.bak` 即可。
     bakPath: MAP_PATH === LIVE_MAP ? join(HERE, "backups", "atomic", "file-map.json.bak") : "",
   });

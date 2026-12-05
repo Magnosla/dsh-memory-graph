@@ -10,16 +10,29 @@
 //   - 解析基准（workspaceRoot）：相对路径对齐谁。宿主口径 = 工作区根 = 插件树往上三层。
 //   - 归属根（docsRoot 之类）：这份文件归哪套策略管。它用 `relative(归属根, 绝对路径)` 判。
 // 把两者塞进一个变量，就会出现「备份目录落在归属根下、相对路径按归属根解析」这类分裂。
+// 2026-12-05：分隔符的**文本归一**也只留这里（posixPath / relPosix）——凡是把路径写成
+// posix 字符串的地方都调它们；canonPath / pathKey / isUnder 的比较语义不变。
 import { isAbsolute, relative, resolve, sep } from "node:path";
 /** 工作区根：相对路径的解析基准（插件树往上三层），也是唯一有意义的比较基准。 */
 export function workspaceRootOf(pluginDir) {
   return pluginDir === "" ? "" : resolve(pluginDir, "..", "..", "..");
 }
 
-/** 目标 → 工作区相对的 posix 路径；给备份目录、错误文案用。 */
-export function workspaceRelative(target, workspaceRoot) {
-  if (workspaceRoot === "") return "";
-  return relative(workspaceRoot, resolve(target)).split(sep).join("/");
+/**
+ * 路径文本 → posix 形态：分隔符归一只有这一处（2026-12-05 收口）。
+ * 只替换反斜杠，不解析、不折叠 `..`、不碰大小写；任何模块再手写
+ * `.replace(/\\/g, "/")` 都算第二生产者（contracts 的 path.canon）。
+ */
+export function posixPath(value) {
+  return String(value ?? "").replace(/\\/g, "/");
+}
+
+/**
+ * base → target 的 posix 相对路径。跨盘时 node:path 的 relative 返回目标绝对路径，
+ * 这里原样保留那种形态（`..` 同理）——是否在 base 之内由调用方判，不在这里猜。
+ */
+export function relPosix(base, target) {
+  return posixPath(relative(base, target));
 }
 
 /** Windows 的扩展路径前缀：闭合集，不是「已知坏形」清单。 */
@@ -56,6 +69,9 @@ export function canonPath(target) {
     if (part === "" && i >= keepLeading) continue;
     cleaned.push(part);
   }
+  // D-3（2026-12-05）：NTFS 的默认数据流写法 `file::$DATA` 指的就是文件本身，
+  // 不归一的话 `cordis.yml::$DATA` 与 `cordis.yml` 是两个键，NEVER_EDIT 被绕开。
+  if (cleaned.length > 0) cleaned[cleaned.length - 1] = cleaned[cleaned.length - 1].replace(/::\$DATA$/i, "");
   return cleaned.join("\\");
 }
 

@@ -17,6 +17,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readText } from "./text-io.mjs";
 import { GATED_DIRS } from "./layers.mjs";
+import { posixPath } from "./guard-path.mjs";
+import { sanitize } from "./policy-scan.mjs";
 
 export const ENTRY_FILES = new Set(["index.js", "client.js"]);
 
@@ -45,11 +47,13 @@ export function exportSurface(source) {
   return out.filter((line) => !RESERVED_NAMES.has(line)).sort().join("\n");
 }
 
-/** 相对 import → 插件内相对路径（"lib/x.mjs"）。 */
+/** 相对 import → 插件内相对路径（"lib/x.mjs"）。
+ *  2026-12-05（C-6）：先剥注释（sanitize 复用 policy-scan 的词法状态机）——注释里的
+ *  `import "./x.mjs"` 曾在图里造出幻影边（policy-scan→atomic、gate→gate）。 */
 export function importsOf(source) {
   const out = [];
-  for (const hit of String(source ?? "").matchAll(/(?:from\s+|import\s*\(\s*|import\s+)["'](\.[^"']+)["']/g)) {
-    out.push(hit[1].replace(/\\/g, "/"));
+  for (const hit of sanitize(source, { keepStrings: true }).matchAll(/(?:from\s+|import\s*\(\s*|import\s+)["'](\.[^"']+)["']/g)) {
+    out.push(posixPath(hit[1]));
   }
   return out;
 }

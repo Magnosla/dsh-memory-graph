@@ -121,5 +121,6 @@
   "lib/gate-steps.mjs": "（自动）gate 的纯判定：只算，不碰磁盘、不打印、不改状态。",
   "lib/verify/timeouts.mjs": "（自动）验证链上子进程的超时（2026-12-02，M-10①）。",
   "lib/load-state.mjs": "（自动）加载自检的只读一半（2026-12-05，6.1/6.2）：load-state 的读、等待激活、失败话术。",
-  "organs/load-state.mjs": "（自动）加载自检器官：实例加载成功/失败写一条 load-state（写盘归器官；读与等待在 lib/load-state.mjs）。"
+  "organs/load-state.mjs": "（自动）加载自检器官：实例加载成功/失败写一条 load-state（写盘归器官；读与等待在 lib/load-state.mjs）。",
+  "lib/suite-names.mjs": "（自动）套件名单：唯一出处。文档 auto:suites 与 tests/suite-list.mjs 都从这里取，"
 }

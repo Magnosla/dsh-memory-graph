@@ -17,7 +17,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { readBytes, readText, writeText } from "./lib/text-io.mjs";
-import { writeTextAtomic } from "./lib/atomic.mjs";
+import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { planReload, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
 import { MEMORY_DIR, PATCH_FILE } from "./lib/paths.mjs";
 import { activationFailureLine, waitForActivation } from "./lib/load-state.mjs";
@@ -369,7 +369,8 @@ async function autoReloadNote(pluginDir) {
     if (!plan.changed) return { note: "；marker 未变，未触发重载", reloaded: false };
     // 2026-12-05（6.2）：marker 的写入时刻就是「新实例的 loadedAt 必须晚于」的门槛。
     const markerAt = Date.now();
-    writeTextAtomic(patchPath, plan.after);
+    const patchSha = fileSha(patchPath);
+    writeTextAtomicChecked(patchPath, plan.after, patchSha);
     // 重载后自检：插件自己写 loaded；等不到就是「插件不在运行」，不能当成功报。
     const activated = await waitForActivation({ root: MEMORY_DIR, sinceMs: markerAt });
     if (!activated.ok) {

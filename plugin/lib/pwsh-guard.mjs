@@ -34,7 +34,7 @@ const REDIRECT_DENY =
   "pwsh 的 > 重定向不要用：它会按当前编码写出（`node x.mjs > out.txt` 实测是 UTF-16LE，读 UTF-8 的工具会静默错判）。要落盘就用 node 写文件，或直接用 write 工具。同类还有 Tee-Object、Export-Clixml、Start-Process -Redirect*——名单不追它们，规矩只有一条：**pwsh 不落盘**。";
 // 删除/移动：二次确认闸。
 const MUTATION_RE =
-  /(?:^|[\s(|&;'"])\s*(?:remove-item|move-item|rm|ri|rd|rmdir|del|erase|mi|move|mv|ren|rename)\b/i;
+  /(?:^|[\s(|&;'"{])\s*(?:remove-item|move-item|rm|ri|rd|rmdir|del|erase|mi|move|mv|ren|rename)\b/i;
 
 /**
  * 按「命令位置」切段：; | & 换行以及 `(` `{`（子表达式/脚本块的开始），**引号内不切**（`python -c "a;b"` 是一段）。
@@ -238,8 +238,12 @@ const EVAL_HINT =
 
 function codeEvalProblem(command) {
   for (const { program, flags } of CODE_RUNNERS) {
-    // 解释器可以写成带引号的完整路径（`& "C:\Program Files\nodejs\node.exe"`）：路径前缀也吃。
-    const at = new RegExp(`(?:^|[;|&({\\n]|\\$\\()\\s*(?:"[^"\\n]*[\\\\/])?${program}\\b`, "i").exec(command);
+    // 解释器可以写成带引号的完整路径（`& "C:\Program Files\nodejs\node.exe"`），也可以是不带引号的
+    // 相对/绝对路径（`.\node.exe -e …`、`C:\tools\node.exe -e …`）——两种路径前缀都吃（D-5）。
+    const at = new RegExp(
+      `(?:^|[;|&({\\n]|\\$\\()\\s*(?:"[^"\\n]*[\\\\/]|[^\\s;|&(){}"']*[\\\\/])?${program}\\b`,
+      "i",
+    ).exec(command);
     if (at === null) continue;
     const after = command.slice(at.index + at[0].length);
     const flag = new RegExp(`(?:^|\\s)(${flags.join("|")})(?=\\s|$|=)`, "i").exec(after);

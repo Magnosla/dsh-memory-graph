@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readBytes } from "./lib/text-io.mjs";
-import { writeTextAtomic } from "./lib/atomic.mjs";
+import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { CANARIES } from "./tests/verify/canaries.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -17,7 +17,7 @@ function runSelfCheck() {
   const bytes = readBytes(join(HERE, "tests", "verify", "canaries.mjs"));
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const body = { canaries: CANARIES.length, sha256 };
-  writeTextAtomic(SELF_CHECK_PATH, `${JSON.stringify(body, null, 2)}\n`, { backup: false });
+  writeTextAtomicChecked(SELF_CHECK_PATH, `${JSON.stringify(body, null, 2)}\n`, fileSha(SELF_CHECK_PATH), { backup: false });
   console.log(`已写 ${SELF_CHECK_PATH}：${body.canaries} 条金丝雀，sha256=${sha256.slice(0, 12)}…`);
   process.exit(0);
 }

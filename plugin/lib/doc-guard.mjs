@@ -8,12 +8,12 @@
 // 相对 file_path 按 workspaceRoot（缺省由 pluginDir 推出工作区根）解析——与宿主的 edit/write 同基准。
 
 import { existsSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "node:path";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
 import { checkDocs, collectDocs } from "./doc-policy.mjs";
 import { checkRefs, collectCode } from "./doc-refs.mjs";
-import { pathKey, resolveTarget } from "./guard-path.mjs";
+import { pathKey, posixPath, resolveTarget } from "./guard-path.mjs";
 import { isMemoryDoc } from "./docs-backup.mjs";
 
 /** 消费者声明：根由组合根注入（data 边，见 lib/contracts.mjs）。 */
@@ -60,8 +60,14 @@ export function createDocGuard({ docsDir, pluginDir = "", workspaceRoot = "", ex
         : current.slice(0, at) + newString + current.slice(at + oldString.length);
     }
 
-    const { errors } = checkDocs([{ rel: name, text }]);
-    const entries = collectDocs(dir).map((entry) => (entry.rel === name ? { rel: name, text } : entry));
+    // E-11（2026-12-05）：用相对路径定位这一份，而不是 basename——嵌套文档同名时
+    // 原来的 `entry.rel === name` 永远不成立，新文本没进检查。
+    const rel = posixPath(relative(dir, target));
+    const { errors } = checkDocs([{ rel, text }]);
+    const docs = collectDocs(dir);
+    const entries = docs.some((entry) => entry.rel === rel)
+      ? docs.map((entry) => (entry.rel === rel ? { rel, text } : entry))
+      : [...docs, { rel, text }];
     const refProblems = checkRefs([...entries, ...(pluginDir === "" ? [] : collectCode(pluginDir))]);
     const problems = [...errors, ...refProblems];
     return problems.length > 0 ? `文档策略拒绝写入：${problems.join("；")}` : undefined;

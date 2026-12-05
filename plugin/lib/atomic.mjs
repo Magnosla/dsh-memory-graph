@@ -4,7 +4,7 @@
 // 为什么单独成模块：日记索引（lib/diary-write.mjs）与 diary.mjs 的索引/分数都要写盘；
 // 两份各写一遍时，错误话术与「临时文件保留」的约定会先分叉——这正是 diary-write.mjs
 // 顶部反对的那种重复。
-import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { readBytes, writeText } from "./text-io.mjs";
@@ -68,7 +68,7 @@ export function writeTextAtomicChecked(path, text, expectedSha, { backup = true,
  * - 原文件存在时先复制成 `<path>.bak`；
  * - 最后 `rename` 覆盖，失败不降级为直接写。
  * - `backup: false` 只给「从 .bak 修回主文件」用：此刻主文件是坏的，备份它会毁掉唯一好副本。
- * 任一失败都抛错并**保留临时文件**（路径写进错误信息，便于人工核对）；
+ * 任一失败都抛错，并**清掉这次写的临时文件**（E-8：失败残留的 .tmp-* 会一直攒在目录里）；
  * 失败之后是退出（CLI）还是回滚（`addDiaryEntry`）由调用方决定。
  */
 export function writeTextAtomic(path, text, { backup = true, bakPath = "" } = {}) {
@@ -81,17 +81,19 @@ export function writeTextAtomic(path, text, { backup = true, bakPath = "" } = {}
       mkdirSync(dirname(bak), { recursive: true });
       copyFileSync(path, bak);
     } catch (error) {
+      rmSync(tmp, { force: true });
       throw new Error(
-        `备份失败（${bak}）：${error?.code ?? error?.message}；未覆盖原文件，临时文件保留：${tmp}`,
+        `备份失败（${bak}）：${error?.code ?? error?.message}；未覆盖原文件。`,
       );
     }
   }
   try {
     renameSync(tmp, path);
   } catch (error) {
-    // 不降级为直接覆盖：半截文件比没有更糟。临时文件保留，人工处理。
+    // 不降级为直接覆盖：半截文件比没有更糟。这次写的临时文件也清掉，别留垃圾。
+    rmSync(tmp, { force: true });
     throw new Error(
-      `写入失败：rename ${tmp} -> ${path}（${error?.code ?? error?.message}）；临时文件保留，原文件未动。`,
+      `写入失败：rename ${tmp} -> ${path}（${error?.code ?? error?.message}）；原文件未动。`,
     );
   }
 }

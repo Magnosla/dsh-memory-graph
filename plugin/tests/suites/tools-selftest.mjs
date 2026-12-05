@@ -154,6 +154,18 @@ async function testBasics() {
       missing.node === null,
       `实得 ${typeof missing.node}`,
     );
+    // E-2（2026-12-05）：非字符串 id 不能被 String() 静默折成 "123" 再当 id 找。
+    let badId = null;
+    try {
+      await h.call("memory_read", { id: 123 });
+    } catch (thrown) {
+      badId = thrown;
+    }
+    check(
+      "memory_read 拒非字符串 id（E-2）",
+      badId !== null && /必须是字符串/.test(String(badId.message)),
+      String(badId?.message ?? "没有报错"),
+    );
 
     let duplicate = null;
     let duplicateError = "";

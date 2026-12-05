@@ -10,7 +10,7 @@
 //   node migrate.mjs --root <目录>   指定记忆目录
 import { copyFileSync, existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { writeTextAtomic } from "./lib/atomic.mjs";
+import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { serializeGraph } from "./lib/graph-file.mjs";
 import { validateGraph } from "./lib/graph-check.mjs";
 import { coerceStats, keyIndex, normalizeNode } from "./lib/model.mjs";
@@ -323,7 +323,7 @@ if (existsSync(eventsPath)) {
   copyFileSync(eventsPath, join(root, `events.pre-migrate-${stamp}.jsonl`));
 }
 
-writeTextAtomic(
+writeTextAtomicChecked(
   graphPath,
   serializeGraph(
     {
@@ -334,5 +334,6 @@ writeTextAtomic(
     // 写出口必须严：迁移是唯一能批量造坏数据的路径（2026-12-02）。
     { strict: true },
   ),
+  fileSha(graphPath),
 );
 console.log(`\n已写出 ${graphPath}（${nodes.size} 个节点）。events.jsonl 未改动。`);

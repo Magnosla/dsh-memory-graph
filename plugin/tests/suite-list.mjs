@@ -1,4 +1,5 @@
-// 套件清单：selftest 与 mutate-check 共用，避免两处各写一份。
+// 套件清单：名字唯一出处是 lib/suite-names.mjs（文档 auto:suites 与这里读同一份）；
+// 本文件只负责把名字挂到模块上，不再维护第二份名单。
 import * as write from "./suites/write-selftest.mjs";
 import * as ledger from "./suites/ledger-selftest.mjs";
 import * as recall from "./suites/recall-selftest.mjs";
@@ -28,35 +29,48 @@ import * as grep_summary from "./suites/grep-summary-selftest.mjs";
 import * as release from "./suites/release-selftest.mjs";
 import * as p1 from "./suites/p1-selftest.mjs";
 import * as p4 from "./suites/p4-selftest.mjs";
+import { SUITE_NAMES } from "../lib/suite-names.mjs";
 
-export const SUITES = [
-  { name: "write", module: write },
-  { name: "ledger", module: ledger },
-  { name: "recall", module: recall },
-  { name: "relations", module: relations },
-  { name: "areas", module: areas },
-  { name: "usage", module: usage },
-  { name: "turnkind", module: turnkind },
-  { name: "host-boundary", module: host_boundary },
-  { name: "diary-write", module: diary_write },
-  { name: "tools", module: tools },
-  { name: "host-text", module: host_text },
-  { name: "status", module: status },
-  { name: "host-wiring", module: host_wiring },
-  { name: "guards", module: guards },
-  { name: "diary-cli", module: diary_cli },
-  { name: "write-guard", module: write_guard },
-  { name: "static-guards", module: static_guards },
-  { name: "messages", module: messages },
-  { name: "affected", module: affected },
-  { name: "gate", module: gate },
-  { name: "entry-surface", module: entry_surface },
-  { name: "protection", module: protection },
-  { name: "policy", module: policy },
-  { name: "recall-gate", module: recall_gate },
-  { name: "post-execute", module: post_execute },
-  { name: "grep-summary", module: grep_summary },
-  { name: "release", module: release },
-  { name: "p1", module: p1 },
-  { name: "p4", module: p4 },
-];
+// 名字 → 模块。键是名字把连字符换成下划线后的形态（host-boundary → host_boundary）。
+const MODULES = {
+  write,
+  ledger,
+  recall,
+  relations,
+  areas,
+  usage,
+  turnkind,
+  host_boundary,
+  diary_write,
+  tools,
+  host_text,
+  status,
+  host_wiring,
+  guards,
+  diary_cli,
+  write_guard,
+  static_guards,
+  messages,
+  affected,
+  gate,
+  entry_surface,
+  protection,
+  policy,
+  recall_gate,
+  post_execute,
+  grep_summary,
+  release,
+  p1,
+  p4,
+};
+
+export const SUITES = SUITE_NAMES.map((name) => {
+  const key = name.replace(/-/g, "_");
+  const module = MODULES[key];
+  if (module === undefined) throw new Error(`suite-list 缺少套件模块：${name}`);
+  return { name, module };
+});
+
+// 反向：模块表里有、名单里没有的键＝死条目（名字拼错或名单删漏）。
+const orphans = Object.keys(MODULES).filter((key) => !SUITE_NAMES.includes(key.replace(/_/g, "-")));
+if (orphans.length > 0) throw new Error(`suite-list 的模块表多出名单外的套件：${orphans.join("、")}`);

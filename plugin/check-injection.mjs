@@ -5,7 +5,7 @@
 import { join } from "node:path";
 import { apply } from "./index.js";
 import { MEMORY_DIR, DIARY_INDEX_PATH } from "./lib/paths.mjs";
-import { readManifest, readSource } from "./lib/inject-read.mjs";
+import { readManifest, readSource, budgetOf } from "./lib/inject-read.mjs";
 
 let section = "";
 const ctx = {
@@ -50,7 +50,8 @@ function budgetReport() {
   }));
   const known = files.filter((file) => file.chars !== null);
   const total = known.length === files.length ? known.reduce((sum, file) => sum + file.chars, 0) : null;
-  const budget = Number(manifest.budgetChars ?? manifest.budgetBytes) || null;
+  // 2026-12-05（B-2）：与注入器官共用 budgetOf；`?? null` 只把「没配」表示成 null，0 保持 0。
+  const budget = budgetOf(manifest) ?? null;
   return {
     budget,
     total,

@@ -19,6 +19,10 @@ export function createRetryGate({ windowMs = CONFIRM_WINDOW_MS, now = () => Date
      */
     confirmed(key) {
       const at = now();
+      // E-1（2026-12-05）：顺手清过期项——长驻进程里 seen 只增不减，每个被拒过的 key 留一条。
+      for (const [seenKey, seenAt] of seen) {
+        if (at - seenAt > windowMs) seen.delete(seenKey);
+      }
       const last = seen.get(key);
       if (last !== undefined && at - last <= windowMs) {
         seen.delete(key);

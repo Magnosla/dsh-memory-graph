@@ -25,7 +25,7 @@ export function pidAlive(pid) {
 
 /** 坏锁兜底：startedAt 缺失时用锁文件的 mtime，别让「活 pid + 坏锁」永久挂在 running。 */
 function lockAgeMs(path, lock, now) {
-  if (typeof lock.startedAt === "number") return now - lock.startedAt;
+  if (lock !== null && typeof lock.startedAt === "number") return now - lock.startedAt;
   try {
     return now - statSync(path).mtimeMs;
   } catch {
@@ -42,7 +42,13 @@ export function mutationInFlight(pluginDir, { now = Date.now(), alive = pidAlive
   const path = lockPathOf(pluginDir);
   if (!existsSync(path)) return { active: false };
   const lock = readLock(path);
-  if (lock === null) return { active: false };
+  if (lock === null) {
+    // D-4（2026-12-05）：坏锁不能当「没在跑」——半写/手改的锁正是锁失效的窗口。
+    // 只看年龄（mtime 兜底）：超过上限才忽略；否则 fail-closed（宁拒一次写，不让整轮变异作废）。
+    return lockAgeMs(path, null, now) > staleMs
+      ? { active: false, stale: true, lock: null }
+      : { active: true, lock: null, corrupt: true };
+  }
   if (lockAgeMs(path, lock, now) > staleMs) return { active: false, stale: true, lock };
   if (!alive(lock.pid)) return { active: false, stale: true, lock };
   return { active: true, lock };

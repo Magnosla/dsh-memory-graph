@@ -84,8 +84,11 @@ async function testLatestUserFromSession() {
     latestUserTextFromSession(agentOf([event("user/message", "前文"), event("assistant/message", "回答")])) === "前文",
   );
   check(
-    "最后一条 user 是空文本时回退到更早的非空",
-    latestUserTextFromSession(agentOf([event("user/message", "真实"), event("user/message", "   ")])) === "真实",
+    "最后一条 user 是空文本时不回退到上一轮（C-5）",
+    (() => {
+      const stale = latestUserTextFromSession(agentOf([event("user/message", "真实"), event("user/message", "   ")]));
+      return stale.trim() === "";
+    })(),
   );
   check("拿不到 session 给空串", latestUserTextFromSession({}) === "");
   check(

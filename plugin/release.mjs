@@ -13,6 +13,7 @@ import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { readText } from "./lib/text-io.mjs";
 import { insertRow } from "./lib/changelog.mjs";
 import { bumpLocaleVersion, bumpPackageVersion, compareVersions, validDate, validVersion } from "./lib/release.mjs";
+import { timedOut, UPGRADE_TIMEOUT_MS } from "./lib/verify/timeouts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -119,7 +120,16 @@ for (const locale of locales) {
 }
 writeChecked(logPath, nextLog, join(HERE, "backups", "atomic", "变更记录.md.bak"), logSha);
 
-const status = spawnSync(process.execPath, [join(HERE, "sync-docs.mjs")], { stdio: "inherit", cwd: HERE }).status ?? 1;
+const syncResult = spawnSync(process.execPath, [join(HERE, "sync-docs.mjs")], {
+  stdio: "inherit",
+  cwd: HERE,
+  timeout: UPGRADE_TIMEOUT_MS,
+});
+if (timedOut(syncResult)) {
+  console.error("sync-docs 超时：版本与变更记录已写；确认没被占用后重跑 sync-docs。");
+  process.exit(1);
+}
+const status = syncResult.status ?? 1;
 if (status !== 0) {
   console.error("sync-docs 失败：版本与变更记录已写；修好文档后再跑一次 sync-docs。");
   process.exit(1);

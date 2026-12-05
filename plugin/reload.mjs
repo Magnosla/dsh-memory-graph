@@ -10,7 +10,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readText } from "./lib/text-io.mjs";
-import { writeTextAtomic } from "./lib/atomic.mjs";
+import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { planReload, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
 import { treeHash } from "./lib/change-set.mjs";
 import { readBaseline } from "./lib/state-read.mjs";
@@ -46,6 +46,7 @@ if (baseline !== null && baseline.files !== null && typeof baseline.files === "o
   }
 }
 
+const patchSha = fileSha(patch);
 const plan = planReload(readText(patch), Date.now());
 if (!plan.ok) {
   console.error(`未重载：${plan.error}`);
@@ -58,7 +59,7 @@ if (plan.changed === false) {
 // 2026-12-05（6.2）：marker 的写入时刻就是门槛；写完等新实例写 loaded（≤10s）。
 // 等不到就明确报「插件不在运行」并 exit 2——这正是 2026-12-05 那次整场摘掉时看不见的盲区。
 const markerAt = Date.now();
-writeTextAtomic(patch, plan.after);
+writeTextAtomicChecked(patch, plan.after, patchSha);
 const activated = await waitForActivation({ root: MEMORY_DIR, sinceMs: markerAt });
 if (!activated.ok) {
   console.error(activationFailureLine(activated.state));

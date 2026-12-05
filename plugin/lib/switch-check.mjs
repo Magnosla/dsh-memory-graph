@@ -12,6 +12,7 @@ import { join, relative } from "node:path";
 import { readJson, readText } from "./text-io.mjs";
 import { sanitize } from "./policy-scan.mjs";
 import { GATED_DIRS } from "./layers.mjs";
+import { posixPath } from "./guard-path.mjs";
 
 const DOC_FILES = ["手册.md", "评审与设计.md", "协议.md"];
 const ENV_READ = /process\.env\.([A-Z][A-Z0-9_]*)|process\.env\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g;
@@ -42,7 +43,7 @@ function walk(dir) {
 function productionFiles(pluginDir) {
   const files = readdirSync(pluginDir).filter((name) => /\.(mjs|js)$/.test(name));
   for (const dir of GATED_DIRS) {
-    for (const abs of walk(join(pluginDir, dir))) files.push(relative(pluginDir, abs).replace(/\\/g, "/"));
+    for (const abs of walk(join(pluginDir, dir))) files.push(posixPath(relative(pluginDir, abs)));
   }
   return files.sort();
 }

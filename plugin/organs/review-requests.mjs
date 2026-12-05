@@ -1,7 +1,7 @@
 // 审阅请求器官：用户点一次「回顾」按钮 = 登记一条待处理请求；启动子代理即清账。
 // 2026-11-25 从 lib 搬入（待办 19）：状态与写盘归器官，lib 只准读。
 import { copyFileSync, existsSync } from "node:fs";
-import { writeTextAtomic } from "../lib/atomic.mjs";
+import { fileSha, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import { readText } from "../lib/text-io.mjs";
 import { localStamp } from "../lib/stamp.mjs";
 
@@ -18,8 +18,11 @@ function parse(raw) {
 export function createReviewRequests({ path, now = () => new Date().toISOString() }) {
   // 坏文件：门必须放行（否则连"清账"都写不进去，等于永久锁死），但必须留下可感知的信号。
   let broken = false;
+  // 读那一刻盘上的 sha：save 是「读入的整份 + 本次改动」的整份重写，写前要能发现别人改过。
+  let readSha = "absent";
 
   function read() {
+    readSha = fileSha(path);
     let raw;
     try {
       raw = readText(path);
@@ -55,7 +58,8 @@ export function createReviewRequests({ path, now = () => new Date().toISOString(
       }
     }
     // 2026-12-05（低10）：走原子写（同目录临时文件 → .bak → rename），半截文件不再可能。
-    writeTextAtomic(path, `${JSON.stringify({ requests }, null, 2)}\n`);
+    // 2026-12-05 收口：整份重写走 checked——读入之后别人清过账/加过请求，不能拿旧内容覆盖。
+    writeTextAtomicChecked(path, `${JSON.stringify({ requests }, null, 2)}\n`, readSha);
     broken = false; // 写一次就把坏文件修好
   }
 

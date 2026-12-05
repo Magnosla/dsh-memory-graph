@@ -10,6 +10,7 @@
 //
 // 纯函数、零 IO：文件由 lib/inject-read.mjs 读取后传入；数字常量来自 lib/limits.mjs。
 import { DEFAULT_BUDGET } from "./limits.mjs";
+import { posixPath } from "./guard-path.mjs";
 
 export const AUTHORITY_TITLE = "权威区（始终在场，不进图，不衰减）";
 
@@ -17,8 +18,16 @@ export const AUTHORITY_TITLE = "权威区（始终在场，不进图，不衰减
 export function missingText(label, path, reason = "") {
   // 2026-12-04：只写文件名不写绝对路径——入口基的哈希会随调用方给的 root 变，临时 root 让哈希恒不同；
   // 原因也拼进来（编码/权限），别把读失败一律说成「路径不对」。
-  const shown = String(path ?? "").replace(/\\/g, "/").split("/").pop() || "(未知路径)";
-  return `【${label}缺失】读不到 ${shown}${reason ? `（${reason}）` : ""}。规则不在上下文里，涉及边界时先停下确认。`;
+  // 2026-12-05（C-7）：原因里同样不能带路径（readText 的错误会把绝对路径拼进去），否则入口基哈希
+  // 仍会随 root 变——entrySurfaceChanged 恒 true，D 级改动永远退化成全量。
+  const shown = posixPath(path).split("/").pop() || "(未知路径)";
+  const detail = String(reason ?? "")
+    .split(String(path ?? ""))
+    .join("")
+    .replace(/['"]{2}/g, "")
+    .replace(/[（(]\s*[)）]/g, "")
+    .trim();
+  return `【${label}缺失】读不到 ${shown}${detail ? `（${detail}）` : ""}。规则不在上下文里，涉及边界时先停下确认。`;
 }
 
 function renderSource(source) {

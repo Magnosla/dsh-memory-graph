@@ -15,6 +15,8 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
   const steps = new Map();
   /** @type {Map<string, { session: number, turn: number }>} */
   const counts = new Map();
+  // 最近活跃的会话：turn-stopping 拿不到 id 时用它定位「当前会话」（C-4：不再结所有会话）。
+  let lastActiveSession = "";
 
   /** 长驻进程里这些 Map 只增不减：超过上限按插入序淘汰最旧的（活跃会话先跳过）。 */
   function prune(map, max, isActive) {
@@ -22,6 +24,7 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
   }
 
   function turnOf(sessionId) {
+    lastActiveSession = sessionId;
     let state = turns.get(sessionId);
     if (state === undefined) {
       // 2026-12-03 口径：cite 只记**最终集合**，引用与 miss 都在回合末结算（见 settle）。
@@ -51,6 +54,7 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
   }
 
   function stepOf(sessionId) {
+    lastActiveSession = sessionId;
     let state = steps.get(sessionId);
     if (state === undefined) {
       state = { turn: -1, step: -1, tools: new Set(), toolSteps: 0, diarySteps: 0 };
@@ -197,21 +201,33 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
    * 否则上一回合的召回会漏进下一回合的引用/未引用判断。
    */
   const lastTurn = new Map();
-  function rollTurn({ sessionId, turn }) {
+  async function rollTurn({ sessionId, turn }) {
     if (typeof sessionId !== "string" || sessionId.length === 0) return;
     const t = Number(turn) || 0;
     const prev = lastTurn.get(sessionId);
-    if (prev !== undefined && prev !== t) settleNow(sessionId);
+    if (prev !== undefined && prev !== t) {
+      // 2026-12-05（C-3）：兜底结算必须同时复位步计数并落盘——原先只 settleNow，
+      // 步数跨回合累加（下一回合第一步就显示上回合的步数），计数也要等下一次结构写才落。
+      settleNow(sessionId);
+      resetStep(sessionId);
+      try {
+        await ledger.flush();
+      } catch {
+        // 计数晚一点落盘不影响下一回合；下一次结构写会带上。
+      }
+    }
     lastTurn.set(sessionId, t);
     if (lastTurn.size > MAP_MAX) evictOldest(lastTurn, MAP_MAX);
   }
 
   /**
    * 兜底：turn-stopping 拿不到会话 id 时，回合边界就丢了，上一回合的池子会漏进下一回合（M-4）。
-   * 此时把跟踪中的会话一并结掉——宁可多结一次，也不要让状态行报上一回合的「召回 N 条」。
+   * 只结**最近活跃**的那个会话（2026-12-05 C-4）：原先遍历 turns 会把并行会话的池子也提前
+   * 结算成 miss/cite——那是在替别的会话做判断。
    */
   async function settleAll() {
-    for (const sessionId of [...turns.keys()]) await settle({ sessionId });
+    if (lastActiveSession === "") return;
+    await settle({ sessionId: lastActiveSession });
   }
 
   /** 本回合落盘一条：状态行的"本次运行已落盘 N 条"由此而来。 */

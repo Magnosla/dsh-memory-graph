@@ -79,7 +79,17 @@ export function checkRefs(entries) {
       reportSection(entry, text, match.index, docOf(match[1]), match[2]);
     }
     for (const match of text.matchAll(D_RE)) {
-      reportDecision(entry, text, match.index, docOf(match[1]), match[2]);
+      const target = docOf(match[1]);
+      reportDecision(entry, text, match.index, target, match[2]);
+      // E-9（2026-12-05）：同一列表里的后续编号也要核（`架构 D11、D12` 原先只看 D11）。
+      let tail = text.slice(match.index + match[0].length);
+      let base = match.index + match[0].length;
+      let more;
+      while ((more = /^[\s、,，和与/]+D(\d+)/.exec(tail)) !== null) {
+        reportDecision(entry, text, base, target, more[1]);
+        base += more[0].length;
+        tail = tail.slice(more[0].length);
+      }
     }
     if (!isDoc) continue; // 代码里不写「本文件 §N」：没有同文档语境
 

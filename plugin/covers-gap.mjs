@@ -6,6 +6,7 @@ import { readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SUITES } from "./tests/suite-list.mjs";
+import { posixPath } from "./lib/guard-path.mjs";
 
 const PLUGIN = dirname(fileURLToPath(import.meta.url));
 const STRICT = process.argv.includes("--strict");
@@ -19,6 +20,7 @@ const EXEMPT = new Map([
   ["sync-docs.mjs", "文档同步；由 guards 的「文档漂移时 sync-docs 报出漂移」经 CLI 覆盖"],
   ["release.mjs", "发版 CLI；判定在 lib/release.mjs，发版时实跑"],
   ["lib/doc-sync.mjs", "同上：CLI 是薄壳，判定逻辑由 guards 的文档同步断言经 CLI 覆盖"],
+  ["lib/suite-names.mjs", "套件名单数据；doc-sync 与 tests/suite-list.mjs 共用，文档 auto:suites 由它生成"],
   ["migrate.mjs", "一次性迁移脚本；执行前 dry-run 对账"],
   ["check-injection.mjs", "诊断工具；无契约断言"],
   ["graph-report.mjs", "分析工具；无契约断言"],
@@ -40,7 +42,7 @@ function walk(dir, out = []) {
     }
     if (!/\.(?:mjs|js)$/.test(entry.name)) continue;
     if (entry.name.includes(".bak")) continue;
-    out.push(relative(PLUGIN, join(dir, entry.name)).replace(/\\/g, "/"));
+    out.push(posixPath(relative(PLUGIN, join(dir, entry.name))));
   }
   return out;
 }

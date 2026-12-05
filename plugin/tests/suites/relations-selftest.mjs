@@ -73,6 +73,21 @@ async function testGraphStructure() {
       capped.hiddenByLimit === undefined && capped.hiddenNeighbors !== undefined,
       JSON.stringify(Object.keys(capped)),
     );
+    // 2026-12-05：域层不再夹取。非法值只能由工具层硬拒，不能静默变成 1/10。
+    for (const [name, args, needle] of [
+      ["expand：depth 0 硬拒而不是夹成 1", { id: a.id, depth: 0 }, "depth"],
+      ["expand：depth 越界硬拒而不是夹成上限", { id: a.id, depth: 3 }, "depth"],
+      ["expand：limit 0 硬拒而不是夹成 1", { id: a.id, limit: 0 }, "limit"],
+      ["expand：limit 越界硬拒而不是夹成上限", { id: a.id, limit: 21 }, "limit"],
+    ]) {
+      let message = "";
+      try {
+        await h.call("memory_expand", args);
+      } catch (error) {
+        message = String(error?.message ?? error);
+      }
+      check(name, message.includes(needle), message || "没有报错（参数被接受了）");
+    }
     const filtered = await h.call("memory_expand", { id: a.id, types: ["contradicts"] });
     check("types 过滤生效", filtered.nodes.length === 1 && filtered.nodes[0].id === c.id);
 

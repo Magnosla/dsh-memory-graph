@@ -32,9 +32,22 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
     if (Date.now() - rulesCache.at < FILE_CACHE_MS) return rulesCache.value;
     let value = DEFAULT_RULES;
     try {
-      value = normalizeRules(readJson(rulesPath));
-    } catch {
-      // 规则文件缺失/坏掉就用缺省；分类只是提示，不能因此挡住回合。
+      const parsed = readJson(rulesPath);
+      value = normalizeRules(parsed);
+      // E-12（2026-12-05）：合法 JSON 但一条可用规则都没有时，normalizeRules 静默退回内置；
+      // 这里补一句原因，状态行才看得见「规则文件坏了」。
+      const declared = Array.isArray(parsed?.kinds) ? parsed.kinds.length : 0;
+      if (value.fallback === "" && declared === 0) {
+        value = { ...value, fallback: "turn-kind.json 没有 kinds（或形状不对），已回退内置规则" };
+      }
+    } catch (error) {
+      // 文件不存在是正常情形（用内置）；存在却读不了/不是 JSON 要说出来，不能静默。
+      if (error?.code !== "ENOENT") {
+        value = {
+          ...DEFAULT_RULES,
+          fallback: `turn-kind.json 读不到（${String(error?.message ?? error).slice(0, 80)}），已回退内置规则`,
+        };
+      }
     }
     rulesCache = { at: Date.now(), value };
     return value;

@@ -7,9 +7,7 @@
 import { LINK_TYPES, LINK_ORDER, linkEndpointProblem } from "../lib/links.mjs";
 import {
   EXPAND_DEPTH_DEFAULT,
-  EXPAND_DEPTH_MAX,
   EXPAND_LIMIT_DEFAULT,
-  EXPAND_LIMIT_MAX,
   SUGGEST_LIMIT_DEFAULT,
   SUGGEST_LIMIT_MAX,
 } from "../lib/limits.mjs";
@@ -159,10 +157,10 @@ export function createRelations({ ledger, recall }) {
       const id = String(args.id ?? "").trim();
       const root = ledger.get(id);
       if (root === undefined) throw new Error(`没有这个 id：${id || "(空)"}`);
-      const rawDepth = Number(args.depth);
-      const rawLimit = Number(args.limit);
-      const depth = Math.max(EXPAND_DEPTH_DEFAULT, Math.min(EXPAND_DEPTH_MAX, Number.isFinite(rawDepth) ? Math.floor(rawDepth) : EXPAND_DEPTH_DEFAULT));
-      const limit = Math.max(1, Math.min(EXPAND_LIMIT_MAX, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : EXPAND_LIMIT_DEFAULT));
+      // 工具层（tools/relations.mjs）已经硬拒非整数/越界；域层信任适配器，不再夹取。
+      // 夹取会把 depth:0 / limit:0 静默变成 1，调用方以为参数生效了（2026-12-05 收口）。
+      const depth = args.depth === undefined ? EXPAND_DEPTH_DEFAULT : args.depth;
+      const limit = args.limit === undefined ? EXPAND_LIMIT_DEFAULT : args.limit;
       // 2026-12-03（M198）：types 的数组形状在 tools/relations.mjs 适配器已校验；这里不再重复。
       // 成员是否合法仍在这里查（适配器不认 LINK_TYPES）。
       const unknownTypes = Array.isArray(args.types)
@@ -187,11 +185,13 @@ export function createRelations({ ledger, recall }) {
       let frontier = [id];
       for (let hop = 1; hop <= depth; hop += 1) {
         const next = [];
+        // E-3（2026-12-05）：邻居先跨来源汇总再排序——原先每个来源各自排序后直接拼接，
+        // depth=2 的行序取决于 frontier 的遍历顺序，不是链接类型的全局序。
+        const steps = [];
         for (const from of frontier) {
           // 起点的每一层都走 ledger.get：压实之后，邻域里的归档块也要能当节点走。
           const node = ledger.get(from);
           if (node === undefined) continue;
-          const steps = [];
           for (const edge of Array.isArray(node.edges) ? node.edges : []) {
             const type = String(edge?.type ?? "related_to");
             // 取代链不进遍历：它是出身，不是邻域。被取代节点不在召回池（domains/recall.mjs:33
@@ -208,7 +208,7 @@ export function createRelations({ ledger, recall }) {
               }
               continue;
             }
-            steps.push({ dir: "out", other, type, note: String(edge.note ?? ""), dead });
+            steps.push({ dir: "out", other, type, note: String(edge.note ?? ""), dead, from });
           }
           for (const edge of ledger.incoming(from)) {
             if (only !== null && !only.has(edge.type)) continue;
@@ -219,39 +219,39 @@ export function createRelations({ ledger, recall }) {
               }
               continue;
             }
-            steps.push({ dir: "in", other: edge.from, type: edge.type, note: edge.note, dead: edge.dead });
+            steps.push({ dir: "in", other: edge.from, type: edge.type, note: edge.note, dead: edge.dead, from });
           }
-          steps.sort(
-            (a, b) => (LINK_ORDER[a.type] ?? 9) - (LINK_ORDER[b.type] ?? 9) || a.other.localeCompare(b.other),
-          );
-          for (const step of steps) {
-            if (seen.has(step.other) || ledger.get(step.other) === undefined) continue;
-            if (rows.length >= limit) {
-              // 到上限就只计数、不再并入：剩下的已经算"看得见但没给"。
-              // 同一节点可能从多条路径到达，按 id 去重，别把"另有 N 条"数大。
-              if (!hiddenSeen.has(step.other)) {
-                hiddenSeen.add(step.other);
-                hidden += 1;
-              }
-              continue;
+        }
+        steps.sort(
+          (a, b) => (LINK_ORDER[a.type] ?? 9) - (LINK_ORDER[b.type] ?? 9) || a.other.localeCompare(b.other),
+        );
+        for (const step of steps) {
+          if (seen.has(step.other) || ledger.get(step.other) === undefined) continue;
+          if (rows.length >= limit) {
+            // 到上限就只计数、不再并入：剩下的已经算"看得见但没给"。
+            // 同一节点可能从多条路径到达，按 id 去重，别把"另有 N 条"数大。
+            if (!hiddenSeen.has(step.other)) {
+              hiddenSeen.add(step.other);
+              hidden += 1;
             }
-            seen.add(step.other);
-            const other = ledger.get(step.other);
-            rows.push({
-              id: String(other.id),
-              key: String(other.key ?? "(无标题)"),
-              kind: String(other.kind ?? "unclassified"),
-              status: String(other.status ?? "active"),
-              summary: String(other.summary ?? ""),
-              hop,
-              dir: step.dir,
-              via: String(from),
-              type: step.type,
-              note: step.note,
-              dead: step.dead === true,
-            });
-            if (hop < depth) next.push(other.id);
+            continue;
           }
+          seen.add(step.other);
+          const other = ledger.get(step.other);
+          rows.push({
+            id: String(other.id),
+            key: String(other.key ?? "(无标题)"),
+            kind: String(other.kind ?? "unclassified"),
+            status: String(other.status ?? "active"),
+            summary: String(other.summary ?? ""),
+            hop,
+            dir: step.dir,
+            via: String(step.from),
+            type: step.type,
+            note: step.note,
+            dead: step.dead === true,
+          });
+          if (hop < depth) next.push(other.id);
         }
         frontier = next;
       }

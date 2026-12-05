@@ -27,6 +27,17 @@ export function capOf(entry) {
   return n;
 }
 
+/**
+ * 总预算：budgetChars 为准，兼容旧键 budgetBytes（2026-12-05 B-2：注入器官与体检各写过一份，
+ * 体检用 `|| null` 会把 0 吞掉，两处口径不一致）。
+ * 缺省/空串 → undefined；0 与负数原样返回，由 lib/inject.mjs 判它不合法（别在这里兜回默认值）。
+ */
+export function budgetOf(manifest) {
+  const raw = manifest?.budgetChars ?? manifest?.budgetBytes;
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  return Number(raw);
+}
+
 /** 读清单。ok=false 表示读不到（缺失提示由调用方决定怎么表达）。 */
 export function readManifest(manifestPath) {
   try {

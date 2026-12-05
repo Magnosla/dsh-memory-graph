@@ -17,7 +17,7 @@
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { bytesSha, fileSha, textSha, writeTextAtomic, writeTextAtomicChecked } from "../lib/atomic.mjs";
+import { bytesSha, fileSha, textSha, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import { decodeUtf8, readBytes, readText } from "../lib/text-io.mjs";
 import { LOCK_STALE_MS } from "../lib/mutation-lock.mjs";
 import { KEY_MAX } from "../lib/limits.mjs";
@@ -65,7 +65,6 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   // 「丢失必留痕」对结构写与计数写是同一条承诺。
   let counterSkips = 0;
   let writeBackFailed = false;
-  let pendingRewrite = false;
   let badStatus = 0;
   let danglingEdges = 0;
   let danglingReplaces = 0;
@@ -103,12 +102,17 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     // 不再整图 strict：盘上已有一条旧坏节点时，整图 strict 会让所有写永久失败（锁死）。
     // 写入口严在「这一次写进来的节点」上（见 applyOperation 的 validateNode），2026-12-02。
     const text = serializeGraph(snapshot());
-    // pendingRewrite 原先走 writeTextAtomic({backup:false})：无 sha、无备份的整份覆盖，
-    // 内存最陈旧的时候反而最不受保护。现在照常 checked——盘上若已被别的会话写好，抛 STALE，
-    // 由 mutate 走「重载 + 重放」，不拿 .bak 基底覆盖别人的提交。
-    pendingRewrite = false;
+    // 历史（N-1）：曾有一条无 sha、无备份的整份覆盖（pendingRewrite），内存最陈旧时反而最不受保护。
+    // 现在一律 checked——盘上若已被别的会话写好，抛 STALE，由 mutate 走「重载 + 重放」，不拿 .bak 基底覆盖别人的提交。
     writeTextAtomicChecked(graphPath, text, loadedSha);
     const written = fileSha(graphPath);
+    // C-8（2026-12-05）：读不回来/不存在是「验证失败」，不是「内容不等」——原先会落进下面的
+    // 毫秒竞态分支，报成 WRITE_LOST（说「被别的进程覆盖」），把文件占用误诊成并发丢失。
+    if (written === "unreadable" || written === "absent") {
+      throw new Error(
+        `结构写落盘后读不回来（${written}）：无法确认这次写入，文件可能被占用；确认后重试。`,
+      );
+    }
     // 双进程毫秒竞态：两边都过了 sha 校验、后写的覆盖先写的。没有锁就挡不住，但**必须留痕**，
     // 否则那一次结构写就是无声丢失（M-3）。发现不等就重载成磁盘现状并报出去，让调用方重试。
     if (written !== textSha(text)) {
@@ -121,8 +125,25 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     loadedSha = written;
   }
 
+  /** E-7（2026-12-05）：续期写权——每次成功结构写后把 owner 的 startedAt 刷成现在。
+   *  读端用「心跳年龄」判活写者，pid 被复用时旧文件不会一直挡到两小时。 */
+  function touchOwner() {
+    if (ownerToken === "") return;
+    try {
+      writeTextAtomicChecked(
+        ownerPath,
+        `${JSON.stringify({ pid: process.pid, token: ownerToken, startedAt: now() })}\n`,
+        fileSha(ownerPath),
+        { backup: false },
+      );
+    } catch {
+      // 续期失败不影响这次写入；下一次结构写前的 owner 校验会按接管处理。
+    }
+  }
+
   function persist() {
     writeGraphChecked();
+    touchOwner();
     countersDirty = false;
     // 主文件已成功提交，恢复警告不再常驻。
     recoveredFromBak = false;
@@ -132,7 +153,10 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   // 单写 owner（2026-12-04，审计·批 3）：两个 DSH 会话同时写同一个 data 目录时，sha 校验只挡得住
   // 「读入后被改过」，挡不住两边都通过校验、再先后 rename 的窗口。写权记在 `<data>/graph.owner`：
   // { pid, token, startedAt }。结构写前校验：活着的是别人 → 显式拒绝（不是静默重试）；死 pid → 接管。
+  // 2026-12-05（E-7）：startedAt 是「最近一次写权确认」——每次成功结构写后续期（心跳）。
+  // 活 pid 但心跳超过 OWNER_HEARTBEAT_MS 也接管：pid 被系统复用时，旧文件不会因此占库两小时。
   // 它不是 OS 锁——认领与 rename 之间仍有毫秒窗口，兜底仍是 sha 校验 + 写后回读（WRITE_LOST 留痕）。
+  const OWNER_HEARTBEAT_MS = 10 * 60 * 1000;
   function readOwner() {
     try {
       const data = JSON.parse(readText(ownerPath));
@@ -146,7 +170,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
 
   function ownerBusyError(owner) {
     const error = new Error(
-      `另一个 DSH 会话正在写这个记忆库（pid ${owner.pid}，起于 ${owner.startedAt || "未知"}）：本次写入没有执行。` +
+      `另一个 DSH 会话正在写这个记忆库（pid ${owner.pid}，最近一次写于 ${owner.startedAt || "未知"}）：本次写入没有执行。` +
         "同一个库同一时间只允许一个写者——等那个会话结束（或关掉它）再写。读取与检索不受影响。",
     );
     error.code = "OWNER_BUSY";
@@ -173,14 +197,14 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       current !== null &&
       current.pid !== process.pid &&
       isAlive(current.pid) &&
-      ownerAgeMs(current) <= LOCK_STALE_MS
+      ownerAgeMs(current) <= OWNER_HEARTBEAT_MS
     ) {
       throw ownerBusyError(current);
     }
     // 没有 owner、owner 的进程已死、或本进程的新实例（重载/重新 apply）：接管。
     // 不能信旧内存——上一个写者可能刚写过后就死了，调用方认领后必须重载。
     const token = randomUUID();
-    writeTextAtomic(ownerPath, `${JSON.stringify({ pid: process.pid, token, startedAt: now() })}\n`, {
+    writeTextAtomicChecked(ownerPath, `${JSON.stringify({ pid: process.pid, token, startedAt: now() })}\n`, fileSha(ownerPath), {
       backup: false,
     });
     const back = readOwner();
@@ -284,7 +308,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
         loaded = true;
         let wroteBack = false;
         try {
-          writeTextAtomic(graphPath, serializeGraph(snapshot()), { backup: false });
+          writeTextAtomicChecked(graphPath, serializeGraph(snapshot()), fileSha(graphPath), { backup: false });
           wroteBack = true;
         } catch {
           // 写不回去就保持警告，交给下一次结构写；但要留痕（M-3：失败必留痕）。
@@ -292,8 +316,9 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
         }
         // 基准只能是「磁盘现在这份」；写回失败时主文件仍是坏的——此时不能再拿它的 sha 当基准，
         // 否则下一次写会以「相符」放行，把坏主文件顶进唯一好的 .bak（2026-12-02，L-8）。
+        // C-9（2026-12-05）：原先这里置 pendingRewrite，但该变量已无读者（N-1 后统一走 sha 校验，
+        // 「无备份覆盖」路径已撤）；现在只留事实：下一次结构写以磁盘 sha 为基准再试。
         if (wroteBack) loadedSha = fileSha(graphPath);
-        else pendingRewrite = true;
         return;
       } catch {
         loadError = "GRAPH_CORRUPT";
@@ -690,7 +715,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     if (counterSkips > 0) {
       problems.push(`${counterSkips} 次计数落盘被跳过（写权在别的会话，或刚接管）——那几次 cite/miss/touch 没有落盘`);
     }
-    if (writeBackFailed) problems.push("从 .bak 恢复后写回主文件失败：主文件仍是坏副本，下一次结构写会再试，别重启前手改");
+    if (writeBackFailed) problems.push("从 .bak 恢复后写回主文件失败：主文件仍是坏副本，下一次结构写会以磁盘 sha 为基准再试，别在修好前手改");
     if (notifyError.length > 0) problems.push(`落盘通知回调失败（${notifyError}）`);
     let broken = 0;
     for (const node of nodes.values()) {

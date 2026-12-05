@@ -57,8 +57,13 @@ export function checkDocs(entries) {
       if (LABEL_RE.test(line)) errors.push(`${rel}:${at + 1} 含「最后更新」或「最后修改」`);
     });
     if (rel === "评审与设计.md") {
-      const cut = text.indexOf("\n## 一、");
-      if (cut >= 0 && /\d{4}-\d{2}-\d{2}/.test(text.slice(cut))) errors.push(`${rel}：§零 之外有日期`);
+      // E-10（2026-12-05）：锚点按行首匹配；找不到时日期检查不能整条静默失效，要直接报。
+      const anchor = /^##\s*一、/m.exec(text);
+      if (anchor === null) {
+        errors.push(`${rel}：找不到「## 一、」锚点，§零 之外的日期检查无法执行`);
+      } else if (/\d{4}-\d{2}-\d{2}/.test(text.slice(anchor.index))) {
+        errors.push(`${rel}：§零 之外有日期`);
+      }
       if (/^\s*- \[ \]/m.test(text)) errors.push(`${rel}：有待办勾选`);
       if (/^#{2,}\s.*开放/m.test(text)) errors.push(`${rel}：标题含「开放」`);
     }

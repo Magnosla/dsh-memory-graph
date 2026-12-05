@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 相对导入合规：这些是文件路径，不是包；零依赖约束只是不许 import "@deepseek-ai/*"。
 // 盘上只有一个 graph.json（节点记录）；节点模型在 lib/model.mjs，读写在 organs/ledger.mjs。
@@ -51,8 +51,6 @@ const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_VERSION = pluginVersion(PLUGIN_DIR);
 // 运行期文件只在加载时算一次：状态行每步都问「代码是否比实例新」，不能每步读全树源文件。
 const RUNTIME_FILES = runtimeFiles(PLUGIN_DIR);
-// 本实例的加载时间：与磁盘代码 mtime 对照，用来发现「改了没重载」。
-const LOADED_AT = Date.now();
 
 /** UTC 的 ISO 时间（节点 ts 与计数 lastUsed 用）。日记的 localIso 是本地偏移，勿合并。 */
 function utcIso() {
@@ -94,6 +92,9 @@ export function apply(ctx, config) {
 }
 
 function applyPlugin(ctx, config) {
+  // 本实例的加载时间：在 apply 内取一次（2026-12-05 B-5）。原先放在模块级——模块只 import 一次，
+  // 重载后沿用首次导入的时间，staleCodeLine 会把旧实例的年龄一直报下去。
+  const LOADED_AT = Date.now();
   // 维护工具默认不注册：memory_restore 只在 config.maintenance=true 时挂上，
   // 平时不占每轮的工具 schema（见 cordis.patch.yml 的注释）。
   const MAINTENANCE = config?.maintenance === true;
@@ -120,10 +121,15 @@ function applyPlugin(ctx, config) {
   // 漂了、地图漏了/多了，就在状态行说出来并点名该跑的命令；文档不在（插件副本、临时库）静默跳过。
   // 文档路径默认按数据目录算；check-injection 用 config.docPath 指到不存在的位置，插件加载本身已是只读。
   const docPath = String(config?.docPath ?? join(root, "..", "..", "手册.md"));
+  // 现场手册 vs 副本（C-11）：只有现场手册才把数据根显式交给 doc-sync——副本（测试/临时树）
+  // 旁边没有 data/ 是正常的，不该被当成「区表算不出」。
+  const isLiveDoc = resolve(docPath) === resolve(join(PLUGIN_DIR, "..", "手册.md"));
   const docSync = createDocSync({
     pluginDir: PLUGIN_DIR,
     docPath,
     fileMapPath: config?.fileMapPath ? String(config.fileMapPath) : undefined,
+    // 数据根显式给（A-2）：文档在 记忆系统\，数据在 记忆系统\data\；搬迁/配置 root 时 docPath 旁边不一定有 data/。
+    dataRoot: isLiveDoc ? dirname(root) : undefined,
   });
   let docWarn = "";
   try {
@@ -203,7 +209,11 @@ function applyPlugin(ctx, config) {
   ledger.onAppend(invalidateSmoke);
   ledger.onReload(invalidateSmoke);
   function smokeLine() {
+    const wasLoaded = ledger.loaded;
     load();
+    // E-6（2026-12-05）：由「读不到」转成「读到了」时丢掉旧的失败结果，
+    // 否则状态行会一直报冒烟失败，直到下一次结构写或重载。
+    if (!wasLoaded && ledger.loaded) invalidateSmoke();
     if (smokeCache === null) smokeCache = recall.smoke();
     return smokeCache;
   }
@@ -282,7 +292,8 @@ function applyPlugin(ctx, config) {
   ctx.on("agent/pre-step", async (payload, next) => {
     try {
       // 宿主没送 turn-stopping 时兜底：进新回合先结掉上一回合（M-4 同类，2026-12-03）。
-      usage.rollTurn({ sessionId: sessionIdOf(payload?.agent), turn: payload?.turn });
+      // C-3（2026-12-05）：rollTurn 现在同时复位步计数并 flush，必须等它结束再进 observeStep。
+      await usage.rollTurn({ sessionId: sessionIdOf(payload?.agent), turn: payload?.turn });
     } catch {
       // 补结算失败不能挡住回合。
     }
@@ -542,11 +553,8 @@ function applyPlugin(ctx, config) {
     // 名单的唯一出处是 lib/tool-face.mjs；这里按名单注册，creator 表必须与名单严格对齐。
     // 对不上就加载失败：不让「加了工具但没进名单」悄悄变成 doc-sync 眼里的常驻工具（2026-11-30）。
     const maintenance = maintenanceNames();
-    const creators = {
-      memory_restore: areaTools.restore,
-      memory_set_area: areaTools.setArea,
-      memory_retitle: areaTools.retitle,
-    };
+    // 公共名从工具对象自身取（createAreaTools 的返回不再重抄名字）；名单出处仍是 TOOL_FACE。
+    const creators = Object.fromEntries(areaTools.maintenance.map((tool) => [tool.name, tool]));
     const unlisted = Object.keys(creators).filter((name) => !maintenance.includes(name));
     const unimplemented = maintenance.filter((name) => creators[name] === undefined);
     if (unlisted.length > 0 || unimplemented.length > 0) {
@@ -563,7 +571,7 @@ function applyPlugin(ctx, config) {
 
   registerTool(createTestTool({ defineTool, ledger, write }));
 
-  registerTool(areaTools.area);
+  registerTool(areaTools.resident);
 
   // 日记是私记层：只由我在正式回答前写，不问用户、不进回答、不计入记忆状态行。
   registerTool(

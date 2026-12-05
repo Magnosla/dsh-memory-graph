@@ -74,6 +74,15 @@ export async function run() {
     const { apply } = await import(pathToFileURL(entryPath).href);
     const real = captureEntrySurface(apply, root);
     check("真实 index.js 的基非空", real.length > 10 && real.includes("memory_search"), real.slice(0, 80));
+    // C-7（2026-12-05）：入口基不能随 root 变——缺失提示的原因里曾带绝对路径，
+    // 临时 root 让 entrySurfaceChanged 恒 true，D 级改动永远退化成全量。
+    const root2 = mkdtempSync(join(tmpdir(), "memory-entry-2-"));
+    try {
+      const real2 = captureEntrySurface(apply, root2);
+      check("入口基不随 root 变化（C-7）", hashSurface(real) === hashSurface(real2), "");
+    } finally {
+      rmSync(root2, { recursive: true, force: true });
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { setShowOk, tally } from "./harness.mjs";
 import { SUITES } from "./suite-list.mjs";
 import { summarizeSuites } from "../lib/verify/report.mjs";
+import { posixPath } from "../lib/guard-path.mjs";
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -105,7 +106,7 @@ if (onlyArg !== undefined) {
     process.exit(2);
   }
 } else if (changedArg !== undefined) {
-  const changed = changedArg.slice("--changed=".length).replace(/\\/g, "/");
+  const changed = posixPath(changedArg.slice("--changed=".length));
   if (changed === "diary.mjs") {
     console.error("提示：diary.mjs 由 diary-selftest/diary-mutate 覆盖；主套件不测它。");
   }

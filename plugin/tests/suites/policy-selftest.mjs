@@ -291,6 +291,13 @@ export async function run() {
     findNetImports([{ rel: "g4.mjs", src: dynamicImport }]).length === 1,
     JSON.stringify(findNetImports([{ rel: "g4.mjs", src: dynamicImport }])),
   );
+  // D-2（2026-12-05）：动态 import 的模板字面量写法（import(`node:http`)）也要检出。
+  const dynamicTemplate = "const m = await import(`node:http`);\n";
+  check(
+    "动态 import 的模板字面量被检出（D-2）",
+    findNetImports([{ rel: "g5.mjs", src: dynamicTemplate }]).length === 1,
+    JSON.stringify(findNetImports([{ rel: "g5.mjs", src: dynamicTemplate }])),
+  );
   const files = [
     ...readdirSync(PLUGIN).filter((name) => name.endsWith(".mjs")),
     ...["lib", "organs", "tools", "wire"].flatMap((dir) =>
@@ -486,7 +493,7 @@ export async function run() {
   const quotedBold = checkDocs([{ rel: "手册.md", text: "> **最后更新**：2026-12-01\n" }]);
   check("文档策略能抓住引用里加粗的最后更新时间", quotedBold.errors.length === 1, JSON.stringify(quotedBold));
 
-  const over = checkDocs([{ rel: "评审与设计.md", text: "x\n".repeat(REVIEW_MAX_LINES + 1) }]);
+  const over = checkDocs([{ rel: "评审与设计.md", text: "## 一、\n" + "x\n".repeat(REVIEW_MAX_LINES + 1) }]);
   check(
     "文档超过上限只告警不报错",
     over.errors.length === 0 && over.warnings.length === 1 && over.warnings[0].includes("行数"),
@@ -499,6 +506,15 @@ export async function run() {
   // 8. 评审的结构规则：日期只在 §零、无勾选、无「开放」标题。
   const dated = checkDocs([{ rel: "评审与设计.md", text: "## 零、x\n2026-11-11\n\n## 一、y\n2026-11-21\n" }]);
   check("评审 §零 之外没有日期", dated.errors.some((p) => p.includes("日期")), dated.errors.join("；"));
+  // E-10（2026-12-05）：缺「## 一、」锚点不能整条日期检查静默失效。
+  const noAnchor = checkDocs([{ rel: "评审与设计.md", text: "没有锚点的正文\n" }]);
+  check("评审缺 §一 锚点时报错（E-10）", noAnchor.errors.some((p) => p.includes("锚点")), JSON.stringify(noAnchor));
+  // E-9（2026-12-05）：`架构 D11、D12` 的后续编号也要核，不能只看第一个。
+  const followOn = checkRefs([
+    { rel: "架构.md", text: "## 一、x\n**D11 决策甲**\n" },
+    { rel: "手册.md", text: "架构 D11、D12\n" },
+  ]);
+  check("同一列表里的后续 D 号也核（E-9）", followOn.some((p) => p.includes("D12")), followOn.join("；"));
 
   const checked = checkDocs([{ rel: "评审与设计.md", text: "- [ ] 待办\n" }]);
   check("评审没有待办勾选", checked.errors.some((p) => p.includes("勾选")), checked.errors.join("；"));

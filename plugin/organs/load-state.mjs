@@ -3,7 +3,7 @@
 // 为什么需要（2026-12-05）：一次热重载把插件整场摘掉——激活失败不回滚、warn 只进宿主 console，
 // 插件侧唯一能堵的盲区是「重载后自检」：新实例写 loaded，触发方（gate / reload）等不到就报
 // 「插件不在运行」。import 阶段失败跑不到 apply，是已知边界（靠宿主 console）。
-import { writeTextAtomic } from "../lib/atomic.mjs";
+import { fileSha, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import { loadStatePath, readLoadState, waitForActivation } from "../lib/load-state.mjs";
 
 /**
@@ -12,8 +12,9 @@ import { loadStatePath, readLoadState, waitForActivation } from "../lib/load-sta
  */
 export function createLoadState({ root }) {
   function write(state) {
+    const path = loadStatePath(root);
     try {
-      writeTextAtomic(loadStatePath(root), `${JSON.stringify(state)}\n`, { backup: false });
+      writeTextAtomicChecked(path, `${JSON.stringify(state)}\n`, fileSha(path), { backup: false });
     } catch {
       // 数据目录只读/被占：加载本身已经失败或已成功，这里不让它再抛一次。
     }

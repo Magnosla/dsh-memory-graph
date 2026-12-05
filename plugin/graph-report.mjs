@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseGraph } from "./lib/graph-file.mjs";
 import { MEMORY_DIR } from "./lib/paths.mjs";
+import { posixPath } from "./lib/guard-path.mjs";
 
 // 2026-12-05（低16）：入口兜底——一行诊断 + exit 1，别让未捕获异常吐一整段栈（也遮住真正的失败原因）。
 process.on("uncaughtException", (error) => {
@@ -13,10 +14,10 @@ process.on("uncaughtException", (error) => {
 });
 
 const here = dirname(fileURLToPath(import.meta.url));
-const ROOT = String(process.argv[2] ?? MEMORY_DIR).replace(/\\/g, "/");
+const ROOT = posixPath(process.argv[2] ?? MEMORY_DIR);
 const G = `${ROOT}/graph.json`;
 const SEED = `${ROOT}/areas.json`;
-const OUT = String(process.argv[3] ?? join(here, "..", "..", "tmp", "记忆图快照.md")).replace(/\\/g, "/");
+const OUT = posixPath(process.argv[3] ?? join(here, "..", "..", "tmp", "记忆图快照.md"));
 
 const data = parseGraph(readText(G));
 const nodes = new Map(data.nodes.map((node) => [String(node.id), node]));

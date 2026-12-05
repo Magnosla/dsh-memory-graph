@@ -494,11 +494,39 @@ async function testIntakeWarnings() {
   check("intake：警告不阻止落盘", appended.length === 1 && out.status === "created", JSON.stringify(appended.length));
 }
 
+async function testJsonBodyHidden() {
+  // C-2（2026-12-05）：美化过的单个 JSON 也要按原始数据拒收——逐行 parse 曾把它放行。
+  const root = freshRoot("json-body");
+  try {
+    const h = makeHarness(root);
+    let error = null;
+    try {
+      await h.call("memory_write", {
+        kind: "fact",
+        key: "美化 JSON 正文",
+        summary: "整段 JSON 也要藏",
+        body: '{\n  "a": 1\n}',
+        provenance: "doc",
+      });
+    } catch (thrown) {
+      error = thrown;
+    }
+    check(
+      "美化过的单个 JSON 被拒（C-2）",
+      error !== null && /散文/.test(String(error.message)),
+      String(error?.message ?? "没有报错"),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export const covers = ["domains/intake.mjs", "tools/read.mjs", "tools/write.mjs"];
 
 export async function run() {
   await runEach([
     ["testIntakeWarnings", testIntakeWarnings],
+    ["testJsonBodyHidden", testJsonBodyHidden],
     ["testSupersede", testSupersede],
     ["testLessonTesting", testLessonTesting],
     ["testSupersedeGuards", testSupersedeGuards],

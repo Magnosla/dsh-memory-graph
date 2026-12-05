@@ -17,14 +17,14 @@ export function formatResults(value) {
     // 但观感面一样会被骗）。折叠所有空白，别让内容自己造行。
     const key = String(item.key ?? "").replace(/\s+/g, " ");
     const summary = String(item.summary ?? "").replace(/\s+/g, " ");
-    const bits = [`${index + 1}. [${item.kind}] ${key}`, `   ${summary}`];
+    const bits = [`${index + 1}. [${flat(item.kind)}] ${key}`, `   ${summary}`];
     const flag = item.provenance === "inferred" ? " 〔推断·未核实〕" : "";
     const testFlag = item.kind === "lesson" ? (item.tested === true ? " 〔已检验〕" : " 〔未经检验〕") : "";
     const areaFlag = Array.isArray(item.area) && item.area.length > 0 ? ` ${item.area.map((id) => `#${id}`).join("")}` : "";
     // 关联数只是"值得展开"的提示：没有它，图里连了什么永远看不见。
     const linkFlag = item.links > 0 ? ` 关联${item.links}` : "";
     bits.push(
-      `   id=${item.id} scope=${item.scope} rel=${Number(item.rel ?? 0).toFixed(2)} 引用${item.uses ?? 0}次${linkFlag}${flag}${testFlag}${areaFlag}`,
+      `   id=${flat(item.id)} scope=${flat(item.scope)} rel=${Number(item.rel ?? 0).toFixed(2)} 引用${item.uses ?? 0}次${linkFlag}${flag}${testFlag}${areaFlag}`,
     );
     return bits.join("\n");
   });
@@ -46,12 +46,13 @@ export function formatNode(node, incoming = [], out = null, chainInfo = {}, lega
   const testMark =
     node.kind === "lesson" ? (node.tested === true ? " tested=yes" : " tested=no（未经检验）") : "";
   // 出口一律字符串：旧节点可能缺 id/scope/provenance/status/summary，直接插模板会显示 undefined。
-  const provenance = String(node.provenance ?? "inferred");
-  const status = String(node.status ?? "active");
-  const id = String(node.id ?? "");
-  const scope = String(node.scope ?? "global");
+  // 2026-12-05（C-10）：这些字段也过 flat——换行能伪造一行状态。
+  const provenance = flat(node.provenance ?? "inferred");
+  const status = flat(node.status ?? "active");
+  const id = flat(node.id ?? "");
+  const scope = flat(node.scope ?? "global");
   const summary = flat(node.summary ?? "(无摘要)");
-  const head = `[${node.kind ?? "unclassified"}] ${flat(node.key ?? "(无标题)")}  (id=${id} scope=${scope} provenance=${provenance} status=${status}${testMark})`;
+  const head = `[${flat(node.kind ?? "unclassified")}] ${flat(node.key ?? "(无标题)")}  (id=${id} scope=${scope} provenance=${provenance} status=${status}${testMark})`;
   const body = node.body ? `\n\n${node.body}` : "";
   const tagList = Array.isArray(node.tags) ? node.tags : [];
   const tags = tagList.length > 0 ? `\n标签: ${tagList.map(flat).join(", ")}` : "";

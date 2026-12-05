@@ -16,6 +16,9 @@ export function composeAreaTable({ seedAreas = [], defaultPublic = [], defs = []
   const removedList = asList(removed, "removed");
   const byId = new Map();
   const seedIds = new Set();
+  // E-5（2026-12-05）：种子区的定义即使被 areaUndef 移除也要留着——被移除的种子区再 create 时，
+  // 工具要能如实回它的 layer/desc，而不是拿空串冒充。
+  const seedById = new Map();
   const rejected = [];
   for (const entry of seeds) {
     if (typeof entry?.id !== "string" || entry.id.length === 0) {
@@ -33,6 +36,7 @@ export function composeAreaTable({ seedAreas = [], defaultPublic = [], defs = []
       desc: String(entry.desc ?? ""),
       keywords: Array.isArray(entry.keywords) ? entry.keywords.map(String) : [],
     });
+    seedById.set(entry.id, byId.get(entry.id));
     seedIds.add(entry.id);
   }
   // 运行期建的区接在种子上：同名的以种子为准（种子是人定的，事件是长出来的）。
@@ -60,7 +64,7 @@ export function composeAreaTable({ seedAreas = [], defaultPublic = [], defs = []
         .map((def) => def.id),
     ]),
   ];
-  return { byId, publicIds, seedIds, rejected };
+  return { byId, publicIds, seedIds, seedById, rejected };
 }
 
 /** 关键词打分结果 → 至多两个区；并列第一不猜，返回空 ids 与候选（交给调用方提示）。 */

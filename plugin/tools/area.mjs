@@ -267,8 +267,13 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
           // 2026-12-02（R-1）：分区表读不到的窗口里，table.byId 只有生长区——下面按 byId 判「别的区」
           // 会把种子区名整片滤掉，同属种子区的活块因此被当成「只属于此区」归档，区归属不可逆地丢失。
           // remove 是唯一不可逆的动作，这个窗口里宁可不让删。
+          // 2026-12-05（A-1）：单条种子非法现在也会把 seedReadable 置 false（rejected 非空），同一道闸在这里生效。
           if (table.seedReadable === false) {
-            throw new Error("分区表读不到（降级窗口）：此时删区会误判块的归属，先修好 areas.json 再删。");
+            const rejected = table.rejected ?? [];
+            const why = rejected.length > 0
+              ? `分区表有 ${rejected.length} 条种子非法（${rejected.map((row) => row.id || "(空 id)").join("、")}）`
+              : "分区表读不到";
+            throw new Error(`${why}（降级窗口）：此时删区会误判块的归属，先修好 areas.json 再删。`);
           }
           if (isSeed(id) && table.publicIds.includes(id)) {
             throw new Error(
@@ -287,7 +292,8 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
             if (remaining.length > 0) {
               // 块还在别的模块里：只把它从这个模块摘出去，不动它的死活。
               ops.push({ t: "area", id: String(node.id), area: remaining });
-              detached.push(String(node.id));
+              // 2026-12-05（E-4）：只有 active 才算「摘出但仍活着」——归档/被取代的块不在召回池。
+              if (node.status === "active") detached.push(String(node.id));
               continue;
             }
             if (node.status === "active") {
@@ -317,7 +323,9 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
         }
         if (isSeed(id)) {
           // 硬拒（2026-12-03，R-3）：写了也会被种子/移除标记压过，所以一个字都不写，只如实回。
-          const def = table.byId.get(id);
+          // E-5（2026-12-05）：种子区被 areaUndef 移除后 byId 里没有了，定义要从 seedById 取——
+          // 否则这里回的是空 layer/desc。
+          const def = table.byId.get(id) ?? table.seedById?.get(id);
           return {
             status: "exists",
             id,
@@ -405,5 +413,7 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
     }),
   });
 
-  return { area, restore, setArea, retitle };
+  // 名字只留在各 defineTool 与 lib/tool-face.mjs：这里返回工具对象本身，index 按 tool.name 建映射，
+  // 不再手抄公共名（2026-12-05 去重；否则 index 是第二份维护工具名字清单）。
+  return { resident: area, maintenance: [restore, setArea, retitle] };
 }

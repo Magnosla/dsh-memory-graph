@@ -48,7 +48,9 @@ export function latestUserText(messages) {
   return "";
 }
 
-/** pre-step 的 messages 有时不带本轮 user 文本；回退到 session 最后一条 user 消息。 */
+/** pre-step 的 messages 有时不带本轮 user 文本；回退到 session 最后一条 user 消息。
+ *  2026-12-05（C-5）：找到最后一条 user 消息就返回它的文本，**空文本也返回空**——
+ *  原先空文本会被跳过、继续往前找，于是贴图/自动回合沿用了上一轮的文本，类型被判成继续型。 */
 export function latestUserTextFromSession(agent) {
   try {
     const surface = agent?.session?.surface?.nodes;
@@ -59,8 +61,8 @@ export function latestUserTextFromSession(agent) {
       if (!type.includes("user") || !type.includes("message")) continue;
       const source = event?.data?.message?.source ?? event?.data?.source;
       if (isInternalSource(source)) continue;
-      const text = contentText(event?.data?.message?.content ?? event?.data?.content);
-      if (text.trim().length > 0) return text;
+      // 本轮最后一条外部 user 消息就是答案：它的文本为空，说明这一轮没有文本可分类。
+      return contentText(event?.data?.message?.content ?? event?.data?.content);
     }
   } catch {
     // 取不到就当没有；分类只是提示。

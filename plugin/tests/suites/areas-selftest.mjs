@@ -795,9 +795,69 @@ async function testRemoveInDegradedWindow() {
   }
 }
 
+async function testRejectedSeed() {
+  // A-1（2026-12-05 审计）：单条种子 layer 非法时 rejected 非空，区表必须按降级处理——
+  // 否则 byId 缺这个区，remove 会把同属它的活块误判成「只属于被删区」而归档。
+  const root = freshRoot("rejected-seed");
+  try {
+    const manifest = JSON.parse(readFileSync(join(root, "areas.json"), "utf8"));
+    manifest.areas.push({ id: "坏层区", layer: "Public", desc: "拼错大小写" });
+    writeFileSync(join(root, "areas.json"), JSON.stringify(manifest), "utf8");
+    const ledger = createLedger({ graphPath: join(root, "graph.json") });
+    const areas = createAreas({ seedPath: join(root, "areas.json"), ledger });
+    const table = areas.table();
+    check("非法种子条目不进区表", !table.byId.has("坏层区"), JSON.stringify([...table.byId.keys()]));
+    check(
+      "非法种子条目被记录",
+      table.rejected.length === 1 && table.rejected[0].id === "坏层区",
+      JSON.stringify(table.rejected),
+    );
+    check("非法种子条目让区表降级", table.seedReadable === false, String(table.seedReadable));
+
+    const h = makeHarness(root);
+    check("种子单条非法会报警", h.status().includes("种子") && h.status().includes("非法"), h.status());
+    const grown = await h.call("memory_area", { action: "create", id: "非法窗口生长区", desc: "t" });
+    check("单条非法时仍可立区", grown.status === "created", JSON.stringify(grown));
+    let error = null;
+    try {
+      await h.call("memory_area", { action: "remove", id: "非法窗口生长区" });
+    } catch (thrown) {
+      error = thrown;
+    }
+    check(
+      "单条非法时 remove 被拒（降级窗口）",
+      error !== null && /降级窗口/.test(String(error.message)) && /种子非法/.test(String(error.message)),
+      String(error?.message ?? "没有报错"),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testRemovedSeedReport() {
+  // E-5（2026-12-05）：被 areaUndef 移除的种子区再 create 时，layer/desc 要从 seedById 如实回，
+  // 不能因为 byId 里没有就回空串。
+  const root = freshRoot("removed-seed");
+  try {
+    const h = makeHarness(root);
+    const removed = await h.call("memory_area", { action: "remove", id: "插件" });
+    check("移除种子区成功", removed.status === "removed", JSON.stringify(removed));
+    const back = await h.call("memory_area", { action: "create", id: "插件" });
+    check(
+      "被移除的种子区再 create 时回真实 layer/desc（E-5）",
+      back.status === "exists" && back.layer === "special" && back.desc === "t",
+      JSON.stringify(back),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export async function run() {
   await runEach([
     ["testRemoveInDegradedWindow", testRemoveInDegradedWindow],
+    ["testRejectedSeed", testRejectedSeed],
+    ["testRemovedSeedReport", testRemovedSeedReport],
     ["testAreas", testAreas],
     ["testAreaGuards", testAreaGuards],
     ["testAreaSeedPrecedence", testAreaSeedPrecedence],

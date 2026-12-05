@@ -8,7 +8,7 @@
 // 不拥有：写盘（sync-docs.mjs）、参数解析与退出码、状态行文案（index.js 只读 plan() 的结果）。
 // 依赖：node:fs、node:path。不 import 任何上层。
 // 契约：
-//   createDocSync({ pluginDir, docPath, fileMapPath }) → { plan(), autofillPlan() }
+//   createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) → { plan(), autofillPlan() }
 //   plan() → { ok, missing, drift:[], uncovered:[], stale:[], text, facts }
 //     uncovered = 有源文件、file-map.json 里没有；stale = map 里有、源文件没了。
 //     （地图是数据，不在手册里重复；漏项/多余都在加载时与 --check 里报出来。）
@@ -20,6 +20,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readJson, readText } from "./text-io.mjs";
 import { composeAreaTable } from "./area-table.mjs";
+import { SUITE_NAMES } from "./suite-names.mjs";
 import { RUNTIME_DIRS } from "./layers.mjs";
 import { TOOL_FACE, maintenanceNames, residentNames } from "./tool-face.mjs";
 // 工具面（名字 / 维护 / 召回门）的唯一出处是 lib/tool-face.mjs：
@@ -47,22 +48,26 @@ export function toolNamesInSource(src) {
   return [...String(src).matchAll(/defineTool\(\{\s*name:\s*"([A-Za-z][A-Za-z0-9_]*)"/g)].map((hit) => hit[1]);
 }
 
-export function createDocSync({ pluginDir, docPath, fileMapPath }) {
-  // 文档与数据同一个根：手册在 `记忆系统\`，数据在 `记忆系统\data\memory\`。
+export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
+  // 文档与数据同一个根：手册在 `记忆系统\`，数据在 `记忆系统\data\`。
   // 与 organs/areas.mjs 共用 lib/area-table.mjs 的 composeAreaTable，不再各写一份。
   // 读不到种子就返回 null（调用方跳过这一段，不写半份区表）。
+  // 2026-12-05（A-2）：数据根不再从 docPath 推——DSH_MEMORY_DATA / config.root 一开，
+  // 文档旁边的 data/ 就不存在，auto:areas 会静默算不出、文档检查永远不比较这一区。
+  // dataRoot 是数据根（含 memory/）；只有副本（--doc 指向别处）才退回文档旁边。
   function readAreaTable() {
-    const base = dirname(docPath);
-    const seedPath = join(base, "data", "memory", "areas.json");
-    const graphPath = join(base, "data", "memory", "graph.json");
+    const base = dataRoot === undefined ? join(dirname(docPath), "data") : dataRoot;
+    const seedPath = join(base, "memory", "areas.json");
+    const graphPath = join(base, "memory", "graph.json");
     let seedAreas = [];
     let defaultPublic = [];
     try {
       const manifest = readJson(seedPath);
       defaultPublic = (Array.isArray(manifest.defaultPublic) ? manifest.defaultPublic : []).map(String);
       seedAreas = Array.isArray(manifest.areas) ? manifest.areas : [];
-    } catch {
-      return null;
+    } catch (error) {
+      // C-11（2026-12-05）：带上原因，别让调用方把「算不出」当成「没有区表」静默跳过。
+      return { table: null, error: `areas.json 读不到：${String(error?.message ?? error).slice(0, 120)}` };
     }
     let defs = {};
     let removed = [];
@@ -81,8 +86,11 @@ export function createDocSync({ pluginDir, docPath, fileMapPath }) {
     });
     const pub = new Set(table.publicIds);
     return {
-      pub: [...table.byId.keys()].filter((id) => pub.has(id)),
-      spe: [...table.byId.keys()].filter((id) => !pub.has(id)),
+      table: {
+        pub: [...table.byId.keys()].filter((id) => pub.has(id)),
+        spe: [...table.byId.keys()].filter((id) => !pub.has(id)),
+      },
+      error: "",
     };
   }
 
@@ -123,12 +131,10 @@ export function createDocSync({ pluginDir, docPath, fileMapPath }) {
     const resident = residentNames().sort();
     const maintenance = maintenanceNames().sort();
 
-    const suiteListPath = join(pluginDir, "tests", "suite-list.mjs");
-    if (!existsSync(suiteListPath)) return { ok: false, reason: "缺 tests/suite-list.mjs" };
-    const suites = [...readText(suiteListPath).matchAll(/\{\s*name:\s*"([^"]+)",\s*module:/g)].map(
-      (m) => m[1],
-    );
-    if (suites.length === 0) return { ok: false, reason: "tests/suite-list.mjs 里解析不到套件" };
+    // 2026-12-05（B-1）：名单只从 lib/suite-names.mjs 取，不再对 tests/suite-list.mjs 做正则再解析
+    // （加套件时写法定一变，正则就静默少数；两份名单正是这个审计项要收掉的东西）。
+    const suites = [...SUITE_NAMES];
+    if (suites.length === 0) return { ok: false, reason: "lib/suite-names.mjs 里没有套件" };
 
     const sources = [
       ...readdirSync(pluginDir).filter((name) => /\.(mjs|js)$/.test(name)),
@@ -149,12 +155,19 @@ export function createDocSync({ pluginDir, docPath, fileMapPath }) {
       ),
       suites: region(
         "suites",
-        `**${suites.length}** 个套件：${suites.join("、")}。唯一出处是 \`tests\\suite-list.mjs\`，本行由 \`node plugin\\sync-docs.mjs\` 重算。`,
+        `**${suites.length}** 个套件：${suites.join("、")}。唯一出处是 \`lib/suite-names.mjs\`（\`tests/suite-list.mjs\` 只负责把名字挂到模块上），本行由 \`node plugin\\sync-docs.mjs\` 重算。`,
       ),
     };
     const areaTable = readAreaTable();
-    if (areaTable !== null) regions.areas = region("areas", areaLine(areaTable));
-    return { ok: true, version: pkg.version, resident, maintenance, suites, sources, fileMap, regions };
+    let areasError = "";
+    if (areaTable.table !== null) {
+      regions.areas = region("areas", areaLine(areaTable.table));
+    } else if (dataRoot !== undefined) {
+      // C-11：显式数据根＝现场调用方；这时读不到区表是真问题，不能静默跳过 auto:areas
+      // （副本没有 dataRoot，仍按「这里本来就没有数据」跳过）。
+      areasError = areaTable.error || "areas.json 读不到";
+    }
+    return { ok: true, version: pkg.version, resident, maintenance, suites, sources, fileMap, regions, areasError };
   }
   /** 只读：算出「应该是什么」与「现在差在哪」，不写文件。 */
   function plan() {
@@ -166,6 +179,19 @@ export function createDocSync({ pluginDir, docPath, fileMapPath }) {
 
     const f = facts();
     if (!f.ok) return { ok: false, missing: false, reason: f.reason, drift: [], uncovered: [], text: raw, facts: null };
+    // C-11（2026-12-05）：文档里有 auto:areas、数据根又读不到区表时报「算不出」，
+    // 不再让这一区永远显示一致（读侧静默跳过正是审计要收掉的静默错果）。
+    if (f.areasError && /<!-- auto:areas -->/.test(text)) {
+      return {
+        ok: false,
+        missing: false,
+        reason: `区表算不出（${f.areasError}）：auto:areas 无法与代码核对`,
+        drift: [],
+        uncovered: [],
+        text: raw,
+        facts: f,
+      };
+    }
 
     const drift = [];
     const missingRegions = [];

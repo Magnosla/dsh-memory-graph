@@ -29,7 +29,7 @@ function regexAllowedAfter(prev) {
   return true;
 }
 
-export function sanitize(source, { keepStrings = false } = {}) {
+export function sanitize(source, { keepStrings = false, keepRegex = false } = {}) {
   const text = String(source ?? "");
   let out = "";
   let i = 0;
@@ -111,7 +111,10 @@ export function sanitize(source, { keepStrings = false } = {}) {
         j += 1;
       }
       const stop = Math.min(j + 1, text.length);
-      blankOut(i, stop);
+      // 2026-12-05（M532 发现）：keepRegex 给「只剥注释」的静态检查用——正则字面量里的符号
+      // 是判据的一部分（`.replace(/\\/g` 这类），blankOut 会把它们连判定逻辑一起抹掉。
+      if (keepRegex) out += text.slice(i, stop);
+      else blankOut(i, stop);
       advance({ kind: "regex", text: "" });
       i = stop;
       continue;
@@ -148,8 +151,9 @@ export function sanitize(source, { keepStrings = false } = {}) {
 }
 
 // 多行允许：import 子句里只有标识符/大括号/逗号/星号/空白，不会跨语句吃进别的代码。
+// D-2（2026-12-05）：动态 import 允许模板字面量（import(`node:http`)）——第三支原来只认引号。
 const IMPORT_RE =
-  /(?:^|;)\s*(?:import|export)\b[\w\s*{},$]*?\bfrom\s*["']([^"']+)["']|(?:^|;)\s*import\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']/gm;
+  /(?:^|;)\s*(?:import|export)\b[\w\s*{},$]*?\bfrom\s*["']([^"']+)["']|(?:^|;)\s*import\s*["']([^"']+)["']|\bimport\s*\(\s*["'`]([^"'`]+)["'`]/gm;
 
 /** files: [{ rel, src }] → 形如 "lib/a.mjs → node:http" 的清单。 */
 export function findNetImports(files) {

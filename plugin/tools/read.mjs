@@ -46,6 +46,11 @@ export function createReadTool({ defineTool, formatNode, ledger, usage }) {
       const sessionId = port?.sessionId;
       return ledger.serial(async () => {
         ledger.requireLoaded();
+        // E-2（2026-12-05）：非字符串 id 不再被 String() 静默折成 "undefined"/"123"。
+        // undefined 仍按「缺参」处理，由下面那句报「需要 id」——空参数报错要带参数名。
+        if (args.id !== undefined && typeof args.id !== "string") {
+          throw new Error(`memory_read 的 id 必须是字符串；收到 ${JSON.stringify(args.id)}。`);
+        }
         const id = String(args.id ?? "").trim();
         if (id === "") throw new Error("memory_read 需要 id：先用 memory_search 取准确 id。");
         // includeBody 只认布尔（2026-12-02）：`"true"` / `1` 会被静默当 false，正文悄悄折叠。

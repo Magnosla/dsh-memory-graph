@@ -4,6 +4,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readBytes } from "./text-io.mjs";
 import { GATED_DIRS as RUNTIME_DIRS } from "./layers.mjs";
+import { posixPath } from "./guard-path.mjs";
 import { buildGraph, forwardClosure } from "./affected.mjs";
 import { PATCH_FILE } from "./paths.mjs";
 const TEST_TOOLS = new Set([
@@ -109,7 +110,7 @@ export function packGaps(pluginDir, pkg) {
       return rel === entry;
     });
   const runtime = [...runtimeFiles(pluginDir)].map((rel) =>
-    String(rel).replace(/\\/g, "/").replace(/^\.\//, ""),
+    posixPath(rel).replace(/^\.\//, ""),
   );
   const missing = runtime.filter((rel) => !covered(rel));
   const absent = PACK_ASSETS.filter((rel) => !existsSync(join(pluginDir, rel)) || !covered(rel));

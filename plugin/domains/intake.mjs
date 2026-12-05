@@ -242,6 +242,14 @@ function looksLikeJson(text) {
     .trim();
   const lines = unfenced.split(/\r?\n/).filter((line) => line.trim() !== "");
   if (lines.length === 0) return false;
+  // 2026-12-05（C-2）：先整段 parse——美化过的单个对象（`{\n "a":1\n}`）逐行 parse 会失败，
+  // 原先被当成「不是 JSON」放行。整段不是 JSON 才按行试 JSONL。
+  try {
+    JSON.parse(unfenced);
+    return true;
+  } catch {
+    // 继续按行试。
+  }
   for (const line of lines) {
     try {
       JSON.parse(line.trim());

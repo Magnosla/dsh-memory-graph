@@ -12,6 +12,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
+import { posixPath } from "../../lib/guard-path.mjs";
 import { CODE_FILES, snapshot } from "../../lib/backup.mjs";
 import { GATED_DIRS, HOST_WHITELIST, LAYERS, allowedImport, emptyLayers, factoryMismatch, hostAccessProblem, indexStateProblem, moduleNameProblem } from "../../lib/layers.mjs";
 import { GUARD_FACE } from "../../lib/guard-face.mjs";
@@ -68,6 +69,37 @@ async function testSingleImplementations() {
   check("localStamp 只有一份实现", /export function localStamp\s*\(/.test(stampSource) && !/function timestampSlug\s*\(/.test(diarySource) && !/function formatStamp\s*\(/.test(backupSource));
   check("diary.mjs 使用共享 localStamp", diarySource.includes("localStamp") && diarySource.includes("./lib/stamp.mjs"));
   check("lib/backup.mjs 使用共享 localStamp", backupSource.includes("localStamp") && backupSource.includes("./stamp.mjs"));
+
+  // 2026-12-05（B 批）：同一决定两份的静态收口。
+  const docSyncSource = readFileSync(join(PLUGIN, "lib", "doc-sync.mjs"), "utf8");
+  check(
+    "套件名单只从 lib/suite-names.mjs 取",
+    docSyncSource.includes('from "./suite-names.mjs"') && !docSyncSource.includes("suiteListPath"),
+    "",
+  );
+  const injectionSources = ["organs/injection.mjs", "check-injection.mjs"].map((rel) =>
+    readFileSync(join(PLUGIN, rel), "utf8"),
+  );
+  check(
+    "总预算别名只在 lib/inject-read.mjs 解析",
+    injectionSources.every((src) => !src.includes("budgetChars") && !src.includes("budgetBytes")),
+    "",
+  );
+  const guardsSource = readFileSync(join(PLUGIN, "organs", "guards.mjs"), "utf8");
+  check(
+    "守卫状态文件名不写字面量",
+    guardsSource.includes("markerPathOf") &&
+      guardsSource.includes("baselinePathOf") &&
+      !guardsSource.includes(".gate-marker") &&
+      !guardsSource.includes(".gate-baseline.json"),
+    "",
+  );
+  const indexSource = readFileSync(join(PLUGIN, "index.js"), "utf8");
+  check(
+    "LOADED_AT 在 apply 内取",
+    !/^const LOADED_AT/m.test(indexSource) && /function applyPlugin[\s\S]{0,200}?const LOADED_AT = Date\.now\(\)/.test(indexSource),
+    "",
+  );
 }
 
 function testToolIsolation() {
@@ -210,7 +242,7 @@ function testArchitectureGuards() {
           rel,
           importsOf(strip(readFileSync(join(abs, name), "utf8")))
             .filter((s) => s.startsWith("."))
-            .map((s) => normalize(join(dir, s)).replace(/\\/g, "/")),
+            .map((s) => posixPath(normalize(join(dir, s)))),
         );
       }
     }
@@ -261,7 +293,7 @@ function testArchitectureGuards() {
       for (const match of src.matchAll(/\bfrom\s+["']([^"']+)["']/g)) {
         const spec = match[1];
         if (!spec.startsWith(".")) continue;
-        const target = normalize(join(layer.dir, spec)).replace(/\\/g, "/");
+        const target = posixPath(normalize(join(layer.dir, spec)));
         if (!allowedImport(layer.dir, target.split("/")[0])) badEdges.push(`${layer.dir}/${name} → ${spec}`);
       }
     }
@@ -757,6 +789,34 @@ async function testDocMapWarn() {
       JSON.stringify({ ok: planned.ok, missing: planned.missing, reason: planned.reason }),
     );
 
+    // A-2（2026-12-05 审计）：区表的数据根不再从 docPath 推。显式 dataRoot 指到别处时，
+    // auto:areas 必须按那份区表比较，而不是因为「文档旁边没有 data/」静默跳过。
+    const dataRoot = join(root, "elsewhere-data");
+    mkdirSync(join(dataRoot, "memory"), { recursive: true });
+    writeFileSync(
+      join(dataRoot, "memory", "areas.json"),
+      JSON.stringify({ defaultPublic: [], areas: [{ id: "搬迁区", layer: "public", desc: "t" }] }),
+      "utf8",
+    );
+    const withDataRoot = createDocSync({ pluginDir: PLUGIN, docPath: doc, fileMapPath: map, dataRoot }).plan();
+    check(
+      "dataRoot 决定区表数据根（不再从 docPath 推）",
+      withDataRoot.ok === true && withDataRoot.drift.some((row) => row.includes("auto:areas")),
+      JSON.stringify({ ok: withDataRoot.ok, drift: withDataRoot.drift }),
+    );
+    // C-11（2026-12-05）：显式数据根却读不到区表 → 报「算不出」，不静默跳过 auto:areas。
+    const missingAreas = createDocSync({
+      pluginDir: PLUGIN,
+      docPath: doc,
+      fileMapPath: map,
+      dataRoot: join(root, "no-such-data"),
+    }).plan();
+    check(
+      "区表算不出时不静默（C-11）",
+      missingAreas.ok === false && /区表算不出/.test(String(missingAreas.reason)),
+      JSON.stringify({ ok: missingAreas.ok, reason: missingAreas.reason }),
+    );
+
     // 写归 CLI：--doc 指到副本，自动区被重写；地图与备份都留在副本旁边（2026-12-02）。
     // 2026-11-29 实踩（备份）与 2026-12-02 实踩（地图）是同一个错误：换了一份文档，写入目标却没跟着换。
     const liveMap = join(PLUGIN, "file-map.json");
@@ -1036,6 +1096,26 @@ async function testBackupSelftest() {
   }
   rmSync(log, { force: true });
   check("backup-selftest 全绿", status === 0, `exit=${status}`);
+}
+
+async function testSnapshotCliRoot() {
+  // B-4（2026-12-05）：快照 CLI 必须按传入的树拍，不能按自身文件位置推。
+  const dir = mkdtempSync(join(tmpdir(), "memory-snapshot-root-"));
+  try {
+    const tree = join(dir, "plugin");
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(join(tree, "a.mjs"), "export const a = 1;\n", "utf8");
+    const backups = join(dir, "backups");
+    const run = spawnSync(
+      process.execPath,
+      [join(PLUGIN, "immunity", "snapshot.mjs"), "--root", tree, "--backups", backups],
+      { stdio: "ignore", timeout: VERIFY_TIMEOUT_MS },
+    );
+    check("快照 CLI 按 --root 拍树", run.status === 0, `exit=${run.status}`);
+    check("快照 CLI 的 marker 落在 --root 下", existsSync(join(tree, ".gate-marker")), "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 async function testInjectionBudget() {
@@ -1449,6 +1529,15 @@ async function testPathForms() {
       "文档策略认 path 形态（与 file_path 同一读取面）",
       typeof docGuard({ name: "write", arguments: { path: doc, content: bad } }) === "string",
     );
+    // D-3（2026-12-05）：NTFS 默认数据流写法归一到同一个键（cordis.yml::$DATA 就是那个文件）。
+    const { pathKey } = await import("../../lib/guard-path.mjs");
+    if (process.platform === "win32") {
+      check(
+        "::$DATA 与文件本身同键（D-3）",
+        pathKey("C:\\x\\cordis.yml::$DATA") === pathKey("C:\\x\\cordis.yml"),
+        pathKey("C:\\x\\cordis.yml::$DATA"),
+      );
+    }
 
     const log = join(docsDir, "变更记录.md");
     writeFileSync(log, "# 变更记录\n\n| 日期 | 变更 |\n|---|---|\n| 2026-11-05 | 首版 |\n", "utf8");
@@ -1726,6 +1815,7 @@ export async function run() {
     ["testAreaTable", testAreaTable],
     ["testDiaryStdin", testDiaryStdin],
     ["testBackupSelftest", testBackupSelftest],
+    ["testSnapshotCliRoot", testSnapshotCliRoot],
     ["testInjectionBudget", testInjectionBudget],
     ["testMutationPreflight", testMutationPreflight],
   ]);

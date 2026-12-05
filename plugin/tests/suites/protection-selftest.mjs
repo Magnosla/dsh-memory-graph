@@ -1,5 +1,5 @@
 // 两个守卫的纯逻辑：备份标记、重载前的脏树检查。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check, PLUGIN } from "../harness.mjs";
@@ -122,6 +122,10 @@ export async function run() {
     // 2026-12-02（G-5）：`& '命令名'` 带引号时，两道闸都不要漏。
     check("pwsh 守卫：引号名 Get-Content 被拒", typeof pwshCall("& 'Get-Content' a.md") === "string");
     check("pwsh 守卫：引号名 Remove-Item 首次警告", typeof pwshCall("& 'Remove-Item' a.md") === "string");
+    // D-1（2026-12-05）：`%{Remove-Item x}` —— 前缀集漏了 `{`，删除确认闸被绕过。
+    check("pwsh 守卫：%{Remove-Item} 首次警告", typeof pwshCall("%{Remove-Item q.md}") === "string");
+    // D-5（2026-12-05）：解释器路径不带引号（.\node.exe）也要拦。
+    check("pwsh 守卫：未加引号的 node 路径也拦", typeof pwshCall(`.\\node.exe -e 'a("b")'`) === "string");
     check("pwsh 守卫：删除+写文件的混合命令被硬拒", typeof pwshCall(mixed) === "string");
     check(
       "pwsh 守卫：混合命令同一条再发仍拒（没有被删除确认放过去）",
@@ -176,7 +180,11 @@ export async function run() {
       );
       check("超过 2 小时的锁不挡", mutationInFlight(lockDir).active === false, "");
       writeFileSync(lockPathOf(lockDir), "{ 坏\n", "utf8");
-      check("坏锁不挡", mutationInFlight(lockDir).active === false, "");
+      // D-4（2026-12-05）：坏锁不再当「没在跑」——半写/手改的锁正是失效窗口。
+      check("坏锁按在跑处理", mutationInFlight(lockDir).active === true, JSON.stringify(mutationInFlight(lockDir)));
+      const old = new Date(Date.now() - 3 * 60 * 60 * 1000);
+      utimesSync(lockPathOf(lockDir), old, old);
+      check("超龄的坏锁不挡（mtime 兜底）", mutationInFlight(lockDir).active === false, "");
     } finally {
       rmSync(lockDir, { recursive: true, force: true });
     }

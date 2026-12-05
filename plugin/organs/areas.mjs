@@ -16,7 +16,8 @@ export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
 
   /**
    * 区表：种子 + 运行期 areaDef，再被 areaUndef 压过。
-   * 读不到种子时 seedReadable=false：检索侧降级为「全部可见」，写入侧也不再硬拒区名。
+   * 读不到种子、或种子里有被丢弃的条目时 seedReadable=false：区表不再可信，
+   * 写入侧不再硬拒区名、删区一律停用（2026-12-05 A-1：单条 layer 非法曾让 remove 误判块的归属）。
    */
   function table() {
     if (cache !== null && now() - cache.at < FILE_CACHE_MS) return cache.value;
@@ -46,7 +47,13 @@ export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
       defs: [...defs.values()],
       removed,
     });
-    const value = { ...tableValue, seedReadable, ok: tableValue.byId.size > 0 };
+    // 单条种子非法与被整份读不到同待遇（A-1）：rejected 里每一条都意味着 byId 缺一个真实区名，
+    // 而 remove 正是按 byId 判「块还属不属于别的区」——那会把同属它的活块误归档。
+    const value = {
+      ...tableValue,
+      seedReadable: seedReadable && tableValue.rejected.length === 0,
+      ok: tableValue.byId.size > 0,
+    };
     // 图读不到时不缓存：否则图恢复后最多 60 秒看不到生长区与区定义。
     if (ledger.loaded) cache = { at: now(), value };
     return value;
@@ -126,7 +133,13 @@ export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
 
   /** 状态行的分区告警：措辞留在 areas，index 不再判 seedReadable。 */
   function warnLine() {
-    return table().seedReadable ? "" : "，【分区表读不到：已全部可见】";
+    const current = table();
+    if (current.seedReadable) return "";
+    if (current.rejected.length > 0) {
+      const ids = current.rejected.map((row) => row.id || "(空 id)").join("、");
+      return `，【分区表种子 ${current.rejected.length} 条非法（${ids}）：已按降级处理，删区已停用】`;
+    }
+    return "，【分区表读不到：已全部可见】";
   }
 
   return { table, of, classify, classifyDetailed, invalidate, counts, warnLine };

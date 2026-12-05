@@ -30,7 +30,7 @@ import { basename, join, resolve, sep } from "node:path";
 // 数据与代码分离：脚本在 记忆系统\plugin\，数据在 记忆系统\data\diary\。
 // 目录名只在 lib/paths.mjs 定义一次；搬迁时用 DSH_MEMORY_DATA 覆盖，不必改代码。
 import { DIARY_DIR, requireDataDir } from "./lib/paths.mjs";
-import { fileSha, writeTextAtomic, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { localIso, readDiaryIndex } from "./lib/diary-write.mjs";
 import { createDiaryWrite } from "./organs/diary-write.mjs";
 import { readText, appendText, readStdin } from "./lib/text-io.mjs";
@@ -126,9 +126,9 @@ function warnIfPartial(idx) {
   }
 }
 /** 原子写；失败抛错，由调用方决定是退出还是降级（回收站清单是派生物，不该拖垮已完成的主写入）。 */
-function writeAtomic(path, text) {
+function writeAtomic(path, text, sha) {
   try {
-    writeTextAtomic(path, text);
+    writeTextAtomicChecked(path, text, sha);
   } catch (error) {
     console.error(String(error?.message ?? error));
     process.exit(1);
@@ -149,12 +149,14 @@ function writeRows(rows, sha) {
  * 读不到与坏行分开：读不到时不能当成「空回收站」，否则 purge 会对着空清单说「没有这个 id」。
  */
 function readTrash() {
-  if (!existsSync(TRASH_MANIFEST)) return { rows: [], bad: 0 };
+  // 读之前取 sha：purge 的整份重写要能发现「读之后别人追加了条目」。
+  const sha = fileSha(TRASH_MANIFEST);
+  if (!existsSync(TRASH_MANIFEST)) return { rows: [], bad: 0, sha };
   let raw = "";
   try {
     raw = readText(TRASH_MANIFEST);
   } catch (error) {
-    return { rows: [], bad: 1, error: String(error?.code ?? error?.message ?? "read error") };
+    return { rows: [], bad: 1, sha, error: String(error?.code ?? error?.message ?? "read error") };
   }
   const rows = [];
   let bad = 0;
@@ -173,7 +175,7 @@ function readTrash() {
     }
     rows.push(entry);
   }
-  return { rows, bad };
+  return { rows, bad, sha };
 }
 function findRow(rows, id) {
   return rows.find((row) => row.id === id);
@@ -411,7 +413,7 @@ if (command === "add") {
     process.exit(1);
   }
   const rest = trash.rows.filter((item) => item.id !== id);
-  writeAtomic(TRASH_MANIFEST, rest.length > 0 ? `${rest.map((item) => JSON.stringify(item)).join("\n")}\n` : "");
+  writeAtomic(TRASH_MANIFEST, rest.length > 0 ? `${rest.map((item) => JSON.stringify(item)).join("\n")}\n` : "", trash.sha);
   console.log(`已永久删除：${id}`);
 } else if (command === "verify") {
   const idx = readIndex();

@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { check, errorHint, freshRoot, makeHarness, PLUGIN } from "../harness.mjs";
-import { isAllowedImport } from "../../lib/policy-scan.mjs";
+import { isAllowedImport, sanitize } from "../../lib/policy-scan.mjs";
 import { GATED_DIRS, libWriteProblems } from "../../lib/layers.mjs";
 import { createLedger } from "../../organs/ledger.mjs";
 import { createAreas } from "../../organs/areas.mjs";
@@ -42,6 +42,13 @@ const importSpecs = (source) =>
   [...source.replace(/\/\/.*$/gm, "").matchAll(/(?:from\s+|import\s*\(\s*|import\s+)["']([^"']+)["']/g)].map(
     (m) => m[1],
   );
+
+// all-text 扫描的共用口径：先剥注释（注释里的旧写法/数字不算生产代码），再按词边界找数字。
+// 2026-12-05：改用 policy-scan 的词法状态机——原先的 `/*…*/` 正则会把行注释里的 `/*`
+// （index.js 的 "@deepseek-ai/*"）当成块注释开头，把后面几十行整段抹掉，M532 因此永远打不中。
+const withoutComments = (source) => sanitize(source, { keepStrings: true, keepRegex: true });
+const bareNumberIn = (source, number) =>
+  new RegExp(`(?<![\\w.$])${number}(?![\\w.])`).test(withoutComments(source));
 
 // 头注释的「依赖：」行：注释是资产，注释里的方法名却会随器官换代慢慢失真
 // （2026-12-01：domains/intake 同时挂着 ledger 的 archived 与 lib/replay）。
@@ -230,15 +237,97 @@ export async function run() {
     const baseProblems = checkContracts(base);
     check("契约图：workspace.root 基线绿", baseProblems.length === 0, baseProblems.join("；"));
     check(
-      "契约图：12 行已登记，5 行待接线",
+      "契约图：12 行已登记，0 行待接线",
       Object.keys(OUTPUTS).length === 12 &&
-        Object.values(OUTPUTS).filter((def) => def.status === "planned").length === 5,
+        Object.values(OUTPUTS).filter((def) => def.status === "planned").length === 0,
       `总 ${Object.keys(OUTPUTS).length} / 待 ${Object.values(OUTPUTS).filter((def) => def.status === "planned").length}`,
+    );
+    const formerlyPlanned = ["path.canon", "key.normalized", "write.text", "limits.page", "registries"];
+    check(
+      "契约图：原先 planned 的 5 行都 enforced",
+      formerlyPlanned.every((id) => OUTPUTS[id]?.status === "enforced"),
+      formerlyPlanned.filter((id) => OUTPUTS[id]?.status !== "enforced").join("、"),
     );
     check(
       "契约图：五处消费者声明同形",
       consumers.every(([, needs]) => needs.every((need) => OUTPUTS[need.id]?.shape === need.shape)),
       consumers.map(([file]) => file).join("、"),
+    );
+
+    // 2026-12-05 收口：契约表只剩 data 边的消费面；这五条是 all-text 侧的唯一性，
+    // 扫全部生产文件（不只 realModules），新文件抄一份旧写法也会红。
+    const relOf = (file) => file.slice(PLUGIN.length + 1).split("\\").join("/");
+    const productionRel = productionFiles().map((file) => ({ file, rel: relOf(file) }));
+    const offendersOf = (pattern, except) => {
+      const excepts = Array.isArray(except) ? except : [except];
+      return productionRel
+        .filter(({ rel }) => !excepts.includes(rel))
+        .filter(({ file }) => pattern.test(withoutComments(readFileSync(file, "utf8"))))
+        .map(({ rel }) => rel);
+    };
+
+    const pathOffenders = offendersOf(/\.replace\(\/\\\\\/g/, "lib/guard-path.mjs");
+    check("路径分隔符归一只有 guard-path 一处", pathOffenders.length === 0, pathOffenders.slice(0, 5).join("、"));
+    // contracts.mjs 是声明面，里面就写着这个正则——扫它等于自指，跳过；生产模块才算消费者。
+    const keyOffenders = offendersOf(/scope[^\n]{0,40}\\u0000/, ["lib/model.mjs", "lib/contracts.mjs"]);
+    check("key 槽只有 model.keyIndex 一处", keyOffenders.length === 0, keyOffenders.slice(0, 5).join("、"));
+    const writeOffenders = offendersOf(/writeTextAtomic\(/, "lib/atomic.mjs");
+    check("覆盖写只有 atomic 的 checked 入口", writeOffenders.length === 0, writeOffenders.slice(0, 5).join("、"));
+
+    const pageOffenders = ["tools/search.mjs", "domains/recall.mjs", "tools/relations.mjs", "domains/relations.mjs"]
+      .flatMap((rel) => [10, 20, 8].filter((n) => bareNumberIn(sourceOf(rel), n)).map((n) => `${rel}:${n}`));
+    check("页参数只在 limits 一处（10/20/8）", pageOffenders.length === 0, pageOffenders.join("、"));
+    const cacheOffenders = [
+      ["organs/usage.mjs", [512]],
+      ["organs/turn-kind.mjs", [512, 60000]],
+      ["index.js", [512]],
+      ["organs/injection.mjs", [60000]],
+      ["organs/areas.mjs", [60000]],
+      ["organs/diary.mjs", [30000]],
+    ].flatMap(([rel, nums]) => nums.filter((n) => bareNumberIn(sourceOf(rel), n)).map((n) => `${rel}:${n}`));
+    check("缓存容量只在 limits 一处（512/60000/30000）", cacheOffenders.length === 0, cacheOffenders.join("、"));
+
+    // 工具名清单：tools/*.mjs 各自声明 name（与 TOOL_FACE 双向核对在 guards 套件），
+    // 这里钉「别处不得再抄一份数组形态的名单」——index 只 import、不重列。
+    const toolNameArrays = productionRel
+      .filter(({ rel }) => rel !== "lib/tool-face.mjs" && !rel.startsWith("tools/"))
+      .filter(({ file }) => {
+        const code = withoutComments(readFileSync(file, "utf8"));
+        return [...code.matchAll(/\[[^\]]*\]/g)].some((match) => {
+          const names = new Set([...match[0].matchAll(/["']((?:memory|diary)_[a-z_]+)["']/g)].map((m) => m[1]));
+          return names.size >= 2;
+        });
+      })
+      .map(({ rel }) => rel);
+    check("工具名清单只在 tool-face 一处（数组形态）", toolNameArrays.length === 0, toolNameArrays.slice(0, 5).join("、"));
+
+    // forbid 正则本身要能命中旧写法：只声明不验证，等于把「禁止」写成注释。
+    const oldPathStyle = checkContracts({
+      ...base,
+      modules: [...realModules, { file: "lib/other.mjs", source: 'const rel = relative(a, b).replace(/\\\\/g, "/");' }],
+    });
+    check(
+      "契约图：抓手写路径归一",
+      oldPathStyle.some((item) => item.includes("自己推导 path.canon")),
+      oldPathStyle.join("；"),
+    );
+    const oldKeyStyle = checkContracts({
+      ...base,
+      modules: [...realModules, { file: "lib/other.mjs", source: 'const slot = `${scope}\\u0000${normKey(key)}`;' }],
+    });
+    check(
+      "契约图：抓手拼 key 槽",
+      oldKeyStyle.some((item) => item.includes("自己推导 key.normalized")),
+      oldKeyStyle.join("；"),
+    );
+    const plainWrite = checkContracts({
+      ...base,
+      modules: [...realModules, { file: "lib/other.mjs", source: "writeTextAtomic(path, text);" }],
+    });
+    check(
+      "契约图：抓 plain 覆盖写",
+      plainWrite.some((item) => item.includes("自己推导 write.text")),
+      plainWrite.join("；"),
     );
 
     const reads = new Set();

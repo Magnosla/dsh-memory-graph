@@ -11,10 +11,10 @@
 //   - workspaceRoot：**解析基准**，工作区根（再往上一层）。宿主的相对 file_path 按它解析。
 // 合成一个变量时，相对路径会被解析到 `_AI协作区\_AI协作区\…` 这种不存在的位置，静默不留旧版。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { join, parse, relative, resolve } from "node:path";
+import { join, parse, resolve } from "node:path";
 import { localStamp } from "./stamp.mjs";
 import { parseArgs, pathArg } from "./guard-args.mjs";
-import { canonPath, resolveTarget } from "./guard-path.mjs";
+import { canonPath, relPosix, resolveTarget } from "./guard-path.mjs";
 
 export const KEEP_PER_VERSION_FILE = 10;
 const ROOT_DOCS = /^(00_总则|导航|命名规范)\.md$/;
@@ -35,7 +35,7 @@ export function isMemoryDoc(docsDir, filePath) {
   const abs = canonPath(resolve(filePath));
   // 2026-12-04：跨盘时 relative 返回目标绝对路径（不以 `..` 开头），会被误判成记忆文档。
   if (parse(base).root.toLowerCase() !== parse(abs).root.toLowerCase()) return false;
-  const rel = relative(base, abs).replace(/\\/g, "/");
+  const rel = relPosix(base, abs);
   if (rel.startsWith("..")) return false;
   if (!rel.toLowerCase().endsWith(".md")) return false;
   if (/^(?:data|experiments|\.backups)\//.test(rel)) return false;
@@ -51,7 +51,7 @@ export function isDocPath(docsRoot, filePath, workspaceRoot = "") {
   const abs = resolveTarget(filePath, { workspaceRoot });
   if (abs === null) return false;
   const base = canonPath(resolve(docsRoot));
-  const rel = relative(base, canonPath(abs)).replace(/\\/g, "/");
+  const rel = relPosix(base, canonPath(abs));
   // 根三份在记忆系统外面，先按归属根判；其余交给 isMemoryDoc（跨盘 / .. / .md / 排除目录都在那里）。
   // 2026-12-05：核心三段（盘符、..、.md）原先在这里又抄一遍——只改一处会让两份谓词给出相反答案。
   if (ROOT_DOCS.test(rel)) return true;
@@ -93,7 +93,7 @@ export function backupDoc({ docsRoot, workspaceRoot = "", filePath, backupsDir, 
   if (!isDocPath(docsRoot, filePath, workspaceRoot)) return null;
   const abs = resolveTarget(filePath, { workspaceRoot, pluginRoot: docsRoot });
   if (abs === null || !existsSync(abs)) return null; // 新建：没有旧内容可留
-  const rel = relative(docsRoot, abs).replace(/\\/g, "/");
+  const rel = relPosix(docsRoot, abs);
   const versionDir = join(backupsDir, "docs", rel);
   mkdirSync(versionDir, { recursive: true });
   const stamp = localStamp(now);

@@ -4,7 +4,9 @@
 export function tokenize(text) {
   const out = new Set();
   // 2026-12-02（Q-4）：入口先 NFKC——全角字母/数字（ＡＰＩ）此前整类失索引，混合查询会丢半。
-  const lower = String(text ?? "").normalize("NFKC").toLowerCase();
+  // 2026-12-05（C-1）：与 normKey 同口径剥 \p{Cf}（零宽/方向控制符）——从网页粘进来的
+  // 零宽字符会把一个词切成两段，建了索引却召不回。
+  const lower = String(text ?? "").normalize("NFKC").toLowerCase().replace(/\p{Cf}/gu, "");
   for (const run of lower.match(/[a-z0-9_]{2,}/g) ?? []) out.add(run);
   // 汉字扩到 Ext B（\u{20000}-\u{2A6DF}），假名也收（メモリ这类词此前整类丢失）。
   // 二字组规则不变：单字不入索引是 2026-12-02 定的（单字 idf 过高会造成虚假重叠）。

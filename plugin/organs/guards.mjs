@@ -9,6 +9,8 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { GUARD_FACE } from "../lib/guard-face.mjs";
 import { workspaceRootOf } from "../lib/guard-path.mjs";
+import { baselinePathOf, markerPathOf } from "../lib/state-read.mjs";
+import { timedOut, VERIFY_TIMEOUT_MS } from "../lib/verify/timeouts.mjs";
 
 /**
  * @param {{ pluginDir: string, patchPath?: string, backupEdit?: Function | null,
@@ -17,8 +19,16 @@ import { workspaceRootOf } from "../lib/guard-path.mjs";
  *            noteWritten: (exec: object) => void, dropRead: (exec: object) => void }}
  */
 export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usage, review = null, workspaceRoot = "", graphPath = "" } = {}) {
+  // 快照 CLI 的树必须跟着这里的 pluginDir/backups 走（2026-12-05 B-4）：原先两个参数被忽略，
+  // CLI 自己按自身文件位置推树——测试/临时副本拍到的永远是现场插件树。
+  const backupsDir = join(pluginDir, "backups");
   const snapshotFn = () => {
-    const out = spawnSync(process.execPath, [join(pluginDir, "immunity", "snapshot.mjs")], { stdio: "ignore" });
+    const out = spawnSync(
+      process.execPath,
+      [join(pluginDir, "immunity", "snapshot.mjs"), "--root", pluginDir, "--backups", backupsDir],
+      { stdio: "ignore", timeout: VERIFY_TIMEOUT_MS },
+    );
+    if (timedOut(out)) throw new Error("快照 CLI 超时：备份没拍成，别继续改树。");
     if (out.status !== 0) throw new Error(`快照 CLI 退出码 ${out.status}`);
   };
   // 路径归一只有一份（lib/guard-path.mjs）：相对 file_path 的解析基准＝工作区根。
@@ -34,10 +44,10 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
     backupEdit,
     usage,
     review,
-    markerPath: join(pluginDir, ".gate-marker"),
-    backupsDir: join(pluginDir, "backups"),
+    markerPath: markerPathOf(pluginDir),
+    backupsDir,
     snapshotFn,
-    baselinePath: join(pluginDir, ".gate-baseline.json"),
+    baselinePath: baselinePathOf(pluginDir),
     docsRoot: join(pluginDir, "..", ".."),
     docsDir: join(pluginDir, ".."),
     changelogPath: join(pluginDir, "..", "变更记录.md"),

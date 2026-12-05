@@ -220,28 +220,34 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
       // 2026-12-04 已核「ctx.effect 可能缺失」不成立：effect 是 cordis Context 的核心方法
       // （ReflectService.mixin("fiber", ["runtime", "effect"])），插件 apply 收到的是真 Context；
       // 且 apply 抛错只让本插件 failed，不重试、不崩宿主。
-      ctx.effect(() =>
-        webServer.register({
-          kind: "exact",
-          path: "/memory-turn-kind",
-          handler: (req, res) => {
-            try {
-              const url = new URL(String(req.url ?? "/"), "http://localhost");
-              const sessionId = String(url.searchParams.get("session") ?? "");
-              // 与徽标同源：直接读投影快照（含 manual）；投影不可用时才回落到本地分类。
-              const view = badgeView(sessionId) ?? turnKindFor(sessionId);
-              res.statusCode = 200;
-              res.setHeader("content-type", "application/json; charset=utf-8");
-              res.setHeader("cache-control", "no-store");
-              res.end(JSON.stringify(view));
-            } catch {
-              res.statusCode = 500;
-              res.setHeader("content-type", "application/json; charset=utf-8");
-              res.end("{}");
-            }
-          },
-        }),
-      );
+      // D-6（2026-12-05）：注册抛错不能带走整个插件激活（那会让工具面整体消失）；
+      // 徽标出口降级为不可用，其余工具与守卫照常注册。
+      ctx.effect(() => {
+        try {
+          return webServer.register({
+            kind: "exact",
+            path: "/memory-turn-kind",
+            handler: (req, res) => {
+              try {
+                const url = new URL(String(req.url ?? "/"), "http://localhost");
+                const sessionId = String(url.searchParams.get("session") ?? "");
+                // 与徽标同源：直接读投影快照（含 manual）；投影不可用时才回落到本地分类。
+                const view = badgeView(sessionId) ?? turnKindFor(sessionId);
+                res.statusCode = 200;
+                res.setHeader("content-type", "application/json; charset=utf-8");
+                res.setHeader("cache-control", "no-store");
+                res.end(JSON.stringify(view));
+              } catch {
+                res.statusCode = 500;
+                res.setHeader("content-type", "application/json; charset=utf-8");
+                res.end("{}");
+              }
+            },
+          });
+        } catch {
+          return () => {};
+        }
+      });
     }
   }
 

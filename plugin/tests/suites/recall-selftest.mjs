@@ -8,6 +8,7 @@
 import { check, freshRoot, makeHarness, patchGraph, runEach, testId } from "../harness.mjs";
 import { tokenize } from "../../lib/text.mjs";
 import { normKey } from "../../lib/model.mjs";
+import { fieldMap } from "../../lib/scoring.mjs";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -115,6 +116,13 @@ async function testUnicodeFolding() {
   const extB = tokenize("𠀀𠀁");
   check("ExtB 汉字进索引", extB.size > 0, JSON.stringify([...extB]));
   check("零宽字符不制造第二个 key", normKey("密码\u200B策略") === normKey("密码策略"));
+  const zw = tokenize("密\u200B码");
+  check("零宽字符不切断二字组（C-1）", zw.has("密码"), JSON.stringify([...zw]));
+  check(
+    "文档侧也剥零宽（C-1）",
+    fieldMap({ key: "密\u200B码", tags: [], summary: "", body: "" }).key === "密码",
+    fieldMap({ key: "密\u200B码", tags: [], summary: "", body: "" }).key,
+  );
   check("全角 key 与半角同槽", normKey("ＡＰＩ") === normKey("api"));
 }
 

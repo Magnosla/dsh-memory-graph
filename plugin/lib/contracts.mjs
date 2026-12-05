@@ -60,17 +60,20 @@ export const OUTPUTS = {
     shape: "canon-path/v1",
     authority: "plugin",
     producer: "lib/guard-path.mjs",
-    forbid: null,
+    // 手写分隔符归一是第二生产者：posixPath/relPosix 是唯一入口。生产者自己跳过。
+    forbid: /\.replace\(\/\\\\\/g/,
     distinct: "",
-    status: "planned",
+    status: "enforced",
   },
   "key.normalized": {
     shape: "key/v1",
     authority: "plugin",
     producer: "lib/model.mjs",
-    forbid: null,
+    // 只抓「scope\0key」这一形状（含 node.scope 这类写法）：别处也有 NUL 拼接
+    // （确认键、id 对），那是别的契约，不能误伤。
+    forbid: /scope[^\n]{0,40}\\u0000/,
     distinct: "",
-    status: "planned",
+    status: "enforced",
   },
   "scope.shape": {
     shape: "scope/v1",
@@ -94,7 +97,7 @@ export const OUTPUTS = {
     producer: "lib/atomic.mjs",
     forbid: /writeTextAtomic\(/,
     distinct: "",
-    status: "planned",
+    status: "enforced",
   },
   "limits.page": {
     shape: "page-limit/v1",
@@ -102,7 +105,7 @@ export const OUTPUTS = {
     producer: "lib/limits.mjs",
     forbid: null,
     distinct: "",
-    status: "planned",
+    status: "enforced",
   },
   "registries": {
     shape: "name-list/v1",
@@ -110,6 +113,6 @@ export const OUTPUTS = {
     producer: "lib/tool-face.mjs",
     forbid: null,
     distinct: "",
-    status: "planned",
+    status: "enforced",
   },
 };

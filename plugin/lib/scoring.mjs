@@ -10,8 +10,9 @@ export function daysSince(iso) {
 }
 
 // 2026-12-05（M-7）：文档侧与查询侧同口径——tokenize 入口折了 NFKC，这里不折就会让
-// 全角字母/数字（ＡＰＩ）建了索引却匹配不上。字段一律先 NFKC 再小写。
-const fold = (value) => String(value ?? "").normalize("NFKC").toLowerCase();
+// 全角字母/数字（ＡＰＩ）建了索引却匹配不上。字段一律先 NFKC 再剥 \p{Cf}（C-1：零宽字符）
+// 再小写；剥零宽只在这里，别让查询侧与文档侧各走一路。
+const fold = (value) => String(value ?? "").normalize("NFKC").replace(/\p{Cf}/gu, "").toLowerCase();
 
 export function fieldMap(node) {
   const tagList = Array.isArray(node.tags) ? node.tags : [];

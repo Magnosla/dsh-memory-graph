@@ -13,6 +13,7 @@ import {
   downstream,
   exportSurface,
   importersOf,
+  importsOf,
   invalidMutationTargets,
   mutationSuites,
   selectMutations,
@@ -124,6 +125,12 @@ export async function run() {
     ),
   );
   check("导入反向边：a 的直接 importer 是 b", JSON.stringify(importersOf(graph, "lib/a.mjs")) === '["lib/b.mjs"]', "");
+  // C-6（2026-12-05）：注释里的 import 不进图（幻影边曾把无关文件拉进受影响集）。
+  check(
+    "注释里的 import 不进图（C-6）",
+    JSON.stringify(importsOf('// import "./ghost.mjs"\n/* from "./phantom.mjs" */\nimport x from "./real.mjs";')) === '["./real.mjs"]',
+    JSON.stringify(importsOf('// import "./ghost.mjs"\nimport x from "./real.mjs";')),
+  );
   check(
     "闭包：a 的下游含 b 与 c，不含 d",
     JSON.stringify(downstream(graph, ["lib/a.mjs"]).sort()) === JSON.stringify(["lib/a.mjs", "lib/b.mjs", "tools/c.mjs"]),
