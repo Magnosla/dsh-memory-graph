@@ -30,11 +30,13 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
     const out = spawnSync(process.execPath, [join(pluginDir, "immunity", "snapshot.mjs")], { stdio: "ignore" });
     if (out.status !== 0) throw new Error(`快照 CLI 退出码 ${out.status}`);
   };
-  const writeGuard = createWriteGuard({ pluginDir, backupEdit });
   // 路径归一只有一份（lib/guard-path.mjs）：相对 file_path 的解析基准＝工作区根。
   // 2026-12-04（审计·批 1 第 4 条）：基准优先由宿主显式给出（index 传 workspaceRoot）；
   // 取不到才退回「插件树上三层」——那是按本地布局碰巧正确的推断，不是契约。
   const root = workspaceRoot !== "" ? workspaceRoot : workspaceRootOf(pluginDir);
+  // 2026-12-05（M-5）：write 守卫也拿同一个 root。原先它自己再推一次「树上三层」，
+  // 宿主给出别的工作目录时，同一个相对路径在各守卫里会落到不同基准。
+  const writeGuard = createWriteGuard({ pluginDir, backupEdit, workspaceRoot: root });
   const creators = {
     "write-guard": () => writeGuard,
     "backup-guard": () =>

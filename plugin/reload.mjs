@@ -14,7 +14,8 @@ import { writeTextAtomic } from "./lib/atomic.mjs";
 import { planReload, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
 import { treeHash } from "./lib/change-set.mjs";
 import { readBaseline } from "./lib/state-read.mjs";
-import { PATCH_FILE } from "./lib/paths.mjs";
+import { MEMORY_DIR, PATCH_FILE } from "./lib/paths.mjs";
+import { activationFailureLine, waitForActivation } from "./lib/load-state.mjs";
 
 const explicit = process.argv[2];
 const profileDir = process.env.DSH_PROFILE_DIR ?? "";
@@ -54,7 +55,15 @@ if (plan.changed === false) {
   console.log(`标记已是 ${plan.afterLine}，未改动`);
   process.exit(0);
 }
+// 2026-12-05（6.2）：marker 的写入时刻就是门槛；写完等新实例写 loaded（≤10s）。
+// 等不到就明确报「插件不在运行」并 exit 2——这正是 2026-12-05 那次整场摘掉时看不见的盲区。
+const markerAt = Date.now();
 writeTextAtomic(patch, plan.after);
-console.log(`已重载：${patch} 第 ${plan.index} 行 ${plan.before} → ${plan.afterLine}`);
+const activated = await waitForActivation({ root: MEMORY_DIR, sinceMs: markerAt });
+if (!activated.ok) {
+  console.error(activationFailureLine(activated.state));
+  process.exit(2);
+}
+console.log(`已重载：${patch} 第 ${plan.index} 行 ${plan.before} → ${plan.afterLine}；新实例已激活（v${String(activated.state.version ?? "?")}）`);
 // 同一句由 gate 打：重载之后那一步里，本插件的工具调用会以 UNKNOWN_TOOL 失败。
 console.log(RELOAD_WINDOW_NOTE);

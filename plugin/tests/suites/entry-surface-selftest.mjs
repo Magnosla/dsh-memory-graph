@@ -50,6 +50,25 @@ export async function run() {
       "",
     );
 
+    // 2026-12-05（低21）：多节提示按顺序全部收集（原来只留最后一节，第一节变了基不动）；
+    // 工具 description 也进入口基。
+    const withSections = (first, second) => {
+      const apply = (ctx) => {
+        ctx.systemPrompt.section({ text: first });
+        ctx.systemPrompt.section({ text: second });
+      };
+      return captureEntrySurface(apply, root);
+    };
+    check("多节提示：第一节变了 → 基变", hashSurface(withSections("a", "x")) !== hashSurface(withSections("b", "x")), "");
+    check("多节提示：第二节变了 → 基变", hashSurface(withSections("a", "x")) !== hashSurface(withSections("a", "y")), "");
+    const withToolDesc = (description) => {
+      const apply = (ctx) => {
+        ctx.tools.register({ name: "a", description });
+      };
+      return captureEntrySurface(apply, root);
+    };
+    check("工具说明变了 → 基变", hashSurface(withToolDesc("甲")) !== hashSurface(withToolDesc("乙")), "");
+
     // 真实入口能被捕获（不比较内容，只证明能跑通）。
     const entryPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "index.js");
     const { apply } = await import(pathToFileURL(entryPath).href);

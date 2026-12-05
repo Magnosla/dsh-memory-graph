@@ -6,7 +6,7 @@
 // covers: lib/recall-gate.mjs
 
 import { check, freshRoot, makeHarness, runEach } from "../harness.mjs";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRecallGate } from "../../lib/recall-gate.mjs";
 import { createReviewRequests } from "../../organs/review-requests.mjs";
@@ -156,6 +156,34 @@ async function testReviewGate() {
       "副本内容就是原文",
       kept.length === 1 && readFileSync(join(badDir, kept[0]), "utf8") === corruptText,
       kept.length === 1 ? readFileSync(join(badDir, kept[0]), "utf8") : "(没有副本)",
+    );
+
+    // 2026-12-05（低10）：请求有时效——8 天前的请求不再挡写（否则 write 会被永久拒绝）。
+    const expiryPath = join(root, "review-expiry.json");
+    const oldTs = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    writeFileSync(
+      expiryPath,
+      JSON.stringify({ requests: [{ id: "r_old", sessionId: SESSION, count: 1, ts: oldTs }] }),
+      "utf8",
+    );
+    const expiryStore = createReviewRequests({ path: expiryPath });
+    check("过期请求读成空", expiryStore.read().length === 0, JSON.stringify(expiryStore.read()));
+    const expiryGate = createRecallGate({ usage: { stats: () => ({ hasTurn: true }) }, review: expiryStore });
+    check(
+      "过期请求不再挡写",
+      expiryGate({ name: "write", ...exec(SESSION), arguments: {} }) === undefined,
+      "仍被拒",
+    );
+
+    // 2026-12-05（低10）：save 走原子写——第二次保存留下上一版 .bak，半截文件不再可能。
+    const atomicPath = join(root, "review-atomic.json");
+    const atomicStore = createReviewRequests({ path: atomicPath });
+    atomicStore.add("s-a");
+    atomicStore.add("s-b");
+    check(
+      "请求文件走原子写（留 .bak）",
+      existsSync(`${atomicPath}.bak`) && readFileSync(`${atomicPath}.bak`, "utf8").includes("s-a"),
+      "",
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

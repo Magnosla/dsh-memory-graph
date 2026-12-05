@@ -100,8 +100,12 @@ export function createRelations({ ledger, recall }) {
       if (root.status !== "active") {
         throw new Error(`${id} 当前是 ${root.status}：候选只给活结论找（维护模式下先 memory_restore，或重写）。`);
       }
-      const rawLimit = Number(args.limit);
-      const limit = Math.max(1, Math.min(20, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 8));
+      // 2026-12-05（低13）：与 memory_expand 同口径——非整数/越界硬拒，不夹取回落。
+      // 夹取会让 memory_suggest(limit: 0) 静默变成 1，用户以为参数生效了。
+      if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 20)) {
+        throw new Error(`memory_suggest 的 limit 必须是 1..20 的整数；收到 ${JSON.stringify(args.limit)}。`);
+      }
+      const limit = args.limit === undefined ? 8 : args.limit;
       const { liveTokens, linked, scored } = recall.similar(root);
       const suggestions = scored.slice(0, limit).map((item) => ({
         id: String(item.node.id),

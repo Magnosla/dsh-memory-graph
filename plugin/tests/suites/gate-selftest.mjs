@@ -2,9 +2,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check } from "../harness.mjs";
+import { check, PLUGIN } from "../harness.mjs";
 import { classify, coverageLine, createGate, failureLines, runSelftestStep, treeHash, writeFailureDigest } from "../../gate.mjs";
-import { needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles } from "../../lib/change-set.mjs";
+import { gatedFiles, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles } from "../../lib/change-set.mjs";
+import { PATCH_FILE } from "../../lib/paths.mjs";
 import { upgradePlan } from "../../lib/upgrade.mjs";
 import { clearMarker, hasMarker, readBaseline, setMarker, writeBaseline } from "../../immunity/state.mjs";
 import { createBackupGuard } from "../../lib/backup-guard.mjs";
@@ -55,6 +56,34 @@ export async function run() {
       rmSync(sentinelDir, { recursive: true, force: true });
     }
   }
+  // 2026-12-05（M-10）：起点标记的锚点正则必须与真实表同形。旧正则漏了引号，真表上数出 0 个锚点，
+  // `anchors > 0` 的哨兵整段失效——格式漂移时静默绿。真表与一条「冒号后有空格」的漂移各钉一次。
+  {
+    const realTable = readFileSync(join(PLUGIN, "tests", "mutate-check.mjs"), "utf8");
+    const anchors = (realTable.match(/"name"\s*:\s*"M\d+/g) ?? []).length;
+    const objects = (realTable.match(/\{"name":"M/g) ?? []).length;
+    check("真实变异表：起点标记锚点数与对象数一致", anchors > 0 && anchors === objects, `${anchors}/${objects}`);
+  }
+  {
+    const driftDir = mkdtempSync(join(tmpdir(), "expect-anchor-"));
+    try {
+      mkdirSync(join(driftDir, "tests"), { recursive: true });
+      writeFileSync(
+        join(driftDir, "tests", "mutate-check.mjs"),
+        '  {"name":"M1 甲","expect":"断言甲"},\n  {"name": "M2 乙","expect":"断言乙"},\n',
+        "utf8",
+      );
+      writeFileSync(join(driftDir, "out.txt"), "  ok    断言甲\n", "utf8");
+      const problems = expectNameProblems(driftDir, join(driftDir, "out.txt"));
+      check(
+        "变异表起点标记漂移：冒号后空格被点出",
+        problems.length === 1 && /起点标记漂移/.test(problems[0]),
+        JSON.stringify(problems),
+      );
+    } finally {
+      rmSync(driftDir, { recursive: true, force: true });
+    }
+  }
   // 2026-12-02（H-3）：注入总预算 0 曾被 `|| undefined` 兜成默认值，配置错误永不可见。
   check("注入预算 0 被指为不合法", protocolAuthority({ protocol: "x", budget: 0 }).includes("不合法"));
   // 2026-12-02（C-3）：「哪些目录算代码」只有一份出处（lib/layers.mjs 的 GATED_DIRS）。
@@ -93,6 +122,9 @@ export async function run() {
   check("根 CLI 不需要重载", needsReload("gate.mjs") === false, "");
   check("index.js 需要重载", needsReload("index.js") === true, "");
   check("client.js 需要刷新页面", needsPageRefresh("client.js") === true && needsReload("client.js") === false, "");
+  // 2026-12-05（低19）：补丁文件进 hash 输入（改 patch 不再报「0 改动」）；图标也要刷新页面。
+  check("cordis.patch.yml 进改动集", gatedFiles(PLUGIN).includes(PATCH_FILE), "");
+  check("icon.svg 需要刷新页面", needsPageRefresh("icon.svg") === true && needsReload("icon.svg") === false, "");
   // 默认链路不跑变异，但 expect 写错名（或断言被改名）必须当场红：静态核名的纯函数。
   check(
     "变异 expect 名不存在被点出",

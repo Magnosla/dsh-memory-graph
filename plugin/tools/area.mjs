@@ -323,7 +323,7 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
             layer: def?.layer ?? "",
             desc: def?.desc ?? "",
             warning:
-              "种子区：layer/desc 由 areas.json 决定，create 不会改变它；被移除的种子区也只在 areas.json 里恢复。",
+              "种子区：layer/desc 由 areas.json 决定，create 不会改变它。被移除的种子区要恢复：先删 areas.json 里那行种子，再 create（areaDef 会把 graph.json 的 areas.removed 里同 id 一并清掉）；只改 areas.json 不删 removal 标记不够。",
           };
         }
         if (table.byId.has(id)) {
@@ -343,14 +343,12 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
           };
         }
         const norm = (s) => String(s).replace(/[《》〈〉\s（）()【】[\]·\-—_、，,。]/g, "");
+        // 2026-12-05（§五②）：删掉 R-3「暂缓」旧注释——硬拒已在上面落地，留着只会让人以为还没做。
         const near = [...table.byId.keys()].filter((key) => {
           const a = norm(key);
           const b = norm(id);
           return a.length > 0 && b.length > 0 && (a === b || a.includes(b) || b.includes(a));
         });
-        // 2026-12-02（R-3 暂缓）：种子区同名 create 的 layer/desc 会被种子静默覆盖。想把「硬拒」
-        // 或「如实标注」做进来，但 seedIds 判断是 M35 的锚点（同形会命中两次）；测试又把
-        // 「用种子 id 立同一份定义」当幂等写法。留到批 K 尾巴与锚点一起重排。
         if (near.length > 0 && args.force !== true) {
           return { status: "near", id, existing: near };
         }
@@ -362,7 +360,8 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
     },
     presentCall: (args) => ({
       card: "generic",
-      title: `Area ${args.action === "remove" ? "remove" : "create"}: ${args.id ?? ""}`,
+      // 2026-12-05（低14）：三值映射——update 不该显示成 create。
+      title: `Area ${args.action === "remove" ? "remove" : args.action === "update" ? "update" : "create"}: ${args.id ?? ""}`,
       kind: "other",
       rawInput: args,
     }),

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { MEMORY_DIR, DIARY_INDEX_PATH } from "./lib/paths.mjs";
 import { formatResults, formatNode, formatExpand } from "./lib/format.mjs";
 import { formatStatus } from "./lib/status-text.mjs";
-import { staleCodeLine } from "./lib/code-freshness.mjs";
+import { staleCodeLine, pluginVersion } from "./lib/code-freshness.mjs";
 import { runtimeFiles } from "./lib/change-set.mjs";
 import { latestUserText, latestUserTextFromSession } from "./lib/host-text.mjs";
 import { createDiaryWrite } from "./organs/diary-write.mjs";
@@ -40,11 +40,14 @@ import { backupBeforeEdit } from "./profile-backup.mjs";
 import { TOOL_FACE, maintenanceNames } from "./lib/tool-face.mjs";
 import { createGuards } from "./organs/guards.mjs";
 import { createReviewRequests } from "./organs/review-requests.mjs";
+import { createLoadState } from "./organs/load-state.mjs";
 
 const name = "memory-graph";
 const inject = ["tools", "systemPrompt", "agents"];
 // 插件目录：文档同步要知道代码树在哪（数据目录随 config.root 变，代码树不变）。
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
+// 本实例的版本：加载时取一次，与磁盘 package.json 对照（6.3：mtime 判据会被回滚重跑 apply 抹掉）。
+const PLUGIN_VERSION = pluginVersion(PLUGIN_DIR);
 // 运行期文件只在加载时算一次：状态行每步都问「代码是否比实例新」，不能每步读全树源文件。
 const RUNTIME_FILES = runtimeFiles(PLUGIN_DIR);
 // 本实例的加载时间：与磁盘代码 mtime 对照，用来发现「改了没重载」。
@@ -55,7 +58,41 @@ function utcIso() {
   return new Date().toISOString();
 }
 
+/**
+ * 加载入口：整体包 try/catch，成功/失败都写 load-state（2026-12-05，6.1）。
+ * 宿主激活失败不回滚、warn 只进宿主 console，所以「新实例到底起没起来」只能由插件自己写下来。
+ */
 export function apply(ctx, config) {
+  const root = String(config?.root ?? MEMORY_DIR);
+  const loadState = createLoadState({ root });
+  // 自检写入是副作用：检查/夹具类的一次性实例可关掉，免把真实库的 load-state 刷成自己。
+  const enabled = config?.loadState !== false;
+  try {
+    const result = applyPlugin(ctx, config);
+    if (enabled) {
+      loadState.write({
+        phase: "loaded",
+        version: PLUGIN_VERSION,
+        pid: process.pid,
+        loadedAt: new Date().toISOString(),
+      });
+    }
+    return result;
+  } catch (error) {
+    if (enabled) {
+      loadState.write({
+        phase: "failed",
+        error: String(error?.message ?? error),
+        stack: String(error?.stack ?? ""),
+        version: PLUGIN_VERSION,
+        time: new Date().toISOString(),
+      });
+    }
+    throw error;
+  }
+}
+
+function applyPlugin(ctx, config) {
   // 维护工具默认不注册：memory_restore 只在 config.maintenance=true 时挂上，
   // 平时不占每轮的工具 schema（见 cordis.patch.yml 的注释）。
   const MAINTENANCE = config?.maintenance === true;
@@ -161,9 +198,17 @@ export function apply(ctx, config) {
   const healthLine = () => ledger.healthLine();
 
   // 加载期冒烟的行为在 domains/recall.mjs（index 不碰节点字段）；这里只把它接进状态行。
+  // 2026-12-05（Q-5）：冒烟要真召回一次（全库 BM25），不能每步都跑——只在结构写 / 重载后失效。
+  let smokeCache = null;
+  const invalidateSmoke = () => {
+    smokeCache = null;
+  };
+  ledger.onAppend(invalidateSmoke);
+  ledger.onReload(invalidateSmoke);
   function smokeLine() {
     load();
-    return recall.smoke();
+    if (smokeCache === null) smokeCache = recall.smoke();
+    return smokeCache;
   }
 
   // 状态行的取数在这里（跨器官编排留在 index），拼句子在 lib/status-text.mjs。
@@ -205,7 +250,7 @@ export function apply(ctx, config) {
       turnKind: turnKindLine(),
       health: [
         healthLine(),
-        staleCodeLine({ pluginDir: PLUGIN_DIR, loadedAt: LOADED_AT, runtime: RUNTIME_FILES }),
+        staleCodeLine({ pluginDir: PLUGIN_DIR, loadedAt: LOADED_AT, runtime: RUNTIME_FILES, instanceVersion: PLUGIN_VERSION }),
         workspaceRootFallback
           ? "路径基准：宿主没给工作目录，按插件树上三层推断（本地布局碰巧正确；换安装位置要核对）"
           : "",

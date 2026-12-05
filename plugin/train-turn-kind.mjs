@@ -30,6 +30,13 @@ const LABEL_TO_KIND = {
 const KIND_TO_LABEL = Object.fromEntries(Object.entries(LABEL_TO_KIND).map(([label, kind]) => [kind, label]));
 const CLASS_INDEX = new Map(CLASSES.map((kind, index) => [kind, index]));
 
+// 2026-12-05（M-6）：两个来源写法不同——种子表写中文标签，聊天纠正日志的 corrected 记的是协议 id。
+// 双向兼容，别让其中一边整批静默丢样本（229 条 correction 曾因此全被丢）。
+function kindOfLabel(value) {
+  const key = String(value ?? "");
+  return LABEL_TO_KIND[key] ?? (CLASSES.includes(key) ? key : undefined);
+}
+
 function parseSeed(markdown) {
   const rows = [];
   let pending = null;
@@ -63,7 +70,7 @@ function parseSeed(markdown) {
       const suggestion = normalize(row.suggestion);
       const final = normalize(row.changed || row.final || suggestion);
       const verified = !row.excluded;
-      return { ...row, suggestion, final, verified, label: LABEL_TO_KIND[final] ?? null };
+      return { ...row, suggestion, final, verified, label: kindOfLabel(final) ?? null };
     })
     .filter((row) => row.label !== null);
 }
@@ -80,7 +87,7 @@ function readCorrections(file) {
       continue;
     }
     if (record?.t !== "correction") continue;
-    const label = LABEL_TO_KIND[String(record.corrected ?? "")];
+    const label = kindOfLabel(String(record.corrected ?? ""));
     const text = String(record.text ?? "").trim();
     if (label === undefined || text.length === 0) continue;
     out.push({ row: 0, text, suggestion: "", final: String(record.corrected ?? ""), verified: true, label, source: record.source ?? "correction" });
@@ -172,6 +179,12 @@ const samples = verified.map((item) => ({
   features: featuresFor(item.text, DEFAULT_RULES),
   source: item.source ?? "seed",
 }));
+
+// 2026-12-05（低17）：空样本别算 acc=NaN%——那是「没东西可训」，不是训练结果。
+if (samples.length === 0) {
+  console.error("没有可用样本（seed 与 correction 都为空/均不可用）：不训练，也不写候选模型。");
+  process.exit(1);
+}
 
 writeText(
   SEED_JSONL,

@@ -19,7 +19,8 @@ import { spawnSync } from "node:child_process";
 import { readBytes, readText, writeText } from "./lib/text-io.mjs";
 import { writeTextAtomic } from "./lib/atomic.mjs";
 import { planReload, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
-import { PATCH_FILE } from "./lib/paths.mjs";
+import { MEMORY_DIR, PATCH_FILE } from "./lib/paths.mjs";
+import { activationFailureLine, waitForActivation } from "./lib/load-state.mjs";
 import { latestLoggedDate, latestLoggedVersion } from "./lib/version-log.mjs";
 import { localStamp } from "./lib/stamp.mjs";
 import { captureEntrySurface, hashSurface } from "./lib/entry-surface.mjs";
@@ -354,7 +355,7 @@ export function createGate({
  * 返回 { note, reloaded }：reloaded 为真时，调用方还要单独打印重载窗口的读法
  * （lib/reload.mjs 的 RELOAD_WINDOW_NOTE）——那句是预测，不是汇报，别并进总结行。
  */
-function autoReloadNote(pluginDir) {
+async function autoReloadNote(pluginDir) {
   const real = resolve(pluginDir).toLowerCase();
   if (real.startsWith(resolve(tmpdir()).toLowerCase())) return { note: "；运行时已改（副本里不自动重载）", reloaded: false };
   const profileDir = process.env.DSH_PROFILE_DIR ?? "";
@@ -365,8 +366,20 @@ function autoReloadNote(pluginDir) {
   try {
     const plan = planReload(readText(patchPath), Date.now());
     if (!plan.ok) throw new Error(plan.error);
-    if (plan.changed) writeTextAtomic(patchPath, plan.after);
-    return { note: `；已自动重载（${plan.afterLine}）`, reloaded: plan.changed === true };
+    if (!plan.changed) return { note: `；已自动重载（${plan.afterLine}）`, reloaded: false };
+    // 2026-12-05（6.2）：marker 的写入时刻就是「新实例的 loadedAt 必须晚于」的门槛。
+    const markerAt = Date.now();
+    writeTextAtomic(patchPath, plan.after);
+    // 重载后自检：插件自己写 loaded；等不到就是「插件不在运行」，不能当成功报。
+    const activated = await waitForActivation({ root: MEMORY_DIR, sinceMs: markerAt });
+    if (!activated.ok) {
+      console.error(activationFailureLine(activated.state));
+      process.exit(2);
+    }
+    return {
+      note: `；已自动重载（${plan.afterLine}）；新实例已激活（v${String(activated.state.version ?? "?")}）`,
+      reloaded: true,
+    };
   } catch (error) {
     return { note: `；自动重载失败：${String(error?.message ?? error)}`, reloaded: false };
   }
@@ -439,7 +452,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     } catch {
       pkgVersion = "?";
     }
-    const reloadInfo = result.reload && result.ok ? autoReloadNote(pluginDir) : null;
+    const reloadInfo = result.reload && result.ok ? await autoReloadNote(pluginDir) : null;
     // 2026-12-04：重载与不重载都要说原因，别让人从「没重载」猜。
     const reloadTail = result.reload
       ? `；重载判定：${result.reloadReason ?? "原因未知"}${

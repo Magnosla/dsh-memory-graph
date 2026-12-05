@@ -1,6 +1,6 @@
 - insert:
     - id: memory-graph
-      name: 'dsh-memory-graph'
+      name: '@local/dsh-memory-graph'
       # 数据目录不写在这里：缺省由 lib/paths.mjs 按“plugin/../数据”算出来，
       # 搬迁或换库时用 DSH_MEMORY_DATA 覆盖。留 root/diaryIndex 也可以（宿主传得进），
       # 但那是 override，不是唯一出处。

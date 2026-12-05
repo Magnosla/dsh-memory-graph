@@ -192,10 +192,12 @@ if (command === "add") {
     console.error('用法：node diary.mjs add "一句话" [--body "正文"|--body -]');
     process.exit(1);
   }
-  const idx = requireWritable();
+  // 2026-12-05（低7）：只做一次可读性预检，不把读到的索引传进器官——器官必须自己
+  // 「先取 sha 再读」，否则中间窗口里的追加会被整份重写吃掉（CLI 路径的 H-2）。
+  requireWritable();
   warnNoAuthor();
   try {
-    const entry = diaryWrite.add({ hook, body, author: AUTHOR, index: idx });
+    const entry = diaryWrite.add({ hook, body, author: AUTHOR });
     console.log(`已建：${entry.id}  ${entry.file}`);
   } catch (error) {
     console.error(String(error?.message ?? error));

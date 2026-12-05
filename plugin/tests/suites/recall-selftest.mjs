@@ -118,6 +118,44 @@ async function testUnicodeFolding() {
   check("全角 key 与半角同槽", normKey("ＡＰＩ") === normKey("api"));
 }
 
+async function testDocumentSideFolding() {
+  // 2026-12-05（M-7）：查询侧 tokenize 折 NFKC、文档侧不折 → 全角标题建了索引却召不回。
+  const root = freshRoot("doc-fold");
+  try {
+    const h = makeHarness(root);
+    for (let i = 0; i < 9; i += 1) {
+      await h.call("memory_write", {
+        kind: "fact",
+        key: `垫底${i}`,
+        summary: `无关条目${i}`,
+        tags: ["t"],
+        provenance: "doc",
+      });
+    }
+    const full = await h.call("memory_write", {
+      kind: "fact",
+      key: "ＡＰＩ 全角标题",
+      summary: "全角标题的检索测试",
+      tags: ["全角"],
+      provenance: "doc",
+    });
+    const half = await h.call("memory_search", { query: "api" });
+    check(
+      "文档侧折 NFKC：半角查询召回全角标题",
+      half.results.some((item) => item.id === full.id),
+      JSON.stringify(half.results.map((item) => item.key)),
+    );
+    const exact = await h.call("memory_search", { query: "ＡＰＩ 全角标题" });
+    check(
+      "精确 key 也折 NFKC：全角查询命中同一条",
+      exact.results[0]?.id === full.id,
+      JSON.stringify(exact.results.map((item) => item.key)),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function testTokenizer() {
   const root = freshRoot("tokenizer");
   try {
@@ -492,6 +530,7 @@ export const covers = ["domains/recall.mjs", "lib/text.mjs", "lib/scoring.mjs", 
 export async function run() {
   await runEach([
     ["testUnicodeFolding", testUnicodeFolding],
+    ["testDocumentSideFolding", testDocumentSideFolding],
     ["testQuota", testQuota],
     ["testWeight", testWeight],
     ["testLengthBias", testLengthBias],

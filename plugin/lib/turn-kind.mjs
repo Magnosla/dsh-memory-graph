@@ -51,6 +51,9 @@ const NEGATION_PREFIXES = ["不叫", "不是", "不算", "并非", "不再", "�
 /** A 不 A 问句：行不行 / 好不好 / 是不是。这类句子的第一个字不算指令。 */
 const A_NOT_A = /(.)不\1/;
 
+/** 五个协议类型 id：分类、训练标签与状态行都按这五个走，不是可扩展的分类体系。 */
+export const PROTOCOL_KIND_IDS = ["verification", "decision", "production", "divergence", "continuation"];
+
 /** 单条规则至少要有非空字符串 id；其余字段缺失按“没有关键词”处理，不抛。 */
 function isValidKind(kind) {
   return (
@@ -70,6 +73,19 @@ function isValidKind(kind) {
 export function normalizeRules(rules) {
   const source = rules !== null && typeof rules === "object" ? rules : undefined;
   const kinds = Array.isArray(source?.kinds) ? source.kinds.filter(isValidKind) : [];
+  // 2026-12-05（低11）：五个协议 id 不是自定义分类体系——缺任何一个都退回内置规则，
+  // 否则 byId("verification") 找不到，该类型静默失效（分类与训练标签会悄悄漂）。
+  if (kinds.length > 0) {
+    const ids = new Set(kinds.map((kind) => kind.id));
+    const missing = PROTOCOL_KIND_IDS.filter((id) => !ids.has(id));
+    if (missing.length > 0) {
+      return {
+        kinds: DEFAULT_RULES.kinds,
+        priority: DEFAULT_RULES.priority,
+        fallback: `turn-kind.json 缺协议类型 ${missing.join("、")}，已回退内置规则`,
+      };
+    }
+  }
   const base = kinds.length > 0 ? source : DEFAULT_RULES;
   const usableKinds = kinds.length > 0 ? kinds : DEFAULT_RULES.kinds;
   const priority = Array.isArray(base?.priority)
@@ -78,10 +94,25 @@ export function normalizeRules(rules) {
   return {
     kinds: usableKinds,
     priority: priority.length > 0 ? priority : DEFAULT_RULES.priority,
+    fallback: "",
   };
 }
 
+/** 标签或协议 id → 协议 id；两种写法都认（训练语料与纠正日志来源不同，2026-12-05 M-6）。 */
+export function kindOfLabel(value) {
+  const key = String(value ?? "").trim();
+  if (key === "") return undefined;
+  const byLabel = DEFAULT_RULES.kinds.find((kind) => kind.label === key);
+  if (byLabel !== undefined) return byLabel.id;
+  return PROTOCOL_KIND_IDS.includes(key) ? key : undefined;
+}
+
 function occurrences(source, keyword) {
+  // 2026-12-05（低12）：纯英文关键词按词边界——preview / interview 里的 review 不是审查。
+  if (/^[a-z][a-z0-9_-]*$/i.test(keyword)) {
+    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return [...source.matchAll(new RegExp(`\\b${escaped}\\b`, "gi"))].map((match) => match.index);
+  }
   const out = [];
   let index = source.indexOf(keyword);
   while (index !== -1) {

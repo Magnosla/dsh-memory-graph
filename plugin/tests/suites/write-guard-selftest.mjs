@@ -143,6 +143,35 @@ export async function run() {
   });
   check("包管理器状态 write 也拒", typeof lockWrite === "string", lockWrite ?? "");
 
+  // 2026-12-05（低6）：尾点变体在 Windows 上是同一份文件，不能让 B 级与 patch 规则绕过。
+  if (process.platform === "win32") {
+    const dottedB = bGuard({
+      name: "edit",
+      arguments: {
+        file_path: "C:\\Users\\u\\.dsh\\profiles\\desktop\\cordis.yml.",
+        old_string: "a",
+        new_string: "b",
+      },
+    });
+    check("尾点变体的 B 级文件 edit 也被拒", typeof dottedB === "string" && dottedB.includes("宿主生成物"), dottedB ?? "");
+    const dottedPatch = bGuard({
+      name: "write",
+      arguments: { file_path: "C:\\Users\\u\\.dsh\\profiles\\desktop\\cordis.patch.yml." },
+    });
+    check(
+      "尾点变体的 patch write 也被拒",
+      typeof dottedPatch === "string" && dottedPatch.includes("cordis.patch"),
+      dottedPatch ?? "",
+    );
+  }
+  // 2026-12-05（低4）：patch 拒写只对 profile 里那份成立（与 package.json 分支对称）。
+  const otherPatch = bGuard({ name: "write", arguments: { file_path: "C:\\x\\cordis.patch.yml" } });
+  check(
+    "非 profile 的同名 patch 不被当成 profile 组合文件",
+    typeof otherPatch === "string" && otherPatch.includes("先 read"),
+    otherPatch ?? "",
+  );
+
   // 变异飞行锁（2026-12-02）：变异在跑时改插件树会让整轮作废，守卫直接拒；插件树外不受影响。
   const lockRoot = mkdtempSync(join(tmpdir(), "memory-guard-lock-"));
   try {
@@ -176,19 +205,29 @@ export async function run() {
 
   // 2026-12-04 审计：read 的窗口在 pre-tool 登记，失败的 read 不算读过——post-execute 调
   // dropRead 撤掉那一次窗口；只撤那一次，同 key 上别的成功读窗口保留。
+  // 2026-12-05（低3）：撤窗口以 execution 对象为键（pre-tool 与 post-execute 是同一次调用），
+  // 没登记过的调用不撤——否则会误撤上一次成功读。
   {
     const dropGuard = createWriteGuard({ exists, stat, lines });
-    dropGuard({ name: "read", arguments: { file_path: "C:\\x\\a.md" } });
-    dropGuard.dropRead({ name: "read", arguments: { file_path: "C:\\x\\a.md" } });
+    const failedRead = { name: "read", arguments: { file_path: "C:\\x\\a.md" } };
+    dropGuard(failedRead);
+    dropGuard.dropRead(failedRead);
     const afterDrop = dropGuard({ name: "write", arguments: { file_path: "C:\\x\\a.md" } });
     check("失败 read 撤回窗口后覆写被拒", typeof afterDrop === "string" && afterDrop.includes("先 read"), afterDrop ?? "");
 
     const keepGuard = createWriteGuard({ exists, stat, lines });
     keepGuard({ name: "read", arguments: { file_path: "C:\\x\\a.md" } });
-    const half = { file_path: "C:\\x\\a.md", offset: 1, limit: 1 };
-    keepGuard({ name: "read", arguments: half });
-    keepGuard.dropRead({ name: "read", arguments: half });
+    const halfExec = { name: "read", arguments: { file_path: "C:\\x\\a.md", offset: 1, limit: 1 } };
+    keepGuard(halfExec);
+    keepGuard.dropRead(halfExec);
     const afterKeep = keepGuard({ name: "write", arguments: { file_path: "C:\\x\\a.md" } });
     check("撤回只撤失败那次，成功读的窗口保留", afterKeep === undefined, afterKeep ?? "");
+
+    // 没登记窗口的 dropRead 不能顺手续掉上一次成功读（2026-12-05 低3 的反例）。
+    const noRegGuard = createWriteGuard({ exists, stat, lines });
+    noRegGuard({ name: "read", arguments: { file_path: "C:\\x\\b.md" } });
+    noRegGuard.dropRead({ name: "read", arguments: { file_path: "C:\\x\\b.md" } });
+    const afterNoReg = noRegGuard({ name: "write", arguments: { file_path: "C:\\x\\b.md" } });
+    check("没登记过的 dropRead 不动上一次成功读", afterNoReg === undefined, afterNoReg ?? "");
   }
 }

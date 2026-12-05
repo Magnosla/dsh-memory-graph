@@ -650,6 +650,92 @@ async function testOwnerTakeoverWhenWriterDead() {
   }
 }
 
+async function testOwnerTakeoverWhenWriterStale() {
+  // 2026-12-05（M-2）：活 pid 不等于活的写者——挂起/崩溃边缘的会话会一直占着写权（两小时上限）。
+  const root = freshRoot("owner-stale");
+  try {
+    const ledger = createLedger({ graphPath: join(root, "graph.json"), now: () => TS, isAlive: () => true });
+    ledger.load();
+    const threeHoursAgo = new Date(Date.parse(TS) - 3 * 60 * 60 * 1000).toISOString();
+    writeFileSync(
+      join(root, "graph.owner"),
+      `${JSON.stringify({ pid: 4242, token: "old-session", startedAt: threeHoursAgo })}\n`,
+      "utf8",
+    );
+    await appendWrite(ledger, node(testId("m_after_stale")));
+    const owner = JSON.parse(readFileSync(join(root, "graph.owner"), "utf8"));
+    check("活但过期的写权被接管", owner.pid === process.pid && owner.token !== "old-session", JSON.stringify(owner));
+    check("过期写权接管后写入落盘", ledger.get(testId("m_after_stale")) !== undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testLoadUsesOneRead() {
+  // 2026-12-05（M-1）：解析与基准 sha 用同一份字节；BOM 不再让「读入的」与「盘上的」两侧口径分叉。
+  const root = freshRoot("one-read");
+  try {
+    const graphPath = join(root, "graph.json");
+    const text = readFileSync(graphPath, "utf8");
+    writeFileSync(graphPath, `\uFEFF${text}`, "utf8");
+    const ledger = createLedger({ graphPath, now: () => TS });
+    ledger.load();
+    check("带 BOM 的图能加载", ledger.loaded === true, String(ledger.loadError));
+    await appendWrite(ledger, node(testId("m_bom")));
+    check("BOM 文件上的结构写成功（基准是同一次读入的字节）", ledger.get(testId("m_bom")) !== undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testCounterFlushOwnership() {
+  // 2026-12-05（M-3）：计数落盘也写整图，必须过写权；被挡下要留痕（不能静默丢）。
+  const root = freshRoot("counter-owner");
+  try {
+    const graphPath = join(root, "graph.json");
+    const ledger = createLedger({ graphPath, now: () => TS, isAlive: () => true });
+    ledger.load();
+    await appendWrite(ledger, node(testId("m_counted")));
+    ledger.bump(testId("m_counted"), "cite");
+    writeFileSync(
+      join(root, "graph.owner"),
+      `${JSON.stringify({ pid: 4242, token: "other-session", startedAt: TS })}\n`,
+      "utf8",
+    );
+    const flushed = await ledger.flush();
+    check("写权在别人手里时计数不落盘", flushed === false);
+    const disk = parseGraph(readFileSync(graphPath, "utf8"));
+    const persisted = disk.nodes.find((item) => item.id === testId("m_counted"));
+    check("计数没有被写进盘", (persisted?.stats?.cite ?? 0) === 0, JSON.stringify(persisted?.stats));
+    check("计数丢失留痕", ledger.healthLine().includes("计数落盘被跳过"), ledger.healthLine());
+
+    // 死写者留下的 owner：flush 接管后必须先重载再落盘，否则会拿旧内存图覆盖。
+    const takeoverRoot = freshRoot("counter-takeover");
+    try {
+      const takeover = createLedger({
+        graphPath: join(takeoverRoot, "graph.json"),
+        now: () => TS,
+        isAlive: () => false,
+      });
+      takeover.load();
+      await appendWrite(takeover, node(testId("m_ct")));
+      takeover.bump(testId("m_ct"), "cite");
+      writeFileSync(
+        join(takeoverRoot, "graph.owner"),
+        `${JSON.stringify({ pid: 4242, token: "dead-session", startedAt: TS })}\n`,
+        "utf8",
+      );
+      const afterTakeover = await takeover.flush();
+      check("接管后计数 flush 被跳过（内存已重载）", afterTakeover === false);
+      check("接管时留痕", takeover.healthLine().includes("计数落盘被跳过"), takeover.healthLine());
+    } finally {
+      rmSync(takeoverRoot, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function testShapeGuards() {
   // 2026-12-04（审计·批 5）：形状错就明确拒，别在深处抛 TypeError 或静默写成空数组。
   let serializeMessage = "";
@@ -701,6 +787,9 @@ export async function run() {
     ["testReplayRechecksLinkTarget", testReplayRechecksLinkTarget],
     ["testOwnerRefusesSecondWriter", testOwnerRefusesSecondWriter],
     ["testOwnerTakeoverWhenWriterDead", testOwnerTakeoverWhenWriterDead],
+    ["testOwnerTakeoverWhenWriterStale", testOwnerTakeoverWhenWriterStale],
+    ["testLoadUsesOneRead", testLoadUsesOneRead],
+    ["testCounterFlushOwnership", testCounterFlushOwnership],
     ["testShapeGuards", testShapeGuards],
   ]);
 }

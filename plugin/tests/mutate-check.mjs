@@ -98,7 +98,7 @@ const MUTATIONS = [
   {"name":"M4 计数不累加","file":"organs/ledger.mjs","old":"    node.stats[field] += 1;","neu":"    node.stats[field] += 0;","expect":"计数在内存里累加"},
   {"name":"M5 回合末不落盘","file":"organs/ledger.mjs","old":"    if (!countersDirty) return false;","neu":"    return false;","expect":"回合结束落一次盘"},
   {"name":"M506 相对路径不按工作区根解析","file":"lib/guard-path.mjs","old":"  if (workspaceRoot !== \"\") return resolve(workspaceRoot, value);","neu":"  if (false) return resolve(workspaceRoot, value);","expect":"文档策略认工作区相对写法"},
-  {"name":"M507 write 放过 B 级文件","file":"lib/write-guard.mjs","old":"    if (PROFILE_RE.test(target) && NEVER_EDIT.has(base)) {","neu":"    if (false && NEVER_EDIT.has(base)) {","expect":"B 级文件 write 也被拒（读过后仍然拒）"},
+  {"name":"M507 write 放过 B 级文件","file":"lib/write-guard.mjs","old":"    if (PROFILE_RE.test(canonical) && NEVER_EDIT.has(base)) {","neu":"    if (false && NEVER_EDIT.has(base)) {","expect":"B 级文件 write 也被拒（读过后仍然拒）"},
   {"name":"M508 精确 key 也受阈值约束","file":"domains/recall.mjs","old":"      if (rel < 0.15 && !isExactKey(doc.node)) continue;","neu":"      if (rel < 0.15) continue;","expect":"单条库按 key 查得到自己"},
   {"name":"M505 落盘不看别人改过","file":"organs/ledger.mjs","old":"  function persist() {\n    writeGraphChecked();","neu":"  function persist() {\n    writeTextAtomic(graphPath, serializeGraph(snapshot()));","expect":"别的进程写的节点不会被我这边落盘抹掉"},
   {"name":"M6 计数不补 miss","file":"organs/usage.mjs","old":"          if (ledger.bump(id, \"miss\")) counted.add(id);","neu":"          void 0;","expect":"未被引用的召回项每回合末各记一次 miss（3 次）"},
@@ -166,11 +166,11 @@ const MUTATIONS = [
   {"name":"M63 守卫参数不解析字符串","file":"lib/guard-args.mjs","old":"      return JSON.parse(raw);","neu":"      return null;","expect":"守卫参数：字符串按 JSON 解析"},
   {"name":"M64 参数清单不校验","file":"lib/params-check.mjs","old":"    if (spec?.docOnly === true) continue;","neu":"    if (spec?.docOnly === true || true) continue;","expect":"params.json 缺名字会被点出来"},
   {"name":"M65 根 CLI 退回文档级","file":"lib/change-set.mjs","old":"    if (/\\.(mjs|js)$/.test(file)) level = \"C\";","neu":"    if (false) level = \"C\";","expect":"根 CLI 按 C 级分级"},
-  {"name":"M66 不拦 cordis.patch.yml","file":"lib/write-guard.mjs","old":"    if (base === PATCH_FILE) {","neu":"    if (false) {","expect":"不写 cordis.patch.yml"},
-  {"name":"M67 不拦 profile 的 package.json","file":"lib/write-guard.mjs","old":"    if (base === \"package.json\" && PROFILE_RE.test(target) && !insidePlugin(target)) {","neu":"    if (false) {","expect":"不写 profile 的 package.json"},
+  {"name":"M66 不拦 cordis.patch.yml","file":"lib/write-guard.mjs","old":"    if (base === PATCH_FILE && PROFILE_RE.test(canonical)) {","neu":"    if (false) {","expect":"不写 cordis.patch.yml"},
+  {"name":"M67 不拦 profile 的 package.json","file":"lib/write-guard.mjs","old":"    if (base === \"package.json\" && PROFILE_RE.test(canonical) && !insidePlugin(target)) {","neu":"    if (false) {","expect":"不写 profile 的 package.json"},
   {"name":"M68 网络导入检测失效","file":"lib/policy-scan.mjs","old":"      if (NET_MODULES.includes(mod)) offenders.push(`${rel} → ${mod}`);","neu":"      if (false) offenders.push(`${rel} → ${mod}`);","expect":"网络导入能被抓出来"},
   {"name":"M69 根 CLI 也算重载","file":"lib/change-set.mjs","old":"  return file === \"index.js\" || LOADED_DIRS.some((dir) => file.startsWith(dir));","neu":"  return true;","expect":"根 CLI 不需要重载"},
-  {"name":"M70 client.js 不提示刷新","file":"lib/change-set.mjs","old":"  return file === \"client.js\";","neu":"  return false;","expect":"client.js 需要刷新页面"},
+  {"name":"M70 client.js 不提示刷新","file":"lib/change-set.mjs","old":"  return file === \"client.js\" || file === \"icon.svg\";","neu":"  return false;","expect":"client.js 需要刷新页面"},
   {"name":"M71 diffCount 恒为 0","file":"lib/change-set.mjs","old":"  return changed + removed;","neu":"  return 0;","expect":"diffCount 数差异"},
   {"name":"M72 非法 kind 不查","file":"lib/graph-check.mjs","old":"if (node.kind !== undefined && !NODE_KINDS.includes(node.kind)) {","neu":"if (false) {","expect":"非法 kind 会被点出来"},
   {"name":"M73 取代边不比对 replaces","file":"lib/graph-check.mjs","old":"        if (!legacy && node.replaces !== edge.to) {","neu":"        if (false) {","expect":"取代边与 replaces 不一致会被点出来"},
@@ -222,7 +222,7 @@ const MUTATIONS = [
   {"name":"M118 文档守卫不拒绝","file":"lib/doc-guard.mjs","old":"    return problems.length > 0 ? `文档策略拒绝写入：${problems.join(\"；\")}` : undefined;","neu":"    return undefined;","expect":"文档守卫拒绝最后更新时间"},
   {"name":"M119 文档守卫不查引用","file":"lib/doc-guard.mjs","old":"    const problems = [...errors, ...refProblems];","neu":"    const problems = [...errors];","expect":"文档守卫拒绝破坏引用的编辑"},
   {"name":"M120 召回门放行未检索的调用","file":"lib/recall-gate.mjs","old":"    if (!gatedNames.has(name)) return undefined;","neu":"    return undefined;","expect":"未检索时 write 被拒"},
-  {"name":"M124 相对路径没有工作区基准","file":"lib/write-guard.mjs","old":"  const targetOf = (raw) => resolveTarget(raw, { workspaceRoot });","neu":"  const targetOf = (raw) => resolveTarget(raw, {});","expect":"相对读 → 绝对写放行"},
+  {"name":"M124 相对路径没有工作区基准","file":"lib/write-guard.mjs","old":"  const targetOf = (raw) => resolveTarget(raw, { workspaceRoot: root });","neu":"  const targetOf = (raw) => resolveTarget(raw, {});","expect":"相对读 → 绝对写放行"},
   {"name":"M125 精确 key 不置顶","file":"domains/recall.mjs","old":"    if (exactAt > 0) {","neu":"    if (false) {","expect":"精确 key 命中置顶"},
   {"name":"M126 body 不查 JSON","file":"domains/intake.mjs","old":"    if (typeof args.body === \"string\" && looksLikeJson(args.body)) {","neu":"    if (false) {","expect":"body 不许是原始 JSON"},
   {"name":"M127 scope 不查白名单","file":"domains/intake.mjs","old":"    if (!/^(global|project:\\S+)$/.test(scope)) {","neu":"    if (false) {","expect":"scope 只能是 global 或 project:"},
@@ -409,7 +409,7 @@ const MUTATIONS = [
   {"name":"M319 零选中一律放行","file":"lib/verify/plan.mjs","old":"  if (selectedCount === 0) {","neu":"  if (false) {","expect":"零选中且含代码改动要停"},
   {"name":"M320 只改 tests 不放行","file":"lib/verify/plan.mjs","old":"  if (selectedCount === 0 && changed.length > 0 && changed.every((file) => file.startsWith(\"tests/\"))) {","neu":"  if (false) {","expect":"只改 tests 放行"},
   {"name":"M321 catalog 不认套件头","file":"lib/verify/catalog.mjs","old":"    if (header) {","neu":"    if (false) {","expect":"catalog 与现文本解析结果一致"},
-  {"name":"M322 catalog 丢掉变异表","file":"lib/verify/catalog.mjs","old":"  return { assertions, mutations, expectToSuite };","neu":"  return { assertions, mutations: [], expectToSuite };","expect":"变异表只有一处出处"},
+  {"name":"M322 catalog 丢掉变异表","file":"lib/verify/catalog.mjs","old":"  return { assertions, mutations, expectToSuite, duplicates };","neu":"  return { assertions, mutations: [], expectToSuite, duplicates };","expect":"变异表只有一处出处"},
   {"name":"M323 崩溃不标记","file":"lib/verify/report.mjs","old":"      crashed: run.crashed === true,","neu":"      crashed: false,","expect":"JSON 有 crashed 字段"},
   {"name":"M324 套件通过数记 0","file":"lib/verify/report.mjs","old":"      passed: run.passed,","neu":"      passed: 0,","expect":"文本与 JSON 失败数一致"},
   {"name":"M325 绿也报工具坏","file":"lib/verify/refuse.mjs","old":"  if (status === 0 && failures === 0) return","neu":"  if (status === 0 && failures < 0) return","expect":"verify 绿与红各归其位"},
@@ -426,11 +426,11 @@ const MUTATIONS = [
   {"name":"M338 回退取文本关闭","file":"lib/host-text.mjs","old":"      if (!type.includes(\"user\") || !type.includes(\"message\")) continue;","neu":"      if (true) continue;","expect":"从 session 事件里取 user 文本"},
   {"name":"M339 判错命令只注册三条","file":"wire/host-edge.mjs","old":"      for (const [kind, label] of Object.entries(KIND_LABELS)) {","neu":"      for (const [kind, label] of Object.entries(KIND_LABELS).slice(0, 3)) {","expect":"五条判错命令都注册了"},
   {"name":"M340 投影缺失不报","file":"index.js","old":"      projectionsMissing: !badge.projectionWired,","neu":"      projectionsMissing: false,","expect":"没有投影服务时状态行报一句"},
-  {"name":"M341 事件排序后再哈希","file":"lib/entry-surface.mjs","old":"  return JSON.stringify({ tools, events, section, context });","neu":"  return JSON.stringify({ tools, events: events.slice().sort(), section, context });","expect":"事件顺序变了 → 基变"},
+  {"name":"M341 事件排序后再哈希","file":"lib/entry-surface.mjs","old":"  return JSON.stringify({ tools, events, sections, context });","neu":"  return JSON.stringify({ tools, events: events.slice().sort(), sections, context });","expect":"事件顺序变了 → 基变"},
   {"name":"M342 文件名校验短路","file":"lib/diary-write.mjs","old":"    typeof file === \"string\" &&","neu":"    typeof file === \"string\" ||","expect":"插件读：坏 id/file 行不算存在"},
   {"name":"M343 状态行塞日记行","file":"index.js","old":"      stats: statsLine(),","neu":"      stats: statsLine() + \" 日记：1 条\",","expect":"写完日记后系统提示里仍无日记行"},
   {"name":"M344 坏 id 不留记录","file":"domains/relations.mjs","old":"          rejected.push({ id: to || \"(空)\", reason: \"不存在\" });\n          continue;","neu":"          continue;","expect":"批量里坏的 id 只跳过、不中断"},
-  {"name":"M345 状态行不报机器类型","file":"organs/turn-kind.mjs","old":"    return `本轮类型（机器）：${item.label}（依据：${item.evidence.join(\"、\")}）；预算：${item.budget}。判错直接说。`;","neu":"    return \"\";","expect":"状态行含机器类型"},
+  {"name":"M345 状态行不报机器类型","file":"organs/turn-kind.mjs","old":"    return withRulesNote(`本轮类型（机器）：${item.label}（依据：${item.evidence.join(\"、\")}）；预算：${item.budget}。判错直接说。`);","neu":"    return \"\";","expect":"状态行含机器类型"},
   {"name":"M346 空 pre-step 写 unknown","file":"organs/turn-kind.mjs","old":"    if (value.trim().length === 0) return;","neu":"    if (false) return;","expect":"空 pre-step 不写 unknown"},
   {"name":"M347 重载后不补算","file":"organs/turn-kind.mjs","old":"    if (item === undefined) {\n      // 热重载会清空内存 map：用 session 最后一条 user 消息补算，否则整个回合都看不到提示。\n      const value = String(text ?? \"\").trim();\n      if (value.length === 0) return \"\";\n      item = { turn: 0, text: value.slice(0, 1000), ...safeClassify(value) };\n      kinds.set(id, item);\n      prune(kinds, 512);\n    }","neu":"    if (item === undefined) return \"\";","expect":"重载后从 session 补出类型"},
   {"name":"M348 入口的基只记下游","file":"lib/import-graph.mjs","old":"      files.add(file);\n      continue;\n    }\n    files.add(file);","neu":"      continue;\n    }\n    files.add(file);","expect":"入口的基没变：只测入口自己"},
@@ -663,6 +663,10 @@ if (CHANGED !== null && CHANGED.includes("tests/mutate-check.mjs")) {
   // 期望名 → suite 的解析只有一处出处：lib/verify/catalog（2026-11-22 批 2）。
   const view = catalog({ selftestText: baselineText, mutations: MUTATIONS });
   for (const [name, suite] of view.expectToSuite) EXPECT_SUITE.set(name, suite);
+  // 2026-12-05（S-0③）：同名断言不再后写覆盖；有重名就判不了「该跑哪个套件」，停在预检。
+  for (const name of view.duplicates) {
+    broken.push(`断言重名：${name}（基线输出里有同名断言，expect→套件映射不可信）`);
+  }
   for (const m of MUTATIONS) {
     if (!baselineNames.has(m.expect)) broken.push(`${m.name}：期望「${m.expect}」不是任何断言名`);
     if (!EXPECT_SUITE.has(m.expect)) broken.push(`${m.name}：基线输出里找不到期望「${m.expect}」所在 suite`);
@@ -906,8 +910,24 @@ function runSelftestAsync(dir, suite, outPath) {
     const args = [join(dir, "tests", "selftest.mjs")];
     if (suite !== undefined) args.push(`--only=${suite}`);
     const child = spawn(NODE, args, { cwd: dir, stdio: ["ignore", out, out], env: { ...process.env, DSH_MUTATING: "1" } });
-    child.on("error", () => finish(-1));
-    child.on("close", (code) => finish(code ?? 1));
+    // 2026-12-05（S-0①）：挂死的 selftest 不能把整轮变异永久卡住。超时按 verify 工具坏（2），
+    // 不是断言红（1）——「工具坏了」与「断言没红」是两种结论。
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // 已经退出：close 会走正常路径。
+      }
+      finish(2);
+    }, VERIFY_TIMEOUT_MS);
+    child.on("error", () => {
+      clearTimeout(timer);
+      finish(-1);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      finish(code ?? 1);
+    });
   });
 }
 
@@ -970,7 +990,11 @@ async function runOne(index, m) {
     const statuses = [];
     let hit = false;
     for (const suite of runs) {
-      statuses.push(await runSelftestAsync(tree.dir, suite ?? undefined, tree.out));
+      const status = await runSelftestAsync(tree.dir, suite ?? undefined, tree.out);
+      statuses.push(status);
+      // 2026-12-05（S-0①）：verify 自己坏了（含超时）不是「断言没红」——抛出去让池记 crashed，
+      // 汇总按工具坏报（exit 2），不能混进「没命中指定断言」的清单。
+      if (status === 2) throw new Error(`verify 工具坏（exit 2）：${suite ?? "全文"}`);
       const current = failedAssertions(readFileSync(tree.out, "utf8"));
       failures.push(...current);
       // 判定只认 lib/verify/judge（可被变异钉住）：命中与「其它红」都从这里出。

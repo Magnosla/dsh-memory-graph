@@ -30,7 +30,7 @@ import { decodeUtf8, encodeUtf8, appendText } from "../../lib/text-io.mjs";
 import { composeAreaTable, pickScoredAreas } from "../../lib/area-table.mjs";
 import { createDocsBackupGuard } from "../../lib/docs-backup.mjs";
 import { TOOL_FACE } from "../../lib/tool-face.mjs";
-import { MUTATION_TIMEOUT_MS } from "../../lib/verify/timeouts.mjs";
+import { MUTATION_TIMEOUT_MS, VERIFY_TIMEOUT_MS } from "../../lib/verify/timeouts.mjs";
 
 
 async function testLocaleVersion() {
@@ -486,6 +486,23 @@ async function testCodeFreshness() {
     const older = staleCodeLine({ pluginDir: dir, loadedAt: Date.now() + 60000 });
     check("代码比实例旧时不报", older === "", older);
     check("能读到代码树的最新 mtime", newestCodeMtime(dir) > 0);
+
+    // 2026-12-05（6.3）：版本不同一律告警——回滚重跑 apply 会刷新 loadedAt，把 mtime 判据抹掉。
+    const verDir = mkdtempSync(join(tmpdir(), "memory-fresh-ver-"));
+    try {
+      writeFileSync(join(verDir, "index.js"), "// x\n", "utf8");
+      writeFileSync(join(verDir, "package.json"), JSON.stringify({ version: "9.9.9" }), "utf8");
+      const mismatch = staleCodeLine({ pluginDir: verDir, loadedAt: Date.now() + 60_000, instanceVersion: "1.0.0" });
+      check(
+        "版本不同一律告警（mtime 判据被抹掉也报）",
+        mismatch.includes("9.9.9") && mismatch.includes("1.0.0"),
+        mismatch,
+      );
+      const same = staleCodeLine({ pluginDir: verDir, loadedAt: Date.now() + 60_000, instanceVersion: "9.9.9" });
+      check("版本相同且 mtime 不新时不报", same === "", same);
+    } finally {
+      rmSync(verDir, { recursive: true, force: true });
+    }
     // CLI 不算运行时：只碰 gate.mjs 之类的根脚本，不该报「未重载」。
     const cliDir = mkdtempSync(join(tmpdir(), "memory-fresh-cli-"));
     try {
@@ -632,7 +649,7 @@ async function testDocSync() {
     const fd = openSync(out, "w");
     try {
       // stdout/stderr 都写文件：沙箱下 Node 的 stdio:"pipe" 可能开不出命名管道而 EPERM。
-      const result = spawnSync(process.execPath, [script, ...args], { stdio: ["ignore", fd, fd], cwd: PLUGIN });
+      const result = spawnSync(process.execPath, [script, ...args], { stdio: ["ignore", fd, fd], cwd: PLUGIN, timeout: VERIFY_TIMEOUT_MS });
       return { status: result.status, text: readFileSync(out, "utf8") };
     } finally {
       closeSync(fd);
@@ -753,6 +770,7 @@ async function testDocMapWarn() {
         return spawnSync(process.execPath, [join(PLUGIN, "sync-docs.mjs"), ...args], {
           stdio: ["ignore", fd, fd],
           cwd: PLUGIN,
+          timeout: VERIFY_TIMEOUT_MS,
         }).status;
       } finally {
         closeSync(fd);
@@ -794,7 +812,7 @@ async function testDocMapWarn() {
       checkStatus = spawnSync(
         process.execPath,
         [join(PLUGIN, "sync-docs.mjs"), "--check", "--doc", doc, "--file-map", map],
-        { stdio: ["ignore", fdCheck, fdCheck], cwd: PLUGIN },
+        { stdio: ["ignore", fdCheck, fdCheck], cwd: PLUGIN, timeout: VERIFY_TIMEOUT_MS },
       ).status;
     } finally {
       closeSync(fdCheck);
@@ -821,6 +839,7 @@ async function testCoversGap() {
     status = spawnSync(process.execPath, [join(PLUGIN, "covers-gap.mjs"), "--strict"], {
       stdio: ["ignore", fd, fd],
       cwd: PLUGIN,
+      timeout: VERIFY_TIMEOUT_MS,
     }).status;
   } finally {
     closeSync(fd);
@@ -977,7 +996,7 @@ async function testDiaryStdin() {
     status = spawnSync(
       process.execPath,
       [join(PLUGIN, "diary.mjs"), "add", "stdin 用例", "--body", "-", "--dir", dataDir],
-      { stdio: [inFd, outFd, outFd], cwd: PLUGIN },
+      { stdio: [inFd, outFd, outFd], cwd: PLUGIN, timeout: VERIFY_TIMEOUT_MS },
     ).status;
   } finally {
     closeSync(inFd);
@@ -1096,7 +1115,11 @@ async function testMutationPreflight() {
   check("批次缺变异表时判不了（exit 2）", missingStatus === 2, `exit=${missingStatus}`);
   check("缺变异表时说明原因，而不是静默全量", missingText.includes("无法做表差分"), missingText.slice(0, 140));
   // 手跑全表必须先说“全表”：不传 --changed、不给 --all → 早退 exit 2。
-  const bare = spawnSync(process.execPath, [join(PLUGIN, "tests", "mutate-check.mjs")], { cwd: PLUGIN, stdio: "ignore" });
+  const bare = spawnSync(process.execPath, [join(PLUGIN, "tests", "mutate-check.mjs")], {
+    cwd: PLUGIN,
+    stdio: "ignore",
+    timeout: MUTATION_TIMEOUT_MS,
+  });
   check("手跑全表必须显式 --all（无参数 exit 2）", bare.status === 2, `exit=${bare.status}`);
   check("变异锚点与判定器都还在（--check）", bad.length === 0, bad.join(","));
 }
@@ -1419,8 +1442,98 @@ async function testMigrateOrder() {
       byId.get(OLD)?.status === "active",
       JSON.stringify([...byId.values()].map((item) => [item.id, item.status])),
     );
+
+    // 2026-12-05（N-5）：status 恢复同 key 的 active 要被拒（与写端 / 器官同口径）。
+    const conflictDir = mkdtempSync(join(tmpdir(), "memory-migrate-conflict-"));
+    try {
+      const A = "m_33333333-3333-4333-8333-333333333333";
+      const B = "m_44444444-4444-4444-8444-444444444444";
+      const events2 = [
+        { t: "write", node: mk(A, { key: "同一个 key" }) },
+        { t: "status", id: A, status: "archived" },
+        { t: "write", node: mk(B, { key: "同一个 key" }) },
+        { t: "status", id: A, status: "active" },
+      ];
+      writeFileSync(join(conflictDir, "events.jsonl"), `${events2.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
+      const log2 = join(conflictDir, "migrate-out.txt");
+      const fd2 = openSync(log2, "w");
+      let status2 = null;
+      try {
+        status2 = spawnSync(process.execPath, [join(PLUGIN, "migrate.mjs"), "--root", conflictDir, "--apply"], {
+          stdio: ["ignore", fd2, fd2],
+          cwd: PLUGIN,
+          timeout: VERIFY_TIMEOUT_MS,
+        }).status;
+      } finally {
+        closeSync(fd2);
+      }
+      const graph2 = JSON.parse(readFileSync(join(conflictDir, "graph.json"), "utf8"));
+      check("migrate 同 key 场景跑通", status2 === 0, readFileSync(log2, "utf8").slice(-200));
+      check(
+        "migrate：status 恢复同 key 不会造出双 active",
+        graph2.nodes.filter((item) => item.status === "active").length === 1,
+        JSON.stringify(graph2.nodes.map((item) => [item.id, item.status])),
+      );
+    } finally {
+      rmSync(conflictDir, { recursive: true, force: true });
+    }
+
+    // 2026-12-05（N-5）：dry-run 也要跑 validateGraph——悬空边在 apply 前就该点出来（exit 1）。
+    const dryDir = mkdtempSync(join(tmpdir(), "memory-migrate-dry-"));
+    try {
+      const C = "m_55555555-5555-4555-8555-555555555555";
+      const events3 = [
+        { t: "write", node: mk(C) },
+        { t: "link", from: C, to: "m_66666666-6666-4666-8666-666666666666", type: "related_to" },
+      ];
+      writeFileSync(join(dryDir, "events.jsonl"), `${events3.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
+      const log3 = join(dryDir, "migrate-out.txt");
+      const fd3 = openSync(log3, "w");
+      let status3 = null;
+      try {
+        status3 = spawnSync(process.execPath, [join(PLUGIN, "migrate.mjs"), "--root", dryDir], {
+          stdio: ["ignore", fd3, fd3],
+          cwd: PLUGIN,
+          timeout: VERIFY_TIMEOUT_MS,
+        }).status;
+      } finally {
+        closeSync(fd3);
+      }
+      const text3 = readFileSync(log3, "utf8");
+      check("migrate dry-run：坏图 exit 1", status3 === 1, text3.slice(-300));
+      check("migrate dry-run：点出不变量问题", text3.includes("不满足盘上不变量"), text3.slice(-300));
+      check("migrate dry-run：不写文件", !existsSync(join(dryDir, "graph.json")));
+    } finally {
+      rmSync(dryDir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// 2026-12-05（M-5）：write 守卫与 doc/changelog/docs-backup 用同一个解析基准。
+// 宿主给了工作目录时，同一个相对路径不能在 write 守卫里落到「插件树上三层」那个猜测上。
+async function testWriteGuardWorkspaceRoot() {
+  const pluginDir = mkdtempSync(join(tmpdir(), "memory-ws-plugin-"));
+  const wsRoot = mkdtempSync(join(tmpdir(), "memory-ws-root-"));
+  try {
+    writeFileSync(join(wsRoot, "rel.md"), "第一行\n", "utf8");
+    const made = createGuards({
+      pluginDir,
+      usage: { stats: () => ({ hasTurn: false }) },
+      review: null,
+      workspaceRoot: wsRoot,
+    });
+    const guard = made.byName("write-guard");
+    check(
+      "write 守卫：相对路径按宿主给的工作目录解析",
+      guard({ name: "read", arguments: { file_path: "rel.md" } }) === undefined,
+    );
+    const written = guard({ name: "write", arguments: { file_path: join(wsRoot, "rel.md") } });
+    check("write 守卫：相对读 → 绝对写在同一个基准下（M-5 同源）", written === undefined, written ?? "");
+  } finally {
+    rmSync(pluginDir, { recursive: true, force: true });
+    rmSync(wsRoot, { recursive: true, force: true });
   }
 }
 
@@ -1498,6 +1611,7 @@ async function testSkipAccounting() {
 export async function run() {
   await runEach([
     ["testIsUnder", testIsUnder],
+    ["testWriteGuardWorkspaceRoot", testWriteGuardWorkspaceRoot],
     ["testDocsBackupPaths", testDocsBackupPaths],
     ["testChangelogBlankLines", testChangelogBlankLines],
     ["testSkipAccounting", testSkipAccounting],

@@ -17,8 +17,9 @@
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { fileSha, textSha, writeTextAtomic, writeTextAtomicChecked } from "../lib/atomic.mjs";
-import { readText } from "../lib/text-io.mjs";
+import { bytesSha, fileSha, textSha, writeTextAtomic, writeTextAtomicChecked } from "../lib/atomic.mjs";
+import { decodeUtf8, readBytes, readText } from "../lib/text-io.mjs";
+import { LOCK_STALE_MS } from "../lib/mutation-lock.mjs";
 import { KEY_MAX } from "../lib/limits.mjs";
 import { parseGraph, serializeGraph } from "../lib/graph-file.mjs";
 import { successionProblems, validateGraph, validateNode } from "../lib/graph-check.mjs";
@@ -50,8 +51,9 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   let loadError = "";
   let recoveredFromBak = false;
   let badNodes = 0;
-  // 2026-12-02（P4 审计）：加载端对「同 key 多 active」不再沉默；STALE 丢弃计数要留痕；
-  // 主文件从 .bak 恢复但写回失败时，下一次写用无备份覆盖修回主文件，别再动唯一好的 .bak。
+  // 2026-12-02（P4 审计）：加载端对「同 key 多 active」不再沉默；STALE 丢弃计数要留痕。
+  // 2026-12-05（§五①）：这里原写「写回失败时下一次写用无备份覆盖」——与现实现矛盾：
+  // pendingRewrite 在 2026-12-02（N-1）已改走 sha 校验，无备份覆盖那条路径已撤。
   let duplicateKeys = 0;
   // 同 id 双节点（手改/合并工具造出来的）：2026-12-02（N-2）之前是静默 last-wins，不计数也不告警。
   let duplicateIds = 0;
@@ -59,6 +61,9 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   // 2026-12-03（M-3）：结构写的失败/丢失必须留痕——没有锁时毫秒级竞态能让一次结构写
   // 「写成功但立刻被别的进程覆盖」；不记录就等于永久静默丢失。
   let lostWrites = 0;
+  // 2026-12-05（M-3）：计数落盘被写权挡下的次数。flush 不许静默丢计数——
+  // 「丢失必留痕」对结构写与计数写是同一条承诺。
+  let counterSkips = 0;
   let writeBackFailed = false;
   let pendingRewrite = false;
   let badStatus = 0;
@@ -148,13 +153,28 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     return error;
   }
 
+  /** owner 的年龄：startedAt 缺失/不可解析 → 当作无限老（坏文件不该永久锁库）。 */
+  function ownerAgeMs(owner) {
+    const startedAt = Date.parse(owner.startedAt);
+    if (!Number.isFinite(startedAt)) return Number.POSITIVE_INFINITY;
+    const parsed = Date.parse(now());
+    return (Number.isFinite(parsed) ? parsed : Date.now()) - startedAt;
+  }
+
   /** 结构写前确认写权；发生认领时返回 true（调用方要把内存图重载到磁盘状态）。 */
   function ensureOwnership() {
     const current = readOwner();
     if (current !== null && ownerToken !== "" && current.pid === process.pid && current.token === ownerToken) {
       return false;
     }
-    if (current !== null && current.pid !== process.pid && isAlive(current.pid)) {
+    // 2026-12-05（M-2）：活 pid 也要有年龄上限——挂起/崩溃边缘的会话会一直占着写权。
+    // 判据与变异飞行锁同一份（LOCK_STALE_MS 两小时）；超龄即按死写者处理，接管后照样重载。
+    if (
+      current !== null &&
+      current.pid !== process.pid &&
+      isAlive(current.pid) &&
+      ownerAgeMs(current) <= LOCK_STALE_MS
+    ) {
       throw ownerBusyError(current);
     }
     // 没有 owner、owner 的进程已死、或本进程的新实例（重载/重新 apply）：接管。
@@ -235,16 +255,21 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   // 所以工具一律 fail-closed：宁可这一轮没有记忆，不可写坏一张图。
   function load() {
     if (loaded) return;
+    let bytes;
     let text;
     try {
-      text = readText(graphPath);
+      bytes = readBytes(graphPath);
+      text = decodeUtf8(bytes, graphPath);
     } catch (error) {
       loadError = error?.code === "ENOENT" ? "GRAPH_MISSING" : String(error?.code ?? error?.message ?? "read error");
       return;
     }
     try {
+      // 2026-12-05（M-1）：解析与 loadedSha 必须来自同一份字节。原先 readText 之后再用 fileSha
+      // 读第二遍，两次读之间别的进程写盘时会把「旧内容」配上「新 sha」——下一次写就放过了覆盖。
+      const readSha = bytesSha(bytes);
       applySnapshot(parseGraph(text));
-      loadedSha = fileSha(graphPath);
+      loadedSha = readSha;
       recoveredFromBak = false;
       loadError = "";
       loaded = true;
@@ -504,8 +529,10 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   /** 落盘失败或批量中途报错时，从磁盘恢复到最后一次成功提交的状态。 */
   function reloadFromDisk() {
     try {
-      applySnapshot(parseGraph(readText(graphPath)));
-      loadedSha = fileSha(graphPath);
+      // 与 load 同一口径（2026-12-05，M-1）：解析与基准 sha 用同一份字节。
+      const bytes = readBytes(graphPath);
+      applySnapshot(parseGraph(decodeUtf8(bytes, graphPath)));
+      loadedSha = bytesSha(bytes);
       countersDirty = false;
       for (const fn of [...reloadHooks]) {
         try {
@@ -590,15 +617,26 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     requireLoaded();
     if (!countersDirty) return false;
     try {
+      // 2026-12-05（M-3）：计数落盘也是整图重写，与结构写同一个窗口——必须过写权。
+      if (ensureOwnership()) {
+        // 刚接管：上一个写者可能刚写过，内存图不能当基准；重载会丢掉这次计数（留痕）。
+        reloadFromDisk();
+        countersDirty = false;
+        counterSkips += 1;
+        return false;
+      }
       persist();
       return true;
     } catch (error) {
       // 计数丢了无所谓，下一次结构写会带上；不能因此让回合失败。
       // 「别人改过」要顺手重载，否则下一次结构写还会拿旧基准再撞一次。
       // 2026-12-02：败者也要留痕——静默丢弃正是这次审计点名的那种病。
+      // 2026-12-05（M-3）：「写权在别人手里」同样留痕，承诺不能两头空。
       if (error?.code === "STALE_FILE") {
         staleSkips += 1;
         reloadFromDisk();
+      } else if (error?.code === "OWNER_BUSY") {
+        counterSkips += 1;
       }
       return false;
     }
@@ -648,6 +686,10 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     if (staleSkips > 0) problems.push(`${staleSkips} 次计数结算因图被别人改过而跳过（重载后会重算；这里只报不改）`);
     // 2026-12-03（M-3）：结构写失败/丢失必留痕。
     if (lostWrites > 0) problems.push(`${lostWrites} 次结构写落盘后立刻被别的进程覆盖（毫秒竞态）——那几次写入可能已丢，重试一次`);
+    // 2026-12-05（M-3）：计数写被写权挡下也要留痕，不能只写不读。
+    if (counterSkips > 0) {
+      problems.push(`${counterSkips} 次计数落盘被跳过（写权在别的会话，或刚接管）——那几次 cite/miss/touch 没有落盘`);
+    }
     if (writeBackFailed) problems.push("从 .bak 恢复后写回主文件失败：主文件仍是坏副本，下一次结构写会再试，别重启前手改");
     if (notifyError.length > 0) problems.push(`落盘通知回调失败（${notifyError}）`);
     let broken = 0;

@@ -3,7 +3,7 @@
 // 另加一个输入框下方的「本轮类型」徽标：显示机器分类，点开可判错。
 // 明文客户端模块（无构建）：写法与 cordis-plugin-development/templates/decoration/client.js 同构。
 window.__ModuleLoader__.load({
-  id: 'dsh-memory-graph',
+  id: '@local/dsh-memory-graph',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -306,6 +306,9 @@ window.__ModuleLoader__.load({
           // 工具视图不挂就不挂，工具面照常。
         }
         try {
+          // 2026-12-05 复核（勿再按「空 props」修）：宿主给槽组件合并 standardProps——client Slots
+          // inspect 实证 conversation.composer.dock 的 standardProps 含 useProjection/sessionId/useSession，
+          // 下面两个注册不需要 inject 字段（审计 H-3 是误报）。
           ctx.slots.inject('conversation.composer.dock', () => {
             ctx.slots.register(
               { name: 'conversation.composer.dock', id: 'memory-turn-kind', order: 2 },

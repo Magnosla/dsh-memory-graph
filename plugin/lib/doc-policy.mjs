@@ -16,7 +16,8 @@ export const DEFAULT_MAX_LINES = 250;
 
 // 只认「最后更新：」这种标签行，不认散文里提到的词——否则解释这条规则本身就会误报。
 // 2026-12-04：列表项（`- 最后更新：`）与粗体（`**最后更新**：`）同样是标签，旧正则只认行首/引用前缀。
-const LABEL_RE = /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:>\s*)?最后(?:更新|修改)(?:\*\*)?\s*[：:]/;
+// 2026-12-05（低2）：前缀是任意组合（`> **最后更新**：`），旧写法把 `**` 钉在 `>` 之前。
+const LABEL_RE = /^\s*(?:[-*+]\s+|\*\*|>\s*)*最后(?:更新|修改)(?:\*\*)?\s*[：:]/;
 
 // 变更记录按时间追加，不受上限约束；其余文档都得能被读完。
 const LINE_LIMIT_EXEMPT = new Set(["变更记录.md"]);
@@ -25,7 +26,14 @@ export function collectDocs(dir) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => ({ rel: entry.name, text: readText(join(dir, entry.name)) }));
+    .map((entry) => {
+      // 2026-12-05（低5）：一个坏编码的文档不该把整个守卫/闸门抛穿——登记成问题，由 checkDocs 报。
+      try {
+        return { rel: entry.name, text: readText(join(dir, entry.name)) };
+      } catch (error) {
+        return { rel: entry.name, text: "", problem: `读不到（${error?.message ?? error}）` };
+      }
+    });
 }
 
 function lineCount(text) {
@@ -37,7 +45,13 @@ function lineCount(text) {
 export function checkDocs(entries) {
   const errors = [];
   const warnings = [];
-  for (const { rel, text } of entries) {
+  for (const entry of entries) {
+    const { rel, text } = entry;
+    // 2026-12-05（低5）：读不到的文档登记成错误（不是静默当成空文档，也不是抛穿整条守卫）。
+    if (typeof entry.problem === "string" && entry.problem !== "") {
+      errors.push(`${rel}：${entry.problem}`);
+      continue;
+    }
     const lines = text.split(/\r?\n/);
     lines.forEach((line, at) => {
       if (LABEL_RE.test(line)) errors.push(`${rel}:${at + 1} 含「最后更新」或「最后修改」`);

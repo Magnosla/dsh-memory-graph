@@ -40,7 +40,9 @@ export function expectNameProblems(pluginDir, selftestOutPath) {
     return [`变异表解析不出：${objects.length} 个像变异对象的块，只解析出 ${mutations.length} 条（格式漂移会让 expect 核对静默失效）`];
   }
   // 起点标记漂移（`{"name": "M…"` 多个空格）时 objects 为空、上一道哨兵不成立 → 静默绿（2026-12-04）。
-  const anchors = (table.match(/\bname\s*:\s*"M\d+/g) ?? []).length;
+  // 2026-12-05（M-10）：正则原先写 `\bname\s*:`——真表里键是带引号的 `"name"`，于是恒数出 0 个锚点，
+  // `anchors > 0` 的哨兵整段失效（格式漂移时静默绿）。必须与 mutationObjects 的起点标记同形。
+  const anchors = (table.match(/"name"\s*:\s*"M\d+/g) ?? []).length;
   if (anchors > 0 && objects.length !== anchors) {
     return [`变异表起点标记漂移：${anchors} 个 name 字段只识别出 ${objects.length} 个对象（格式漂移会让 expect 核对静默失效）`];
   }

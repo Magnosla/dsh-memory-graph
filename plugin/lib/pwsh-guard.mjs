@@ -42,9 +42,20 @@ const MUTATION_RE =
  */
 function commandTokens(command) {
   const segments = [];
+  const text = String(command);
   let current = "";
   let quote = "";
-  for (const ch of String(command)) {
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    // 反引号转义下一个字符（单引号内不是转义）：被转义的引号不改变引号态（2026-12-05 H-1）。
+    if (ch === "`" && quote !== "'") {
+      current += ch;
+      if (i + 1 < text.length) {
+        current += text[i + 1];
+        i += 1;
+      }
+      continue;
+    }
     if (quote !== "") {
       current += ch;
       if (ch === quote) quote = "";
@@ -70,7 +81,8 @@ function commandTokens(command) {
       const token = (/^\S+/.exec(part.replace(/^&\s*/, "")) ?? [""])[0];
       // 2026-12-02（G-5）：`& 'Remove-Item' foo` 的命令名带引号。不剥壳的话，
       // textIoProblem 见到引号开头就跳过、MUTATION_RE 又要求动词前是空白/分隔符——两道闸同时漏。
-      return token.replace(/^(['"])(.*)\1$/, "$2");
+      // 2026-12-05（M-4）：命令名里插反引号（`S`et-Content`）同样是同一个命令，折回再比。
+      return token.replace(/^(['"])(.*)\1$/, "$2").replace(/`/g, "");
     })
     .filter((token) => token !== "");
   for (const match of String(command).matchAll(/(?:^|[;|&\n])\s*\$[\w:.]+\s*=\s*([^\s;|&]+)/g)) {
@@ -100,6 +112,11 @@ function redirectionProblem(command) {
   let quote = "";
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
+    // 反引号转义下一个字符（单引号内不是转义）：被转义的引号不闭合字符串（2026-12-05 H-1）。
+    if (ch === "`" && quote !== "'") {
+      i += 1;
+      continue;
+    }
     if (quote !== "") {
       if (ch === quote) quote = "";
       continue;
@@ -132,6 +149,15 @@ function stripComments(text) {
   let quote = "";
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
+    // 反引号转义下一个字符（单引号内不是转义）：不改引号态，也不让 # 起注释（2026-12-05 H-1）。
+    if (ch === "`" && quote !== "'") {
+      out += ch;
+      if (i + 1 < text.length) {
+        out += text[i + 1];
+        i += 1;
+      }
+      continue;
+    }
     if (quote !== "") {
       out += ch;
       if (ch === quote) quote = "";
@@ -157,9 +183,21 @@ function stripComments(text) {
 /** 按语句切（引号内不切），返回带删除/移动动词的语句。-WhatIf 只对「自己那一句」生效。 */
 function deletingStatements(command) {
   const out = [];
+  // 2026-12-05（低1）：先剥注释再测动词——注释里的 remove-item 不是命令，不该触发确认闸。
+  const text = stripComments(String(command));
   let current = "";
   let quote = "";
-  for (const ch of String(command)) {
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    // 反引号转义下一个字符（单引号内不是转义）：不改引号态（2026-12-05 H-1）。
+    if (ch === "`" && quote !== "'") {
+      current += ch;
+      if (i + 1 < text.length) {
+        current += text[i + 1];
+        i += 1;
+      }
+      continue;
+    }
     if (quote !== "") {
       current += ch;
       if (ch === quote) quote = "";
@@ -178,7 +216,10 @@ function deletingStatements(command) {
     current += ch;
   }
   out.push(current);
-  return out.map((part) => part.trim()).filter((part) => part !== "" && MUTATION_RE.test(part));
+  // 2026-12-05（M-4）：`R`emove-Item` 是同一个动词，先折掉反引号再测。
+  return out
+    .map((part) => part.trim())
+    .filter((part) => part !== "" && MUTATION_RE.test(part.replace(/`/g, "")));
 }
 const MUTATION_HINT =
   "删除/移动被拦了一次（防误删，不是禁止）：确认无误就把这条命令原样再发一次，5 分钟内有效。动文档时优先走 edit（会自动留旧版）。";

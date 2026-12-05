@@ -76,11 +76,14 @@ function writeDiaryEntry({
     writeTextAtomicChecked(indexPath, serialize(list), indexSha);
   } catch (error) {
     if (error?.code !== "STALE_FILE") throw indexFailure(error);
+    // 2026-12-05（低8 / C-1）：sha 与 fresh 读同源——先取 sha 再读，别在读之后、写之前现取
+    // （那是原来 H-2 的窗口：追加落在中间时，校验基准变成追加后的值）。
+    const retrySha = fileSha(indexPath);
     const fresh = readDiaryIndex(indexPath);
     if (fresh.status !== "ok") throw indexFailure(error);
     list = [...fresh.rows, row];
     try {
-      writeTextAtomicChecked(indexPath, serialize(list), fileSha(indexPath));
+      writeTextAtomicChecked(indexPath, serialize(list), retrySha);
     } catch (second) {
       throw indexFailure(second);
     }

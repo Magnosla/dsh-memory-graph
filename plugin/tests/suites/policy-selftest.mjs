@@ -36,6 +36,10 @@ const ATOMIC_WRITERS = new Set([
   "gate.mjs",
   "organs/ledger.mjs",
   "organs/diary-write.mjs",
+  // 2026-12-05（低10）：回顾请求改走原子写（半截文件不再可能），显式加进来。
+  "organs/review-requests.mjs",
+  // 2026-12-05（6.1）：加载自检写 load-state.json，显式加进来。
+  "organs/load-state.mjs",
   "lib/doc-sync.mjs",
   "changelog.mjs",
 ]);
@@ -63,7 +67,12 @@ export async function run() {
   // 1. write 路径黑名单：组合文件与 profile 的 package.json 直接拒绝。
   const guard = createWriteGuard({ exists: () => true, pluginDir: PLUGIN });
   const write = (file_path) => guard({ name: "write", arguments: { file_path } });
-  check("不写 cordis.patch.yml", (write("C:\\profile\\cordis.patch.yml") ?? "").includes("不写 cordis.patch.yml"), "");
+  // 2026-12-05（低4）：patch 拒写只对 profile 里那份成立——路径必须真是 profile。
+  check(
+    "不写 cordis.patch.yml",
+    (write("C:\\Users\\u\\.dsh\\profiles\\desktop\\cordis.patch.yml") ?? "").includes("不写 cordis.patch.yml"),
+    "",
+  );
   check(
     "不写 profile 的 package.json",
     (write("C:\\Users\\u\\.dsh\\profiles\\desktop\\package.json") ?? "").includes("profile 的 package.json"),
@@ -451,6 +460,24 @@ export async function run() {
 
   const badLabel = checkDocs([{ rel: "手册.md", text: "# x\n最后更新：2026-11-21\n" }]);
   check("文档策略能抓住最后更新时间", badLabel.errors.length === 1, JSON.stringify(badLabel));
+
+  // 2026-12-05（低5）：坏编码文档登记为问题，不让整个收集/守卫抛穿。
+  const badEncodingDir = mkdtempSync(join(tmpdir(), "memory-doc-encoding-"));
+  try {
+    writeFileSync(join(badEncodingDir, "坏.md"), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]));
+    const badDocs = checkDocs(collectDocs(badEncodingDir));
+    check(
+      "坏编码文档登记为问题而不抛错",
+      badDocs.errors.some((line) => line.includes("读不到")),
+      JSON.stringify(badDocs.errors),
+    );
+  } finally {
+    rmSync(badEncodingDir, { recursive: true, force: true });
+  }
+
+  // 2026-12-05（低2）：前缀是任意组合——引用 + 粗体（`> **最后更新**：`）也算标签。
+  const quotedBold = checkDocs([{ rel: "手册.md", text: "> **最后更新**：2026-12-01\n" }]);
+  check("文档策略能抓住引用里加粗的最后更新时间", quotedBold.errors.length === 1, JSON.stringify(quotedBold));
 
   const over = checkDocs([{ rel: "评审与设计.md", text: "x\n".repeat(REVIEW_MAX_LINES + 1) }]);
   check(

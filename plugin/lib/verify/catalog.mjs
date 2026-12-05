@@ -9,6 +9,7 @@
 export function catalog({ selftestText, mutations }) {
   const assertions = [];
   const expectToSuite = new Map();
+  const duplicates = [];
   let currentSuite = null;
   for (const line of String(selftestText ?? "").split(/\r?\n/)) {
     const header = /^== (\S+)/.exec(line);
@@ -20,9 +21,15 @@ export function catalog({ selftestText, mutations }) {
     if (!hit || currentSuite === null) continue;
     const name = hit[1].split(" — ")[0].trim();
     assertions.push(name);
+    // 2026-12-05（S-0③）：同名断言不能静默后写覆盖——期望名 → 套件的映射会指向最后一个，
+    // 变异跑错套件，红/绿都不可信。重复单独点出来，由调用方判红。
+    if (expectToSuite.has(name)) {
+      duplicates.push(name);
+      continue;
+    }
     expectToSuite.set(name, currentSuite);
   }
-  return { assertions, mutations, expectToSuite };
+  return { assertions, mutations, expectToSuite, duplicates };
 }
 
 

@@ -3,7 +3,7 @@
 > **English** — A cross-session memory graph for [DeepSeek Harness](https://deepseek.com) (DSH) agents.
 > Judgments are written down as nodes, overturned ones are superseded but kept, and unused ones sink
 > into the old pages — like marginalia in a book. Recall is lexical (Chinese bigrams, English words),
-> fully local, zero dependencies, no embeddings. Twelve resident tools plus four maintenance tools,
+> fully local, zero dependencies, no embeddings. Thirteen resident tools plus three maintenance tools,
 > 29 test suites. MIT licensed.
 
 给 AI 智能体用的**跨会话记忆图**：不是聊天记录的向量库，而是一张「结论 + 理由 + 出处」的图。
@@ -29,12 +29,11 @@
 - **三态**：`active` / `superseded` / `archived`。节点从不物理删除；归档可以放回，被取代的不能。
 - **区**（area）只决定检索可见性：`public` 区默认参与召回，`special` 区要显式点名。
 
-召回同样是「回顾」而不是「自动注入」：每个工具调用都明说不写判据就不写，写之前要先查
-「我做过吗、结果如何」。插件用**召回门**替你把这条纪律钉住——本回合没检索过记忆，写工具直接拒。
+召回来自调用方主动检索，而不是自动注入：写工具只在「本回合检索过记忆」之后才放行（其余工具不设这道门）。
 
 ## 工具
 
-常驻 12 个（每轮进 schema），维护 4 个（`maintenance: true` 时才注册）：
+常驻 13 个（每轮进 schema），维护 3 个（`maintenance: true` 时才注册）：
 
 | 工具 | 作用 |
 | --- | --- |
@@ -47,8 +46,8 @@
 | `memory_expand` | 沿关系扩展 1–2 层，同层内按「反证 > 支持 > 推导 > 相关」排 |
 | `memory_area` | 建区 / 改区 / 移除区（移除只归档属于该区的块） |
 | `memory_cite` / `memory_review` | 申报本回合真正用到的记忆 / 登记一次回顾请求 |
+| `memory_authority` | 读权威区（分层/边界/裁决规则） |
 | `diary_write` | 日记：私记层，不进检索、不进注入、不向用户报告 |
-| `memory_authority`〔维护〕 | 读权威区（分层/边界/裁决规则） |
 | `memory_restore`〔维护〕 | 把归档块放回 |
 | `memory_set_area` / `memory_retitle`〔维护〕 | 改分区 / 改标题 |
 
@@ -89,7 +88,7 @@ node setup.mjs
 > 如果 profile 里此前装过同名的本地版本（例如 `@local/dsh-memory-graph`），先删掉旧的
 > bundle 条目与依赖，否则两套 `memory_*` 同名工具会冲突。
 
-### 让四个维护工具出现
+### 让三个维护工具出现
 
 编辑插件自己的 `plugin/cordis.patch.yml`：
 

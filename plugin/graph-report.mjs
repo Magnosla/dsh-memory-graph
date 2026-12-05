@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 import { parseGraph } from "./lib/graph-file.mjs";
 import { MEMORY_DIR } from "./lib/paths.mjs";
 
+// 2026-12-05（低16）：入口兜底——一行诊断 + exit 1，别让未捕获异常吐一整段栈（也遮住真正的失败原因）。
+process.on("uncaughtException", (error) => {
+  console.error(`graph-report 失败：${error?.message ?? error}`);
+  process.exit(1);
+});
+
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = String(process.argv[2] ?? MEMORY_DIR).replace(/\\/g, "/");
 const G = `${ROOT}/graph.json`;
@@ -140,7 +146,14 @@ for (const area of areaList) {
 md.push("");
 // 悬空区：块挂着已不存在的区 id
 const known = new Set(areaList.map((a) => a.id));
-const dangling = all.filter((n) => n.status !== "archived" && n.status !== "superseded" && (n.area ?? []).some((id) => !known.has(id)));
+const dangling = all.filter(
+  (n) =>
+    n.status !== "archived" &&
+    n.status !== "superseded" &&
+    // 2026-12-05（低16）：area 形状坏时先别崩——它不是数组就等于没有区，别让报告在 .some 上抛穿。
+    Array.isArray(n.area) &&
+    n.area.some((id) => !known.has(id)),
+);
 if (dangling.length > 0) {
   md.push(`**悬空区** ${dangling.length} 条（区没了但块还挂着，按未分区可见）：${dangling.map((n) => n.id).join("、")}`);
   md.push("");

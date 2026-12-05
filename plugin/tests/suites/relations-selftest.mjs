@@ -123,6 +123,15 @@ async function testGraphStructure() {
     const sug2 = await h.call("memory_suggest", { id: s1.id });
     check("suggest 排除已连的节点", !(sug2.suggestions ?? []).some((item) => item.id === s2.id));
 
+    // 2026-12-05（低13）：与 memory_expand 同口径——非整数/越界硬拒，不夹取回落。
+    let badLimit = null;
+    try {
+      await h.call("memory_suggest", { id: s1.id, limit: 0 });
+    } catch (error) {
+      badLimit = String(error?.message ?? error);
+    }
+    check("suggest：limit 0 硬拒而不是夹成 1", badLimit !== null && badLimit.includes("1..20"), String(badLimit));
+
     for (const [name, args, needle] of [
       ["自连被跳过", { from: a.id, targets: [a.id], type: "related_to" }, "不能连自己"],
       ["指向不存在的 id 被跳过", { from: a.id, targets: [testId("m_deadbeef")], type: "related_to" }, "不存在"],

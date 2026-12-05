@@ -34,6 +34,9 @@ const HASH_INPUT_FILES = [
   "file-map.json",
   "locale/zh.json",
   "locale/en.json",
+  // 2026-12-05（低19）：补丁文件也是 gate 的输入。漏了它，改 patch 后 gate 报「0 改动」，
+  // 下一次重载也不触发——2026-12-05 那次重载事故就是这么被放大的。
+  PATCH_FILE,
 ];
 
 export function gatedFiles(pluginDir) {
@@ -136,9 +139,10 @@ export function needsReload(file, runtime) {
   return file === "index.js" || LOADED_DIRS.some((dir) => file.startsWith(dir));
 }
 
-/** client.js 不进插件进程：set_plugin 不会更新它，只需要刷新页面。 */
+/** 不进插件进程、但换掉之后要刷新页面才看到的资源。 */
 export function needsPageRefresh(file) {
-  return file === "client.js";
+  // 2026-12-05（低19）：图标换掉同样要刷新页面（它由客户端按 URL 取）。
+  return file === "client.js" || file === "icon.svg";
 }
 
 /** 当前树与 baseline 的差异条数（用于"上次 gate 之后有改动"的提醒）。 */

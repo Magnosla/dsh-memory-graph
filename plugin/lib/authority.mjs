@@ -6,7 +6,8 @@ import { readManifest } from "./inject-read.mjs";
 /** 权威区的第一个文件（当前只有 00_总则.md）。读不到清单就明说，不静默返回空。 */
 export function authoritySource(manifestPath) {
   const read = readManifest(manifestPath);
-  if (!read.ok) throw new Error(`读不到注入清单：${manifestPath}`);
+  // 2026-12-05（低15）：工具错误文案不带数据目录/临时文件全路径——换机器、换安装位置时那些路径只会误导。
+  if (!read.ok) throw new Error("读不到注入清单（inject.json）：检查记忆数据目录里的清单是否存在、能否解析。");
   const entries = Array.isArray(read.manifest?.authority?.files) ? read.manifest.authority.files : [];
   const first = entries[0];
   if (first === undefined) throw new Error("注入清单里没有 authority.files；权威区没有来源。");
@@ -17,7 +18,13 @@ export function authoritySource(manifestPath) {
 
 /** 读一个文件并按 `## 一/二/三` 切节。section 为空给全文；找不到这一节就报可用项。 */
 export function authorityText(path, section) {
-  const text = readText(path);
+  let text;
+  try {
+    text = readText(path);
+  } catch {
+    // 2026-12-05（低15）：不把数据目录/临时文件全路径塞进工具错误文案。
+    throw new Error("读不到权威区正文：文件缺失或不是 UTF-8。检查 inject.json 的 authority.files 指向。");
+  }
   const key = String(section ?? "").trim();
   if (key === "") return text;
   const lines = text.split(/\r?\n/);

@@ -12,6 +12,7 @@ import { copyFileSync, existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { writeTextAtomic } from "./lib/atomic.mjs";
 import { serializeGraph } from "./lib/graph-file.mjs";
+import { validateGraph } from "./lib/graph-check.mjs";
 import { coerceStats, keyIndex, normalizeNode } from "./lib/model.mjs";
 import { LINK_TYPES } from "./lib/links.mjs";
 import { MEMORY_DIR } from "./lib/paths.mjs";
@@ -133,6 +134,20 @@ function apply(event) {
     if (node === undefined || !STATUS_SET.has(event.status)) {
       stat.badLines += 1;
       return;
+    }
+    // 2026-12-05（N-5）：与写端 / 器官同口径——恢复成 active 时同 key 不能已有别的 active，
+    // 否则迁移能造出「活着但没索引」的节点（写端会拒，迁移不该默默接受）。
+    if (event.status === "active") {
+      const clash = [...nodes.values()].find(
+        (other) =>
+          other.id !== node.id &&
+          other.status === "active" &&
+          keyIndex(other.scope, other.key) === keyIndex(node.scope, node.key),
+      );
+      if (clash !== undefined) {
+        stat.keyConflicts += 1;
+        return;
+      }
     }
     node.status = event.status;
     stat.status += 1;
@@ -272,6 +287,17 @@ const summary = {
 console.log(JSON.stringify(summary, null, 2));
 
 if (!APPLY) {
+  // 2026-12-05（N-5）：dry-run 也过盘上不变量——否则「只统计、不写」的路径从不告诉你会写出什么坏图。
+  const problems = validateGraph({
+    version: 1,
+    nodes: [...nodes.values()],
+    areas: { defs: Object.fromEntries(areaDefs), removed: [...areaRemoved] },
+    savedAt: new Date().toISOString(),
+  });
+  if (problems.length > 0) {
+    console.error(`\ndry-run：迁移结果不满足盘上不变量 ${problems.length} 条：\n- ${problems.join("\n- ")}`);
+    process.exit(1);
+  }
   console.log("\n（dry-run：没写任何文件；确认后加 --apply）");
   process.exit(0);
 }

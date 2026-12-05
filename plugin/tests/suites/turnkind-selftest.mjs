@@ -8,7 +8,7 @@
 import { check, checkHas, freshRoot, makeHarness, runEach } from "../harness.mjs";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { classifyTurn, DEFAULT_RULES } from "../../lib/turn-kind.mjs";
+import { classifyTurn, DEFAULT_RULES, kindOfLabel, normalizeRules } from "../../lib/turn-kind.mjs";
 import { commandUpdate } from "../../lib/confirm.mjs";
 import { createTurnKind } from "../../organs/turn-kind.mjs";
 
@@ -35,6 +35,23 @@ function testTurnKind() {
   check("分类：也许可以再想想不算继续", kind("也许可以再想想") === "unknown", kind("也许可以再想想"));
   check("分类：那就继续仍是继续", kind("那就继续") === "continuation", kind("那就继续"));
   check("分类：不想写不是产出", kind("不想写") === "unknown", kind("不想写"));
+  // 2026-12-05（低12）：英文关键词按词边界——preview / interview 里的 review 不是审查。
+  check("英文关键词按词边界：preview 不算审查", kind("preview the code") === "unknown", kind("preview the code"));
+  check("英文关键词按词边界：interview 不算审查", kind("interview notes") === "unknown", kind("interview notes"));
+  check("英文关键词按词边界：review 仍认", kind("请 review 这段") === "verification", kind("请 review 这段"));
+  // 2026-12-05（M-6）：训练语料两个来源写法不同——中文标签与协议 id 都要认。
+  check(
+    "标签与协议 id 双向都认",
+    kindOfLabel("验证型") === "verification" && kindOfLabel("verification") === "verification" && kindOfLabel("乱写") === undefined,
+    `${kindOfLabel("验证型")}/${kindOfLabel("verification")}/${kindOfLabel("乱写")}`,
+  );
+  // 2026-12-05（低11）：五个协议 id 缺一不可；缺了回退内置规则并留下可读原因。
+  const partial = normalizeRules({ kinds: [{ id: "verification", label: "验证型", keywords: ["检查"] }] });
+  check(
+    "规则缺协议类型：回退内置规则并点明",
+    partial.kinds === DEFAULT_RULES.kinds && partial.fallback.includes("缺协议类型"),
+    JSON.stringify(partial.fallback),
+  );
   // 规则文件是用户可编辑的：合法 JSON、错误形状不能把 classifyTurn 抛进系统提示。
   const safeKind = (rules) => {
     try {
@@ -44,9 +61,11 @@ function testTurnKind() {
     }
   };
   check("分类：kinds 含 null 回退默认规则", safeKind({ kinds: [null] }) === "verification", safeKind({ kinds: [null] }));
+  // 2026-12-05（低11）：只给一个协议 id 时已按「缺协议类型」回退内置规则，所以这里只会不抛，
+  // 不再断言 unknown——断言的是「坏 keywords 不让分类器炸」。
   check(
     "分类：keywords 非数组不抛",
-    safeKind({ kinds: [{ id: "verification", keywords: {} }] }) === "unknown",
+    safeKind({ kinds: [{ id: "verification", keywords: {} }] }) !== "THROW",
     safeKind({ kinds: [{ id: "verification", keywords: {} }] }),
   );
 }
@@ -160,6 +179,31 @@ async function testTurnKindBadRules() {
   }
 }
 
+async function testTurnKindMissingIds() {
+  // 2026-12-05（低11）：规则文件只给一部分协议 id 时回退内置规则，并在状态行点一句。
+  const root = freshRoot("turnkind-missing-ids");
+  try {
+    writeFileSync(
+      join(root, "turn-kind.json"),
+      JSON.stringify({ kinds: [{ id: "verification", label: "验证型", keywords: ["检查"] }] }),
+      "utf8",
+    );
+    const agent = { session: { id: "s-missing-ids" } };
+    const h = makeHarness(root, agent);
+    await h.fire("agent/pre-step", {
+      agent,
+      turn: 1,
+      step: 0,
+      messages: [{ role: "user", content: [{ type: "text", text: "检查代码" }] }],
+    });
+    const section = h.status();
+    checkHas("turnkind：缺协议 id 时状态行点明回退", section, "已回退内置规则");
+    checkHas("turnkind：缺协议 id 仍按内置规则分类", section, "本轮类型（机器）：验证型");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export const covers = ["organs/turn-kind.mjs", "lib/turn-kind.mjs", "lib/confirm.mjs"];
 
 export async function run() {
@@ -168,5 +212,6 @@ export async function run() {
     ["testConfirmFold", testConfirmFold],
     ["testTurnKindLog", testTurnKindLog],
     ["testTurnKindBadRules", testTurnKindBadRules],
+    ["testTurnKindMissingIds", testTurnKindMissingIds],
   ]);
 }

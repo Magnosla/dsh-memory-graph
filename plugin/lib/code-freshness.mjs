@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { RUNTIME_DIRS } from "./layers.mjs";
 import { runtimeFiles } from "./change-set.mjs";
 import { PATCH_FILE } from "./paths.mjs";
+import { readText } from "./text-io.mjs";
 
 const CODE_EXT = [".js", ".mjs"];
 const ROOT_FILES = ["index.js"];
@@ -66,8 +67,23 @@ export function newestCodeMtime(pluginDir, files) {
   return newest;
 }
 
+/** package.json 的版本；读不到给空串（不把「读不到」报成「版本不同」）。 */
+export function pluginVersion(pluginDir) {
+  try {
+    return String(JSON.parse(readText(join(pluginDir, "package.json"))).version ?? "");
+  } catch {
+    return "";
+  }
+}
+
 /** 磁盘代码比本实例新时给一行警告；否则空串。2 秒容差吸收同一批写入的时间差。 */
-export function staleCodeLine({ pluginDir, loadedAt, runtime }) {
+export function staleCodeLine({ pluginDir, loadedAt, runtime, instanceVersion = "" }) {
+  // 2026-12-05（6.3）：版本也要对——mtime 判据有个反向：回滚重跑 apply 刷新了 loadedAt，
+  // 会把「磁盘比实例新」抹掉。版本不同就一律告警。
+  const disk = pluginVersion(pluginDir);
+  if (disk !== "" && instanceVersion !== "" && disk !== instanceVersion) {
+    return `⚠ 插件代码未重载：磁盘版本 v${disk}，本实例 v${instanceVersion}——改一次 profiles/desktop/${PATCH_FILE} 的注释即可触发重组合。`;
+  }
   if (!Number.isFinite(loadedAt)) return "";
   const newest = newestCodeMtime(pluginDir, runtime);
   if (!(newest > loadedAt + 2000)) return "";

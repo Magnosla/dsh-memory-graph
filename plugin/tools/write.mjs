@@ -117,6 +117,8 @@ export function createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write,
           scope: result.scope,
           area: result.area,
           hiddenByDefault: result.hiddenByDefault === true,
+          // 2026-12-05（M-8）：分拣器算出的警告要真的到渲染层（value.warnings 早就被读了）。
+          warnings: Array.isArray(result.warnings) ? result.warnings : [],
           near: nearOf(result.node),
         };
       });

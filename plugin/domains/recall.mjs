@@ -112,9 +112,11 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     // 精确 key 命中：查询串就是这条记忆的标题。它不受下面的绝对门槛约束——
     // 门槛是给「弱命中」的闸，不是给「查的就是这条」的闸（2026-12-01：单条库的 idf 恒为
     // ln(4/3)，只命中标题时 rel≈0.1396，永远够不到 0.15，新装的库冒烟必然红）。
-    const exactKey = String(query ?? "").trim().toLowerCase();
+    // 2026-12-05（M-7）：查询侧 tokenize 已折 NFKC，标题等值也必须折——否则全角写法的
+    // 标题匹配不上，精确 key 置顶与冒烟都失效。
+    const exactKey = String(query ?? "").trim().normalize("NFKC").toLowerCase();
     const isExactKey = (node) =>
-      exactKey !== "" && String(node.key ?? "").trim().toLowerCase() === exactKey;
+      exactKey !== "" && String(node.key ?? "").trim().normalize("NFKC").toLowerCase() === exactKey;
     const scored = [];
     for (const doc of docs) {
       let raw = 0;
@@ -284,7 +286,8 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
    * 不放开就会把「节点在、但被区挡住」误报成冒烟失败（2026-11-30 实测）。
    */
   function smoke() {
-    const first = ledger.values().find((node) => node.status === "active");
+    // 2026-12-05（低20）：先展开再 find——迭代器上的 .find 是 Node 22+ 的 helper，别把兼容性赌在它上面。
+    const first = [...ledger.values()].find((node) => node.status === "active");
     if (!first) return "冒烟：跳过（空库）";
     // 2026-12-02（Q-3）：key 分不出 token（全角/单字/生僻字）时检索必然空——那是「测不了」，
     // 不是「失败」。原先这会让状态行每回合常驻一条假警报，久了真异常没人看。

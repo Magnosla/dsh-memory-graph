@@ -17,7 +17,13 @@ const ctx = {
 
 // 不写死路径：与插件共用 lib/paths.mjs（缺省按目录约定算，DSH_MEMORY_DATA 可覆盖）。
 // docPath 指到不存在的位置：docSync.plan() 会按 missing 跳过；插件加载本身已只读，体检更不会写。
-apply(ctx, { root: MEMORY_DIR, diaryIndex: DIARY_INDEX_PATH, docPath: join(MEMORY_DIR, "__no-doc-sync__.md") });
+// 2026-12-05（6.1）：体检实例不写 load-state——它是探针，不是「本插件在运行」的证据。
+apply(ctx, {
+  root: MEMORY_DIR,
+  diaryIndex: DIARY_INDEX_PATH,
+  docPath: join(MEMORY_DIR, "__no-doc-sync__.md"),
+  loadState: false,
+});
 
 const text = typeof section === "function" ? section() : String(section ?? "");
 
@@ -55,22 +61,19 @@ function budgetReport() {
 }
 
 const report = budgetReport();
-console.log(
-  JSON.stringify(
-    {
-      length: text.length,
-      hasProtocol: text.includes("## 记忆（图：可复用的结论）"),
-      hasExperience: text.includes("## 经验层"),
-      hasPointer: text.includes("memory_authority"),
-      hasAuthority: text.includes("### 权威区（按需）"),
-      missing: text.includes("【协议缺失】") || text.includes("【权威区缺失】"),
-      truncated: text.includes("截断"),
-      ...report,
-    },
-    null,
-    2,
-  ),
-);
+// 2026-12-05（M-11）：先存对象，打印与退出码判的是同一份。原先退出码判 `report.missing` /
+// `report.truncated`——这两个字段根本不在 report 上（在临时拼的对象里），闸门恒 0；还漏了 overBudget。
+const payload = {
+  length: text.length,
+  hasProtocol: text.includes("## 记忆（图：可复用的结论）"),
+  hasExperience: text.includes("## 经验层"),
+  hasPointer: text.includes("memory_authority"),
+  hasAuthority: text.includes("### 权威区（按需）"),
+  missing: text.includes("【协议缺失】") || text.includes("【权威区缺失】"),
+  truncated: text.includes("截断"),
+  ...report,
+};
+console.log(JSON.stringify(payload, null, 2));
 
 // 2026-12-04：gate --upgrade 拿退出码判定，旧实现恒 0——missing/truncated 等于「检查了但什么都没把住」。
-if (report.error || report.missing || report.truncated) process.exitCode = 1;
+if (payload.error || payload.missing || payload.truncated || payload.overBudget) process.exitCode = 1;

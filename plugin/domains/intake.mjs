@@ -184,7 +184,9 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
     // 只落在专项区的节点默认检索不到：写入路径必须自己说出来，不能等人去翻分区表。
     const hiddenByDefault =
       areaList.length > 0 && areaList.every((areaId) => !areas.table().publicIds.includes(areaId));
-    return { status: "created", id, key, scope, node, area: areaList, hiddenByDefault };
+    // 2026-12-05（M-8）：分拣警告必须随返回值出去——工具侧早就在渲染 value.warnings，
+    // 但这里没带，等于「算出来了却永远不显示」。
+    return { status: "created", id, key, scope, node, area: areaList, hiddenByDefault, warnings };
   }
 
   async function test(args) {

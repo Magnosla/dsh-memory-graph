@@ -145,6 +145,20 @@ export async function run() {
     check("pwsh 守卫：python 跑脚本文件放行", pwshCall("python tests/run.py") === undefined);
     check("pwsh 守卫：python -m 模块放行", pwshCall("python -m pip install x") === undefined);
 
+    // 2026-12-05（H-1）：反引号转义下一个字符且不改引号态——被转义的引号不结束字符串，
+    // 否则 `"a`"b"` 之后的 `>` 会被当成字符串内容而放行。
+    check(
+      "pwsh 守卫：反引号转义的双引号不结束字符串",
+      typeof pwshCall('Write-Output "a`"b"; Get-Date > out.txt') === "string",
+      String(pwshCall('Write-Output "a`"b"; Get-Date > out.txt')),
+    );
+    check("pwsh 守卫：反引号转义本身不误报", pwshCall('Write-Output "a`"b"') === undefined);
+    // 2026-12-05（M-4）：命令名/动词里可以插反引号，折回后必须仍被认出。
+    check("pwsh 守卫：反引号拆写的 Set-Content 被拒", typeof pwshCall("S`et-Content b.txt -Value 'x'") === "string");
+    check("pwsh 守卫：反引号拆写的 Remove-Item 首次警告", typeof pwshCall("R`emove-Item z.md") === "string");
+    // 2026-12-05（低1）：注释里的删除动词不是命令，不该触发确认闸。
+    check("pwsh 守卫：注释里的 Remove-Item 不触发确认闸", pwshCall("Get-Date # Remove-Item x.md") === undefined);
+
     // 变异飞行锁（2026-12-02）：活 pid 的锁算「在跑」；pid 死了 / 超过 2 小时 / 坏 JSON 都不挡。
     // 它挡的是「变异跑到一半改源码」——那次全表作废重跑，就是靠记性没守住。
     const lockDir = mkdtempSync(join(tmpdir(), "memory-lock-"));

@@ -4,7 +4,8 @@
 // 结果又是纯的（同样的参数 + 同样的文件 → 同样的结果），所以把全量落到本地、只回摘要，
 // 想细看再 read，不会丢不可复现的东西（pwsh 才需要保留 spill，因为重跑不一定一样）。
 //
-// 摘要包含：总命中/文件数、前 20 条（源文件行号）、按文件的命中数与「本地行号范围」、
+// 摘要包含：总命中行数、宿主截断时「只返回前几条」与已返回部分的条数/文件数、
+// 前 20 条（源文件行号）、按文件的命中数与「本地行号范围」（截断时注明仅已返回部分）、
 // 本地输出路径。**本地行号指写到本地的那个文件的行号，不是源文件行号**——摘要里会写明。
 //
 // 注意：宿主 grep 自己在 250 条时就会截断（文本是 "Found 250 of 1206 matches"），
@@ -125,14 +126,14 @@ export function createGrepSummary({
     }
     const lines = [
       truncated
-        ? `grep 命中 ${parsed.total} 行 / ${parsed.files.length} 个文件；宿主只返回前 ${parsed.shown} 条，结果较大，已改为摘要。`
+        ? `grep 命中 ${parsed.total} 行（宿主只返回 ${parsed.shown} 条）；已返回部分：${parsed.matches.length} 条 / ${parsed.files.length} 个文件。`
         : `grep 命中 ${parsed.total} 行 / ${parsed.files.length} 个文件；结果较大，已改为摘要。`,
       `本地输出：${path}（共 ${parsed.lineCount} 行${truncated ? "，只是宿主已返回的那部分，不是全部" : ""}；下面「本地行号」指这个文件的行号，不是源文件）`,
       "",
       `前 ${Math.min(keepMatches, parsed.matches.length)} 条命中（源文件行号）：`,
       ...head,
       "",
-      "按文件（命中数；本地行号范围）：",
+      truncated ? "按文件（仅已返回部分；命中数；本地行号范围）：" : "按文件（命中数；本地行号范围）：",
       ...groups,
       "",
       `要看全文：read ${path} offset/limit；要更少命中：收窄 pattern/include/path 再搜。`,

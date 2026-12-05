@@ -8,9 +8,10 @@
 
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { check, freshRoot, makeHarness, runEach } from "../harness.mjs";
+import { check, freshRoot, makeHarness, PLUGIN, runEach } from "../harness.mjs";
 import { KIND_LABELS } from "../../lib/confirm.mjs";
 import { createHostEdgeWire } from "../../wire/host-edge.mjs";
+import { createLoadState } from "../../organs/load-state.mjs";
 
 function fakeResponse() {
   return {
@@ -129,12 +130,64 @@ async function testProjectionFailure() {
   check("投影注册成功：算已挂", okWire.projectionWired === true, String(okWire.projectionWired));
 }
 
-export const covers = ["index.js", "wire/host-edge.mjs"];
+async function testLoadState() {
+  // 2026-12-05（6.1）：apply 成功写 loaded；失败写 failed（器官的 write 单测，apply 抛错路径难造）。
+  const root = freshRoot("load-state");
+  try {
+    makeHarness(root);
+    const state = JSON.parse(readFileSync(join(root, "load-state.json"), "utf8"));
+    const version = JSON.parse(readFileSync(join(PLUGIN, "package.json"), "utf8")).version;
+    check(
+      "加载成功写 load-state（phase=loaded、版本、pid）",
+      state.phase === "loaded" && state.version === version && state.pid === process.pid,
+      JSON.stringify(state),
+    );
+    check("loadedAt 是可解析时间", Number.isFinite(Date.parse(state.loadedAt)), String(state.loadedAt));
+    const store = createLoadState({ root });
+    store.write({ phase: "failed", error: "boom", stack: "x", version, time: state.loadedAt });
+    check(
+      "加载失败的状态可读回（phase=failed + error）",
+      store.read().phase === "failed" && store.read().error === "boom",
+      JSON.stringify(store.read()),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testWaitForActivation() {
+  // 2026-12-05（6.2）：桩触发两条路径——load-state 不更新（插件没起来）/ 新实例晚于 marker。
+  const root = freshRoot("activation");
+  try {
+    const store = createLoadState({ root });
+    const stale = await store.waitForActivation({ sinceMs: Date.now() + 60_000, timeoutMs: 120, intervalMs: 20 });
+    check("load-state 不更新 → 判定未激活", stale.ok === false, JSON.stringify(stale));
+    const since = Date.now();
+    store.write({
+      phase: "loaded",
+      version: "test",
+      pid: process.pid,
+      loadedAt: new Date(since + 50).toISOString(),
+    });
+    const fresh = await store.waitForActivation({ sinceMs: since, timeoutMs: 500, intervalMs: 20 });
+    check("新实例的 loaded 晚于 marker → 判定激活", fresh.ok === true && fresh.state.version === "test", JSON.stringify(fresh));
+    // 旧的 loaded（早于 marker）不算激活。
+    const oldSince = Date.parse(String(fresh.state.loadedAt)) + 1;
+    const tooOld = await store.waitForActivation({ sinceMs: oldSince, timeoutMs: 100, intervalMs: 20 });
+    check("旧的 loaded 早于 marker 不算激活", tooOld.ok === false, JSON.stringify(tooOld));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export const covers = ["index.js", "wire/host-edge.mjs", "organs/load-state.mjs", "lib/load-state.mjs"];
 
 export async function run() {
   await runEach([
     ["testWiring", testWiring],
     ["testNoHost", testNoHost],
     ["testProjectionFailure", testProjectionFailure],
+    ["testLoadState", testLoadState],
+    ["testWaitForActivation", testWaitForActivation],
   ]);
 }

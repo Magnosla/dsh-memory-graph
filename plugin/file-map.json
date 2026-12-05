@@ -117,5 +117,7 @@
   "lib/mutation-table.mjs": "（自动）变异表：读表、表差分、套件映射、选择与目标校验。",
   "lib/gate-report.mjs": "（自动）gate 的「怎么报」：静态核 expect 名、跑 selftest 步、覆盖行、失败行、变异失败要点。",
   "lib/gate-steps.mjs": "（自动）gate 的纯判定：只算，不碰磁盘、不打印、不改状态。",
-  "lib/verify/timeouts.mjs": "（自动）验证链上子进程的超时（2026-12-02，M-10①）。"
+  "lib/verify/timeouts.mjs": "（自动）验证链上子进程的超时（2026-12-02，M-10①）。",
+  "lib/load-state.mjs": "（自动）加载自检的只读一半（2026-12-05，6.1/6.2）：load-state 的读、等待激活、失败话术。",
+  "organs/load-state.mjs": "（自动）加载自检器官：实例加载成功/失败写一条 load-state（写盘归器官；读与等待在 lib/load-state.mjs）。"
 }

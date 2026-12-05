@@ -24,6 +24,14 @@ function reminderEvent(text) {
   };
 }
 
+// 插件自己注入的状态消息（source.kind=memory-graph）：下一轮不能当成本轮用户输入。
+function memoryEvent(text) {
+  return {
+    type: "user/message",
+    data: { source: { kind: "memory-graph", form: "status" }, message: { content: [{ type: "text", text }] } },
+  };
+}
+
 function agentOf(events) {
   const ids = events.map((_, i) => `e${i}`);
   const byId = new Map(ids.map((id, i) => [id, events[i]]));
@@ -60,6 +68,14 @@ async function testLatestUserText() {
       { role: "user", source: { kind: "runtime-context" }, content: "<system-reminder>状态" },
     ]) === "真实",
   );
+  // 2026-12-05（低18）：自家状态消息（memory-graph）同样不是用户输入。
+  check(
+    "跳过自家 memory-graph 状态消息",
+    latestUserText([
+      { role: "user", content: "真实" },
+      { role: "user", source: { kind: "memory-graph", form: "status" }, content: "〔本轮：工具步 2。〕" },
+    ]) === "真实",
+  );
 }
 
 async function testLatestUserFromSession() {
@@ -76,6 +92,10 @@ async function testLatestUserFromSession() {
     "session 里跳过 runtime-context reminder",
     latestUserTextFromSession(agentOf([event("user/message", "真实"), reminderEvent("<system-reminder>状态")])) ===
       "真实",
+  );
+  check(
+    "session 里跳过自家 memory-graph 状态消息",
+    latestUserTextFromSession(agentOf([event("user/message", "真实"), memoryEvent("〔本轮：工具步 2。〕")])) === "真实",
   );
 }
 

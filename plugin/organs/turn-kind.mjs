@@ -42,6 +42,12 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
     return value;
   }
 
+  /** 规则文件被回退时点一句（2026-12-05 低11）：状态行是唯一常驻的提示位。 */
+  function rulesNote() {
+    const value = rules();
+    return typeof value.fallback === "string" && value.fallback.length > 0 ? `另：${value.fallback}。` : "";
+  }
+
   /** 只认短而明确的判错（「判错：这是X型」）；长讨论里的关键词不算。 */
   function looksLikeCorrection(text) {
     const value = String(text ?? "").trim();
@@ -146,9 +152,15 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
       kinds.set(id, item);
       prune(kinds, 512);
     }
-    if (item.kind === "continuation") return "本轮：接着上一回合。";
-    if (item.kind === "unknown") return "本轮类型（机器）：未判定（无关键词）；按你的判断走。";
-    return `本轮类型（机器）：${item.label}（依据：${item.evidence.join("、")}）；预算：${item.budget}。判错直接说。`;
+    if (item.kind === "continuation") return withRulesNote("本轮：接着上一回合。");
+    if (item.kind === "unknown") return withRulesNote("本轮类型（机器）：未判定（无关键词）；按你的判断走。");
+    return withRulesNote(`本轮类型（机器）：${item.label}（依据：${item.evidence.join("、")}）；预算：${item.budget}。判错直接说。`);
+  }
+
+  /** 规则回退提示挂在类型行末尾，不单占一行（状态行只该有一行类型）。 */
+  function withRulesNote(value) {
+    const note = rulesNote();
+    return note === "" ? value : `${value}\n${note}`;
   }
 
   /** 给客户端徽标用：有内存判定就用，没有就用传入的文本补算（不写缓存）。 */

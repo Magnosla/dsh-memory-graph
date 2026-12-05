@@ -1,8 +1,13 @@
 // 审阅请求器官：用户点一次「回顾」按钮 = 登记一条待处理请求；启动子代理即清账。
 // 2026-11-25 从 lib 搬入（待办 19）：状态与写盘归器官，lib 只准读。
 import { copyFileSync, existsSync } from "node:fs";
-import { readText, writeText } from "../lib/text-io.mjs";
+import { writeTextAtomic } from "../lib/atomic.mjs";
+import { readText } from "../lib/text-io.mjs";
 import { localStamp } from "../lib/stamp.mjs";
+
+// 2026-12-05（低10）：请求有时效。放着不管的旧请求会永久占着「回顾」闸（write 一直被拒），
+// 那是提醒，不是账——7 天前的请求在读取时就不算了。
+const REQUEST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 严格解析：坏 JSON 要能被上层看见，所以这里不吞异常。 */
 function parse(raw) {
@@ -27,7 +32,12 @@ export function createReviewRequests({ path, now = () => new Date().toISOString(
     try {
       const requests = parse(raw);
       broken = false;
-      return requests;
+      // 读时滤掉过期请求：pending() 与门都只看 live，过期那条不再挡写。
+      const at = Date.parse(now());
+      return requests.filter((item) => {
+        const ts = Date.parse(String(item?.ts ?? ""));
+        return !Number.isFinite(ts) || !Number.isFinite(at) || at - ts <= REQUEST_TTL_MS;
+      });
     } catch {
       broken = true;
       return [];
@@ -44,7 +54,8 @@ export function createReviewRequests({ path, now = () => new Date().toISOString(
         // 副本没留下就算了：主文件马上会被一份合法内容顶替。
       }
     }
-    writeText(path, `${JSON.stringify({ requests }, null, 2)}\n`);
+    // 2026-12-05（低10）：走原子写（同目录临时文件 → .bak → rename），半截文件不再可能。
+    writeTextAtomic(path, `${JSON.stringify({ requests }, null, 2)}\n`);
     broken = false; // 写一次就把坏文件修好
   }
 

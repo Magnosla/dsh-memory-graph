@@ -112,7 +112,7 @@ const list = entries
   .join("\n");
 
 const header = [
-  "记忆插件（dsh-memory-graph）代码全览",
+  "记忆插件（@local/dsh-memory-graph）代码全览",
   `生成时间：${date}（自动生成；v${packageJson.version}）    源目录：_AI协作区\\记忆系统\\plugin\\`,
   "",
   "这是零依赖的本地插件包（link: 安装，不经过 npm）。入口 index.js 是组合根 + 流程编排；",

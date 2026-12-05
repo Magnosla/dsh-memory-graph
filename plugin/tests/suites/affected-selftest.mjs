@@ -451,7 +451,8 @@ export async function run() {
       if (hit && suite) {
         const name = hit[1].split(" — ")[0].trim();
         refNames.push(name);
-        refSuites.set(name, suite);
+        // 2026-12-05（S-0③）：同名断言不再后写覆盖——参照实现也取第一次出现的套件。
+        if (!refSuites.has(name)) refSuites.set(name, suite);
       }
     }
   }
@@ -464,6 +465,13 @@ export async function run() {
   );
   const table = [{ name: "M-x" }];
   check("变异表只有一处出处", catalog({ selftestText: "", mutations: table }).mutations === table, "");
+  // 2026-12-05（S-0③）：同名断言不能静默后写覆盖——expect→套件会指到最后一个，变异跑错套件。
+  const dupView = catalog({ selftestText: "== 甲\n  ok  同名\n== 乙\n  ok  同名\n", mutations: [] });
+  check(
+    "catalog 点出重名断言且不后写覆盖",
+    dupView.duplicates.length === 1 && dupView.expectToSuite.get("同名") === "甲",
+    JSON.stringify([...dupView.expectToSuite]),
+  );
 
   // selftest 结构化双写（批 3）：崩溃套件必须落条目；文本与 JSON 报同一组数。
   const crashedView = summarizeSuites([

@@ -9,10 +9,15 @@ import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { readBytes, writeText } from "./text-io.mjs";
 
+/** 一段字节的 sha256：fileSha 与「读入那一份」的唯一可比口径（2026-12-05）。 */
+export function bytesSha(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 /** 文件当前内容的 sha256；读不到时区分「不存在」与「读不了」，别把两者混成一句。 */
 export function fileSha(path) {
   try {
-    return createHash("sha256").update(readBytes(path)).digest("hex");
+    return bytesSha(readBytes(path));
   } catch (error) {
     return error?.code === "ENOENT" ? "absent" : "unreadable";
   }

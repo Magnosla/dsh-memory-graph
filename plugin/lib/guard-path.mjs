@@ -32,6 +32,12 @@ const EXT_PREFIXES = ["\\\\?\\unc\\", "\\\\?\\", "\\\\.\\", "\\??\\"];
  * realpath 在 2026-12-02 试过又撤：目标存在、基准不存在时两侧归一方向不一致（一次红 12 条）。
  * 所以 8.3 短名与 junction/subst 别名拼写**能绕过 pathKey 的等值比较**，这是已知边界，
  * 重启条件见 待办 §二「canonPath 不消 8.3 短名」。
+ * 2026-12-05 复核（勿当新发现重复上报）：C 盘短名实测存在（CORDIS~1.YML 等）。影响面写全：
+ * profile 的 cordis.patch.yml / cordis.yml / package.json / pnpm-lock.yaml 四类都能被 agent
+ * 以短名形态**无备份改写**（PROFILE_RE 与 isUnder 都只做文本归一，消不掉短名）。
+ * 维持已知边界，不引入 realpath（理由同上：2026-12-02 试过，一次红 12 条）。重启条件与
+ * 待办 §二「canonPath 不消 8.3 短名」同步：只有**真实绕过案例**才算触发，2026-12-05 的短名
+ * 存在性探针不算；届时把 realpath 放进独立的 canonical 模块，不建立在「比较两侧都存在」的假设上。
  */
 export function canonPath(target) {
   const raw = String(target ?? "");

@@ -10,6 +10,7 @@
     "root": { "file": "index.js", "why": "数据目录；缺省 MEMORY_DIR" },
     "diaryIndex": { "file": "index.js", "why": "日记索引路径；测试指到临时目录" },
     "docPath": { "file": "index.js", "why": "手册路径；check-injection 指到不存在处，做到真只读" },
-    "fileMapPath": { "file": "index.js", "why": "文件地图路径；测试用" }
+    "fileMapPath": { "file": "index.js", "why": "文件地图路径；测试用" },
+    "loadState": { "file": "index.js", "why": "加载自检写 data/memory/load-state.json；false 关闭（体检/夹具实例用，免刷真实库状态）" }
   }
 }

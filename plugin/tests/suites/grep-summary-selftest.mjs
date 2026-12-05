@@ -47,12 +47,22 @@ export async function run() {
 
     check("小结果不摘要", summary.summarize(FIXTURE) === null);
 
-    const trunc = summary.parseGrepText("Found 2 of 5 matches\n\nC:\\ws\\T.md\nLine 1: a\nLine 3: b");
-    check("解析宿主截断", trunc.total === 5 && trunc.shown === 2, `${trunc.total}/${trunc.shown}`);
+    const trunc = summary.parseGrepText("Found 2 of 100 matches\n\nC:\\ws\\T.md\nLine 1: a\nLine 3: b");
+    check("解析宿主截断", trunc.total === 100 && trunc.shown === 2, `${trunc.total}/${trunc.shown}`);
     const truncSummary = createGrepSummary({ dir, thresholdChars: 1, thresholdMatches: 1 }).summarize(
-      "Found 2 of 5 matches\n\nC:\\ws\\T.md\nLine 1: a\nLine 3: b",
+      "Found 2 of 100 matches\n\nC:\\ws\\T.md\nLine 1: a\nLine 3: b",
     );
-    check("摘要说明宿主截断", truncSummary.summary.includes("宿主只返回前 2 条") && truncSummary.summary.includes("不是全部"), truncSummary.summary);
+    check(
+      "摘要报全量与已返回部分，不把已见文件数当总数",
+      truncSummary.summary.includes("grep 命中 100 行（宿主只返回 2 条）；已返回部分：2 条 / 1 个文件"),
+      truncSummary.summary,
+    );
+    check(
+      "截断时按文件表注明仅已返回部分",
+      truncSummary.summary.includes("按文件（仅已返回部分；命中数；本地行号范围）"),
+      truncSummary.summary,
+    );
+    check("摘要说明本地不是全部", truncSummary.summary.includes("不是全部"), truncSummary.summary);
 
     const big = summary.summarize(bigText());
     check("命中超阈值摘要", big !== null);

@@ -48,6 +48,11 @@ export function createReadTool({ defineTool, formatNode, ledger, usage }) {
         ledger.requireLoaded();
         const id = String(args.id ?? "").trim();
         if (id === "") throw new Error("memory_read 需要 id：先用 memory_search 取准确 id。");
+        // includeBody 只认布尔（2026-12-02）：`"true"` / `1` 会被静默当 false，正文悄悄折叠。
+        // 2026-12-05（低9）：形状校验挪到 usage.touch 之前——参数坏的调用不该先记一次「读过」。
+        if (args.includeBody !== undefined && typeof args.includeBody !== "boolean") {
+          throw new Error(`memory_read 的 includeBody 必须是布尔；收到 ${JSON.stringify(args.includeBody)}。`);
+        }
         // 图里只有一张表：归档/被取代的块仍在 nodes 里，只是不进召回池。
         const live = ledger.live(id);
         const node = ledger.get(id);
@@ -62,10 +67,6 @@ export function createReadTool({ defineTool, formatNode, ledger, usage }) {
           node === undefined
             ? { supersedesTo: "", supersedesKind: "", replacedBy: "", replacedByKind: "" }
             : ledger.chain(node);
-        // includeBody 只认布尔（2026-12-02）：`"true"` / `1` 会被静默当 false，正文悄悄折叠。
-        if (args.includeBody !== undefined && typeof args.includeBody !== "boolean") {
-          throw new Error(`memory_read 的 includeBody 必须是布尔；收到 ${JSON.stringify(args.includeBody)}。`);
-        }
         const bodyHidden = chain.replacedByKind === "compact" && args.includeBody !== true;
         return {
           node: bodyHidden ? { ...node, body: "" } : node ?? null,

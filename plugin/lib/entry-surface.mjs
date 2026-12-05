@@ -6,7 +6,9 @@ import { createHash } from "node:crypto";
 export function captureEntrySurface(apply, root) {
   const tools = [];
   const events = [];
-  let section = "";
+  // 2026-12-05（低21）：section 可能注册多节（静态注入 + 谁再加一节）；原来单变量只留最后一节，
+  // 前面那节变了哈希也不动。改成数组按顺序收集。
+  const sections = [];
   let context = null;
   // text 可能是函数：以前 String(函数) 钉住的是闭包源码，改注释变哈希、改注入正文哈希不动（L-20）。
   // 现在真有函数就求值——哈希钉渲染出来的正文。
@@ -21,14 +23,19 @@ export function captureEntrySurface(apply, root) {
   const ctx = {
     tools: {
       register: (definition) => {
-        tools.push([definition.name, JSON.stringify(definition.parameters ?? {})]);
+        // 2026-12-05（低21）：工具基纳入 description——说明变了也是对外可观察的变化。
+        tools.push([
+          definition.name,
+          JSON.stringify(definition.parameters ?? {}),
+          String(definition.description ?? ""),
+        ]);
         return () => {};
       },
       guard: () => () => {},
     },
     systemPrompt: {
       section: (spec) => {
-        section = rendered(spec);
+        sections.push(rendered(spec));
         return () => {};
       },
       context: (spec) => {
@@ -55,7 +62,7 @@ export function captureEntrySurface(apply, root) {
   };
   apply(ctx, { root, diaryIndex: `${root}/diary.jsonl`, docPath: `${root}/no-manual.md` });
   tools.sort((a, b) => (a[0] < b[0] ? -1 : 1));
-  return JSON.stringify({ tools, events, section, context });
+  return JSON.stringify({ tools, events, sections, context });
 }
 
 export function hashSurface(surface) {

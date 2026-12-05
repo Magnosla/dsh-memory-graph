@@ -19,7 +19,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
 import { PATCH_FILE, MEMORY_DIR } from "./paths.mjs";
-import { canonName, isUnder, pathKey, resolveTarget, workspaceRootOf } from "./guard-path.mjs";
+import { canonName, canonPath, isUnder, pathKey, resolveTarget, workspaceRootOf } from "./guard-path.mjs";
 import { mutationInFlight } from "./mutation-lock.mjs";
 
 const DEFAULT_LIMIT = 2000; // read 的默认页大小：没给 limit 时按 [offset, offset+1999] 记窗口
@@ -74,9 +74,12 @@ function occurrences(haystack, needle) {
 
 /** A 级：预检 old_string 恰好出现一次 → 交 backupEdit 备份 → 放行。 */
 function editProblem(args, target, backupEdit) {
-  if (!PROFILE_RE.test(target)) return undefined;
+  // 2026-12-05（低6）：先过 canonPath 再判 profile 与文件名——`cordis.yml.` 与 `cordis.yml`
+  // 在 Windows 上是同一份文件，尾点变体不该绕过 B 级与备份规则。
+  const canonical = canonPath(target);
+  if (!PROFILE_RE.test(canonical)) return undefined;
   // 文件名比较走 canonName：`CORDIS.YML` 与 `cordis.yml` 是同一份文件（2026-12-02）。
-  const base = canonName(target.split(/[\\/]/).pop() ?? "");
+  const base = canonName(canonical.split(/[\\/]/).pop() ?? "");
   if (NEVER_EDIT.has(base)) {
     return `不改 ${base}：它是宿主生成物或包管理器状态，手改只会让磁盘与声明分歧。改配置请改 ${PATCH_FILE}。`;
   }
@@ -112,18 +115,21 @@ export function createWriteGuard({
   lines = countLines,
   pluginDir = "",
   backupEdit = null,
+  workspaceRoot = "",
 } = {}) {
   // agent + 归一化路径 → { mtimeMs, size, windows: [[from, to], ...] }
   // 同一内容（mtime/size 都没变）的多次读并在一起；内容一变就重置，只认之后的读。
   const reads = new Map();
   // agent + 归一化路径 → { mtimeMs, size }：本会话成功写下的文件（写 = 知道全文）。
   const writes = new Map();
-  // agent + 归一化路径 → 最近一次 read 登记的窗口：read 失败时要按这次调用撤回它（2026-12-04）。
-  const lastWindows = new Map();
+  // execution 对象 → 这一次 read 实际登记的 { key, window }（2026-12-05 低3）：
+  // 撤窗口必须认「这一次」，不能按路径找最近一条——那会误撤上一次成功读的窗口。
+  const pendingReads = new WeakMap();
   // 相对路径的基准＝工作区根（插件是 workspace\_AI协作区\记忆系统\plugin，往上是三层；
   // `pluginDir/../..` 是 `_AI协作区`，不是工作区根）。归一实现在 lib/guard-path.mjs，
   // 五处守卫共用一份——否则「同一份参数，一个守卫检查了、另一个静默跳过」。
-  const workspaceRoot = workspaceRootOf(pluginDir);
+  // 2026-12-05（M-5）：基准可由宿主显式给出（organs/guards 传同一个 root）；没给才按插件树推断。
+  const root = workspaceRoot !== "" ? workspaceRoot : workspaceRootOf(pluginDir);
   // 记忆图：写入通道是 memory_*。插件在内存持有整图、回合末 flush 整份重写，agent 手改的文件
   // 会在下一次落盘被写回旧状态（2026-11-30 实测丢过 6 处），所以 edit/write 一律拒。
   // 数据根只认 lib/paths.mjs（DSH_MEMORY_DATA 会把整根搬走）：自己拼 pluginDir/../data/memory
@@ -138,7 +144,7 @@ export function createWriteGuard({
   }
   const keyOf = (execution, target) => `${execution?.agent?.id ?? ""}\u0000${pathKey(target)}`;
 
-  const targetOf = (raw) => resolveTarget(raw, { workspaceRoot });
+  const targetOf = (raw) => resolveTarget(raw, { workspaceRoot: root });
 
   // 插件树：变异在跑时改它，会让这一轮结果作废（全表要几分钟）。
   // 「在树内」只有一处实现（lib/guard-path.mjs 的 isUnder），别在这里再写一份前缀比较。
@@ -161,7 +167,9 @@ export function createWriteGuard({
       } else {
         prev.windows.push(window);
       }
-      lastWindows.set(key, window);
+      // 以 execution 对象为键：pre-tool 与 post-execute 拿到的是同一次调用（宿主契约）。
+      // 不是对象（拿不到执行记录）就不记——宁可多拒一次，也不让撤窗口误伤别的读。
+      if (execution !== null && typeof execution === "object") pendingReads.set(execution, { key, window });
     } catch {
       // 文件不在或 stat 不了：不记；write 侧按「没读过」拒。
     }
@@ -209,19 +217,23 @@ export function createWriteGuard({
     if (execution.name !== "write") return undefined;
 
     // profile 的组合与依赖不归插件管：这两类路径直接拒绝（不是"已存在"才拒）。
-    const base = canonName(target.split(/[\\/]/).pop() ?? "");
+    // 2026-12-05（低6）：与 edit 分支同口径，先 canonPath 再取文件名（尾点变体）。
+    const canonical = canonPath(target);
+    const base = canonName(canonical.split(/[\\/]/).pop() ?? "");
     // B 级（宿主生成物 / 包管理器状态）整份覆盖一样没有正当用途：edit 分支的 NEVER_EDIT
     // 对 write 同样成立（2026-12-01 实测：edit 拒了、write 先读一遍就放行）。
-    if (PROFILE_RE.test(target) && NEVER_EDIT.has(base)) {
+    if (PROFILE_RE.test(canonical) && NEVER_EDIT.has(base)) {
       return `不写 ${base}：它是宿主生成物或包管理器状态，整份覆盖只会让磁盘与声明分歧。改配置请改 ${PATCH_FILE}。`;
     }
-    if (base === PATCH_FILE) {
+    // 2026-12-05（低4）：patch 拒写只对 profile 里那份成立——与 package.json 分支对称，
+    // 别的项目里同名文件不该被这条规则误拒。
+    if (base === PATCH_FILE && PROFILE_RE.test(canonical)) {
       return `不写 ${PATCH_FILE}：插件组合由 profile 管。要重载，跑 node gate.mjs（绿了会自动重载）；急用可 node plugin\\reload.mjs。`;
     }
     // 2026-12-04 审计：判据原来只看「不在插件树」，任意别的项目的 package.json 也被拒、
     // 话术却说 profile。收窄到真正的 profile 路径（与 edit 分支共用 PROFILE_RE 这一份判据）；
     // 仍是「所有 profile」而不是「当前 profile」——别退回到 2026-12-02 撤掉的那种更窄写法。
-    if (base === "package.json" && PROFILE_RE.test(target) && !insidePlugin(target)) {
+    if (base === "package.json" && PROFILE_RE.test(canonical) && !insidePlugin(target)) {
       return "不写 profile 的 package.json：依赖与安装只放插件自己的清单。";
     }
     if (!exists(target)) return undefined;
@@ -275,21 +287,17 @@ export function createWriteGuard({
    */
   guard.dropRead = function dropRead(execution) {
     try {
-      const args = parseArgs(execution?.arguments);
-      if (args === undefined) return;
-      const raw = filePathOf(args).trim();
-      if (raw === "") return;
-      const target = targetOf(raw);
-      if (target === null) return;
-      const key = keyOf(execution, target);
-      const window = lastWindows.get(key);
-      lastWindows.delete(key);
-      if (window === undefined) return;
-      const entry = reads.get(key);
+      // 2026-12-05（低3）：只撤「这一次」登记的窗口。没登记过（stat 失败 / 对象不同）就什么都不动——
+      // 顺手续掉上一次成功读的窗口，才是真会放行盲写的那种错。
+      if (execution === null || typeof execution !== "object") return;
+      const pending = pendingReads.get(execution);
+      pendingReads.delete(execution);
+      if (pending === undefined) return;
+      const entry = reads.get(pending.key);
       if (entry === undefined) return;
-      const at = entry.windows.indexOf(window);
+      const at = entry.windows.indexOf(pending.window);
       if (at >= 0) entry.windows.splice(at, 1);
-      if (entry.windows.length === 0) reads.delete(key);
+      if (entry.windows.length === 0) reads.delete(pending.key);
     } catch {
       // 撤不掉就留着：宁可下一次多拒一次，也不放行没读过的覆写。
     }

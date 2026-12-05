@@ -13,6 +13,13 @@
 //       内容在 data.message.content ?? data.content。取不到给 ""（分类只是提示，不抛错）
 //   两处都跳过 source.kind === "runtime-context"：那是宿主每步追加的 reminder（状态/步数），
 //   不是用户说的话；拿它分类会把回合类型判成「未判定」（2026-12-01 实测）。
+//   2026-12-05（低18）：也跳过我们自己的 memory-graph 状态消息（index 注入的 user 消息）——
+//   否则下一轮会把上一轮的类型行当成本轮用户输入，分类自我循环。
+
+/** 宿主或自家插件注入的 reminder：不是用户说的话。 */
+function isInternalSource(source) {
+  return source?.kind === "runtime-context" || source?.kind === "memory-graph";
+}
 
 /** 从 string / 文本块数组 / { text } 里取纯文本。 */
 export function contentText(content) {
@@ -30,7 +37,7 @@ export function latestUserText(messages) {
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const message = list[i];
     if (message?.role !== "user") continue;
-    if (message?.source?.kind === "runtime-context") continue;
+    if (isInternalSource(message?.source)) continue;
     return contentText(message.content);
   }
   return "";
@@ -46,7 +53,7 @@ export function latestUserTextFromSession(agent) {
       const type = String(event?.type ?? "");
       if (!type.includes("user") || !type.includes("message")) continue;
       const source = event?.data?.message?.source ?? event?.data?.source;
-      if (source?.kind === "runtime-context") continue;
+      if (isInternalSource(source)) continue;
       const text = contentText(event?.data?.message?.content ?? event?.data?.content);
       if (text.trim().length > 0) return text;
     }

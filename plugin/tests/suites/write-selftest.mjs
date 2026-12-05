@@ -8,6 +8,7 @@
 import { check, freshRoot, makeHarness, patchNode, runEach, testId } from "../harness.mjs";
 import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { createIntake } from "../../domains/intake.mjs";
 
 async function testSupersede() {
   const root = freshRoot("supersede");
@@ -478,10 +479,26 @@ async function testWriteAreaHint() {
   }
 }
 
+async function testIntakeWarnings() {
+  // 2026-12-05（M-8）：分拣器并列候选的警告必须从 apply 返回值出去（工具渲染 value.warnings）。
+  const appended = [];
+  const ledger = { byKeyOf: () => undefined, live: () => undefined, append: async (op) => appended.push(op) };
+  const areas = { classifyDetailed: () => ({ areas: [], tie: ["甲", "乙"] }), table: () => ({ publicIds: [] }) };
+  const intake = createIntake({ ledger, areas, now: () => "2026-01-01T00:00:00.000Z" });
+  const out = await intake.apply({ kind: "fact", key: "并列", summary: "两个区都能命中", provenance: "doc" });
+  check(
+    "intake：分拣警告进入返回值",
+    Array.isArray(out.warnings) && out.warnings.length === 1 && out.warnings[0].includes("甲 / 乙"),
+    JSON.stringify(out.warnings),
+  );
+  check("intake：警告不阻止落盘", appended.length === 1 && out.status === "created", JSON.stringify(appended.length));
+}
+
 export const covers = ["domains/intake.mjs", "tools/read.mjs", "tools/write.mjs"];
 
 export async function run() {
   await runEach([
+    ["testIntakeWarnings", testIntakeWarnings],
     ["testSupersede", testSupersede],
     ["testLessonTesting", testLessonTesting],
     ["testSupersedeGuards", testSupersedeGuards],
