@@ -366,7 +366,7 @@ async function autoReloadNote(pluginDir) {
   try {
     const plan = planReload(readText(patchPath), Date.now());
     if (!plan.ok) throw new Error(plan.error);
-    if (!plan.changed) return { note: `；已自动重载（${plan.afterLine}）`, reloaded: false };
+    if (!plan.changed) return { note: "；marker 未变，未触发重载", reloaded: false };
     // 2026-12-05（6.2）：marker 的写入时刻就是「新实例的 loadedAt 必须晚于」的门槛。
     const markerAt = Date.now();
     writeTextAtomic(patchPath, plan.after);

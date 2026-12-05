@@ -12,7 +12,7 @@ import { createBackupGuard } from "../../lib/backup-guard.mjs";
 import { duplicateMutationIds, expectProblems } from "../../lib/verify/expects.mjs";
 import { judgeAlive } from "../../lib/verify/judge.mjs";
 import { MUTATION_TIMEOUT_MS, SELFTEST_TIMEOUT_MS, timedOut } from "../../lib/verify/timeouts.mjs";
-import { logicChanged } from "../../lib/gate-steps.mjs";
+import { logicChanged, reloadDecision } from "../../lib/gate-steps.mjs";
 import { FULL, decide } from "../../lib/verify/plan.mjs";
 import { expectNameProblems } from "../../lib/gate-report.mjs";
 import { protocolAuthority } from "../../lib/inject.mjs";
@@ -154,11 +154,23 @@ export async function run() {
       check("根 CLI 不在闭包", needsReload("gate.mjs", runtime) === false, "");
       check("只改 files 的 package.json 不需要重载", needsReload("package.json", runtime) === false, "");
       check(
-        "package.json 只认运行期字段：改 files 指纹不变、改版本指纹变",
+        "package.json 只认运行期字段：改 version/files 指纹不变、改 exports 指纹变",
         pkgRuntimeFingerprint({ version: "1.0.0", files: ["a"] }) ===
           pkgRuntimeFingerprint({ version: "1.0.0", files: ["b"] }) &&
-          pkgRuntimeFingerprint({ version: "1.0.0" }) !== pkgRuntimeFingerprint({ version: "1.0.1" }),
+          pkgRuntimeFingerprint({ version: "1.0.0" }) === pkgRuntimeFingerprint({ version: "1.0.1" }) &&
+          pkgRuntimeFingerprint({ exports: {} }) !== pkgRuntimeFingerprint({ exports: { ".": "./index.js" } }),
         "",
+      );
+      const versionOnly = reloadDecision({
+        changed: ["package.json"],
+        baseline: { pkgRuntime: pkgRuntimeFingerprint({ version: "1.0.0" }) },
+        pkgNow: pkgRuntimeFingerprint({ version: "1.0.1" }),
+        runtime: new Set(["index.js"]),
+      });
+      check(
+        "只改版本不触发重载",
+        versionOnly.reload === false && versionOnly.reason.includes("非运行期"),
+        versionOnly.reason,
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

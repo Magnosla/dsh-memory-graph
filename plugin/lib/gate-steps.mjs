@@ -70,10 +70,17 @@ export function reloadDecision({ changed, baseline, pkgNow, runtime }) {
   const reasons = [];
   if (runtimeChanged.length > 0) reasons.push(`运行时文件改动：${runtimeChanged.join("、")}`);
   if (pkgReload) reasons.push("package.json 的运行期字段变了");
+  const nonRuntimePkgOnly =
+    changed.includes("package.json") && pkgBefore !== null && pkgNow !== null && pkgBefore === pkgNow;
   return {
     reload: reasons.length > 0,
     refreshPage: changed.some(needsPageRefresh),
-    reason: reasons.length > 0 ? reasons.join("；") : "改动不在插件运行期闭包里（CLI / 测试专用）",
+    reason:
+      reasons.length > 0
+        ? reasons.join("；")
+        : nonRuntimePkgOnly
+          ? "package.json 只有非运行期字段变了（version/files/description）；运行期代码未变，旧实例行为相同，重启后显示新版本"
+          : "改动不在插件运行期闭包里（CLI / 测试专用）",
   };
 }
 

@@ -117,10 +117,12 @@ export function packGaps(pluginDir, pkg) {
 }
 
 /**
- * package.json 里影响运行期的字段指纹。files / description / private 变的是打包与说明，
- * 不换实例；version / exports / dsh / 依赖变了才要 set_plugin。
+ * package.json 里影响**运行期行为**的字段指纹。files / description / private 是打包与说明，
+ * version 是显示/元数据（PLUGIN_VERSION、load-state、状态行文案），都不换实例；
+ * main / exports / dsh / type / 依赖变了才要 set_plugin（2026-12-05：version 从指纹里撤掉——
+ * 版本-only 发布曾被 gate 当成运行期改动，宿主没有代码可重组，重载等不到新实例而误报）。
  */
-const PKG_RUNTIME_FIELDS = ["version", "main", "exports", "dsh", "type", "dependencies", "peerDependencies"];
+const PKG_RUNTIME_FIELDS = ["main", "exports", "dsh", "type", "dependencies", "peerDependencies"];
 export function pkgRuntimeFingerprint(pkg) {
   return JSON.stringify(PKG_RUNTIME_FIELDS.map((key) => [key, pkg?.[key] ?? null]));
 }

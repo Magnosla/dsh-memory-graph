@@ -48,6 +48,10 @@ export async function waitForActivation({
 
 /** 未激活时的统一话术：说清状态、下一步，且不假装「重载成功」。 */
 export function activationFailureLine(state) {
+  // 旧实例仍写着 loaded：这不是「插件不在运行」，是宿主没把它换掉。
+  if (state?.phase === "loaded" && typeof state.version === "string") {
+    return `重载后新实例未激活（当前 load-state 仍是 v${state.version}${state.pid === undefined ? "" : `，pid ${state.pid}`}）——旧实例仍在运行，磁盘代码没有换上来。若本次只改了版本/文档，旧实例行为相同，重启后显示新版本；若改了运行期代码，检查宿主 HMR（改 profile patch 的 marker 或重启 DSH）。`;
+  }
   const detail = state === null ? "（没有 load-state，或读不到）" : JSON.stringify(state);
   return `重载后新实例未激活（当前 load-state：${detail}）——插件不在运行，重启 DSH 或修复后重试。`;
 }
