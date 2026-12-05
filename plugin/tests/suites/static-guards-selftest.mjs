@@ -7,8 +7,16 @@ import { isAllowedImport } from "../../lib/policy-scan.mjs";
 import { GATED_DIRS, libWriteProblems } from "../../lib/layers.mjs";
 import { createLedger } from "../../organs/ledger.mjs";
 import { createAreas } from "../../organs/areas.mjs";
+import { checkContracts } from "../contracts-check.mjs";
+import { OUTPUTS } from "../../lib/contracts.mjs";
+import { createBackupGuard, NEEDS } from "../../lib/backup-guard.mjs";
+import { NEEDS as WRITE_NEEDS } from "../../lib/write-guard.mjs";
+import { NEEDS as DOC_NEEDS } from "../../lib/doc-guard.mjs";
+import { NEEDS as CHANGELOG_NEEDS } from "../../lib/changelog-guard.mjs";
+import { NEEDS as DOCS_NEEDS } from "../../lib/docs-backup.mjs";
 
-export const covers = ["*"];
+// covers-gap 不认 "*"（2026-12-04 已核），新文件必须点名——否则"全树静态检查"只是没分类。
+export const covers = ["*", "lib/contracts.mjs", "lib/scope.mjs"];
 
 function walk(dir, prefix) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -188,6 +196,112 @@ export async function run() {
       depProblems([{ file: "假文件.mjs", target: "lib/replay", names: ["normKey"] }], surfaces).lib.length === 1,
       "",
     );
+
+    // data 边：workspace.root 一条纵向样板。四种红各一条 + 真实基线绿 + Proxy 实读。
+    // 声明图在 lib/contracts.mjs；消费者声明 NEEDS 与工厂同文件；实际读取由 Proxy 记录。
+    const sourceOf = (rel) => readFileSync(join(PLUGIN, rel), "utf8");
+    const consumers = [
+      ["lib/backup-guard.mjs", NEEDS],
+      ["lib/write-guard.mjs", WRITE_NEEDS],
+      ["lib/doc-guard.mjs", DOC_NEEDS],
+      ["lib/changelog-guard.mjs", CHANGELOG_NEEDS],
+      ["lib/docs-backup.mjs", DOCS_NEEDS],
+    ];
+    const realModules = [
+      { file: "organs/guards.mjs", source: sourceOf("organs/guards.mjs") },
+      ...consumers.map(([file, needs]) => ({
+        file,
+        source: sourceOf(file),
+        needs,
+        reads: needs.map((need) => need.key),
+      })),
+      // 会话 id 的消费者：只扫 forbid（它们调 sessionIdOf，不是端口读取）。
+      ...["lib/recall-gate.mjs", "lib/pwsh-guard.mjs", "lib/reload-guard.mjs"].map((file) => ({
+        file,
+        source: sourceOf(file),
+      })),
+      // scope 的消费者：只扫 forbid（它们调 scopeKeyOf）。
+      ...["domains/intake.mjs", "domains/recall.mjs"].map((file) => ({
+        file,
+        source: sourceOf(file),
+      })),
+    ];
+    const base = { outputs: OUTPUTS, modules: realModules };
+    const baseProblems = checkContracts(base);
+    check("契约图：workspace.root 基线绿", baseProblems.length === 0, baseProblems.join("；"));
+    check(
+      "契约图：12 行已登记，5 行待接线",
+      Object.keys(OUTPUTS).length === 12 &&
+        Object.values(OUTPUTS).filter((def) => def.status === "planned").length === 5,
+      `总 ${Object.keys(OUTPUTS).length} / 待 ${Object.values(OUTPUTS).filter((def) => def.status === "planned").length}`,
+    );
+    check(
+      "契约图：五处消费者声明同形",
+      consumers.every(([, needs]) => needs.every((need) => OUTPUTS[need.id]?.shape === need.shape)),
+      consumers.map(([file]) => file).join("、"),
+    );
+
+    const reads = new Set();
+    const proxy = new Proxy(
+      {
+        markerPath: join(root, ".gate-marker"),
+        pluginDir: root,
+        backupsDir: join(root, "backups"),
+        snapshotFn: () => {},
+        workspaceRoot: root,
+      },
+      {
+        get(target, key) {
+          if (typeof key === "string") reads.add(key);
+          return target[key];
+        },
+      },
+    );
+    createBackupGuard(proxy);
+    check(
+      "契约图：backup-guard 真的读了 workspaceRoot",
+      NEEDS.every((need) => reads.has(need.key)),
+      [...reads].join(","),
+    );
+
+    const second = checkContracts({
+      ...base,
+      modules: [...realModules, { file: "lib/other.mjs", source: "", provides: [{ id: "workspace.root" }] }],
+    });
+    check("契约图：抓第二生产者", second.some((item) => item.includes("第二生产者")), second.join("；"));
+
+    const raw = checkContracts({
+      ...base,
+      modules: [...realModules, { file: "lib/other.mjs", source: "const r = workspaceRootOf(pluginDir);" }],
+    });
+    check("契约图：抓原始推导", raw.some((item) => item.includes("自己推导")), raw.join("；"));
+
+    const missing = checkContracts({
+      ...base,
+      modules: [realModules[0], { ...realModules[1], reads: [] }],
+    });
+    check("契约图：抓漏接", missing.some((item) => item.includes("漏接")), missing.join("；"));
+
+    const bumped = {
+      ...OUTPUTS,
+      "workspace.root": { ...OUTPUTS["workspace.root"], shape: "abs-path/v2" },
+    };
+    const shape = checkContracts({ outputs: bumped, modules: realModules });
+    check("契约图：抓形状升版", shape.some((item) => item.includes("形状")), shape.join("；"));
+
+    const same = checkContracts({
+      outputs: {
+        ...OUTPUTS,
+        "workspace.base": {
+          shape: "abs-path/v1",
+          authority: "host",
+          producer: "organs/guards.mjs",
+          distinct: "",
+        },
+      },
+      modules: realModules,
+    });
+    check("契约图：抓同形同归属", same.some((item) => item.includes("同形状同归属")), same.join("；"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -9,21 +9,27 @@
 
 import { existsSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { parseArgs } from "./guard-args.mjs";
+import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
 import { checkDocs, collectDocs } from "./doc-policy.mjs";
 import { checkRefs, collectCode } from "./doc-refs.mjs";
-import { pathKey, resolveTarget, workspaceRootOf } from "./guard-path.mjs";
+import { pathKey, resolveTarget } from "./guard-path.mjs";
 import { isMemoryDoc } from "./docs-backup.mjs";
+
+/** 消费者声明：根由组合根注入（data 边，见 lib/contracts.mjs）。 */
+export const NEEDS = [{ id: "workspace.root", key: "workspaceRoot", shape: "abs-path/v1" }];
 
 export function createDocGuard({ docsDir, pluginDir = "", workspaceRoot = "", exists = existsSync, read = readText } = {}) {
   const dir = resolve(docsDir);
   // 相对路径按工作区根解析（宿主口径）；归一在 lib/guard-path.mjs，五处守卫共用。
-  const root = workspaceRoot !== "" ? workspaceRoot : workspaceRootOf(pluginDir);
+  if (workspaceRoot === "") {
+    throw new Error("createDocGuard 需要 workspaceRoot：根由组合根注入（organs/guards）。");
+  }
+  const root = workspaceRoot;
   return function docGuard(execution) {
     if (execution?.name !== "write" && execution?.name !== "edit") return undefined;
     const args = parseArgs(execution.arguments);
-    const raw = typeof args?.file_path === "string" ? args.file_path : "";
+    const raw = pathArg(args);
     const target = resolveTarget(raw, { workspaceRoot: root });
     if (target === null) return undefined;
     // 「归我管」与 docs-backup 共用同一个谓词（2026-12-02）：两份定义各写一遍时会漂。

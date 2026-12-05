@@ -11,11 +11,13 @@
 
 import { tokenize, hitCount, FIELD_WEIGHTS, BM25_K1, BM25_B } from "../lib/text.mjs";
 import { fieldMap, priorOf } from "../lib/scoring.mjs";
+import { scopeKeyOf } from "../lib/scope.mjs";
+import { SEARCH_DEFAULT_LIMIT } from "../lib/limits.mjs";
 
 export function createRecall({ ledger, areas, incoming = () => [] }) {
   // limit 的兜底默认与 tools/search.mjs 的 DEFAULT_LIMIT 对齐：工具总会显式传参，
   // 这里只是留给直接调 recall 的内部调用方，两个默认值不能分家。
-  function search({ query, terms = [], scope, area, limit = 10 }) {
+  function search({ query, terms = [], scope, area, limit = SEARCH_DEFAULT_LIMIT }) {
     const table = areas.table();
     const requested = Array.isArray(area) ? area.map(String) : [];
     const everything = requested.includes("*");
@@ -27,11 +29,9 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
       }
     }
     // scope 先 canon 再比：尾空格、空串都按「没传」或直接拒，别让它们静默变成 0 候选（2026-12-02）。
-    const trimmedScope = typeof scope === "string" ? scope.trim() : "";
-    const scopeKey = trimmedScope === "" ? undefined : trimmedScope;
-    if (scopeKey !== undefined && !/^(?:global|project:\S+)$/.test(scopeKey)) {
-      throw new Error(`scope 形状不对：${JSON.stringify(scope)}；应是 global 或 project:<名字>（不带空格）。`);
-    }
+    const scopeKey = scopeKeyOf(scope, {
+      message: `scope 形状不对：${JSON.stringify(scope)}；应是 global 或 project:<名字>（不带空格）。`,
+    });
     const allowed = new Set([...table.publicIds, ...requested.filter((id) => id !== "*")]);
     const visible = (node) => {
       // 区表读不到时一律可见：宁可多搜，不可让记忆凭空消失。

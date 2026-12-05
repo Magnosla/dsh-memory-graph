@@ -8,8 +8,11 @@
 import { resolve } from "node:path";
 import { isDateRow } from "./changelog.mjs";
 import { readText } from "./text-io.mjs";
-import { parseArgs } from "./guard-args.mjs";
+import { parseArgs, pathArg } from "./guard-args.mjs";
 import { pathKey, resolveTarget } from "./guard-path.mjs";
+
+/** 消费者声明：根由组合根注入（data 边，见 lib/contracts.mjs）。 */
+export const NEEDS = [{ id: "workspace.root", key: "workspaceRoot", shape: "abs-path/v1" }];
 
 const DENY =
   "变更记录只经 CLI 追加：node changelog.mjs --version X.Y.Z --notes \"一句话\"。" +
@@ -18,11 +21,14 @@ const DENY =
 const rowCount = (text) => text.split(/\r?\n/).filter(isDateRow).length;
 
 export function createChangelogGuard({ changelogPath, workspaceRoot = "", read = readText }) {
+  if (workspaceRoot === "") {
+    throw new Error("createChangelogGuard 需要 workspaceRoot：根由组合根注入（organs/guards）。");
+  }
   const target = resolve(changelogPath);
   return function changelogGuard(execution) {
     if (execution?.name !== "edit" && execution?.name !== "write") return undefined;
     const args = parseArgs(execution.arguments);
-    const raw = typeof args?.file_path === "string" ? args.file_path : "";
+    const raw = pathArg(args);
     // 相对路径按工作区根解析（宿主口径）。之前只认绝对路径，写法一换整层跳过。
     const abs = resolveTarget(raw, { workspaceRoot });
     if (abs === null || pathKey(abs) !== pathKey(target)) return undefined;

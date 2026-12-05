@@ -5,13 +5,14 @@
 // 契约：text() → { at, protocol, authorityTitle, authority, budget }。
 import { composeMissing, composeSources, AUTHORITY_TITLE } from "../lib/inject.mjs";
 import { readManifest, readSource, DEFAULT_BUDGET } from "../lib/inject-read.mjs";
+import { FILE_CACHE_MS } from "../lib/limits.mjs";
 
 export function createInjection({ manifestPath, now = () => Date.now() }) {
   let cache = { at: 0, protocol: "", authorityTitle: "", authority: "", budget: DEFAULT_BUDGET };
 
   /** 静态注入：60 秒缓存。读不到时给缺失提示，不抛错——规则不在上下文里要显式说出来。 */
   function text() {
-    if (now() - cache.at < 60000) return cache;
+    if (now() - cache.at < FILE_CACHE_MS) return cache;
     const read = readManifest(manifestPath);
     // 缺失不缓存：文件一被修好，下一回合就该看见，而不是再等 60 秒。
     if (!read.ok) return { at: now(), ...composeMissing(manifestPath, read.reason ?? "") };

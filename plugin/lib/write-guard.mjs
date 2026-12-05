@@ -16,24 +16,25 @@
 // 只认 write，不认 edit：edit 成功只证明改的那段与磁盘一致，不能推知全文（改第 999 行不代表知道第 1 行）。
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { parseArgs } from "./guard-args.mjs";
+import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
-import { PATCH_FILE, MEMORY_DIR } from "./paths.mjs";
-import { canonName, canonPath, isUnder, pathKey, resolveTarget, workspaceRootOf } from "./guard-path.mjs";
+import { PATCH_FILE, isProfilePath, isProfilePatch } from "./paths.mjs";
+import { canonName, canonPath, isUnder, pathKey, resolveTarget } from "./guard-path.mjs";
 import { mutationInFlight } from "./mutation-lock.mjs";
+import { sessionIdOf } from "./host-text.mjs";
+
+/** 消费者声明：根/数据根由组合根注入（data 边，见 lib/contracts.mjs）。 */
+export const NEEDS = [
+  { id: "workspace.root", key: "workspaceRoot", shape: "abs-path/v1" },
+  { id: "data.root", key: "graphPath", shape: "abs-path/v1" },
+];
 
 const DEFAULT_LIMIT = 2000; // read 的默认页大小：没给 limit 时按 [offset, offset+1999] 记窗口
 
-const PROFILE_RE = /[\\/]\.dsh[\\/]profiles[\\/]/i;
-// 2026-12-02 试过「只认当前 profile」（isUnder(PROFILE_DIR)），当场被政策套件打红并撤回：
-// 那会让**别的** profile 的 cordis.yml / package.json 变成可写——守卫该更严而不是更窄。
-// 字符串误报（路径里恰好含 `.dsh\profiles\`）由路径段边界兜着，不值得为它放松覆盖面。
+// profile 的判据已收进 lib/paths.mjs 的 isProfilePath / isProfilePatch（2026-12-05）；
+// 这里只留“哪些文件永远不该手改”的白名单。
 const NEVER_EDIT = new Set(["cordis.yml", "pnpm-lock.yaml", "pnpm-workspace.yaml"]);
 const EDIT_WITH_BACKUP = new Set([PATCH_FILE, "package.json"]);
-
-function filePathOf(args) {
-  return typeof args.file_path === "string" ? args.file_path : typeof args.path === "string" ? args.path : "";
-}
 
 /** 行数：与 read 的 totalLines 同口径（末尾换行不另算一行）。 */
 export function countLines(target) {
@@ -77,7 +78,7 @@ function editProblem(args, target, backupEdit) {
   // 2026-12-05（低6）：先过 canonPath 再判 profile 与文件名——`cordis.yml.` 与 `cordis.yml`
   // 在 Windows 上是同一份文件，尾点变体不该绕过 B 级与备份规则。
   const canonical = canonPath(target);
-  if (!PROFILE_RE.test(canonical)) return undefined;
+  if (!isProfilePath(canonical)) return undefined;
   // 文件名比较走 canonName：`CORDIS.YML` 与 `cordis.yml` 是同一份文件（2026-12-02）。
   const base = canonName(canonical.split(/[\\/]/).pop() ?? "");
   if (NEVER_EDIT.has(base)) {
@@ -116,6 +117,7 @@ export function createWriteGuard({
   pluginDir = "",
   backupEdit = null,
   workspaceRoot = "",
+  graphPath = "",
 } = {}) {
   // agent + 归一化路径 → { mtimeMs, size, windows: [[from, to], ...] }
   // 同一内容（mtime/size 都没变）的多次读并在一起；内容一变就重置，只认之后的读。
@@ -128,21 +130,31 @@ export function createWriteGuard({
   // 相对路径的基准＝工作区根（插件是 workspace\_AI协作区\记忆系统\plugin，往上是三层；
   // `pluginDir/../..` 是 `_AI协作区`，不是工作区根）。归一实现在 lib/guard-path.mjs，
   // 五处守卫共用一份——否则「同一份参数，一个守卫检查了、另一个静默跳过」。
-  // 2026-12-05（M-5）：基准可由宿主显式给出（organs/guards 传同一个 root）；没给才按插件树推断。
-  const root = workspaceRoot !== "" ? workspaceRoot : workspaceRootOf(pluginDir);
+  // 2026-12-05（M-5）：基准由组合根注入（organs/guards 传同一个 root）；守卫不再自己推。
+  if (workspaceRoot === "") {
+    throw new Error(
+      "createWriteGuard 需要 workspaceRoot：根由组合根注入（organs/guards），守卫不自己推（lib/contracts.mjs 的 data 边）。",
+    );
+  }
+  const root = workspaceRoot;
+  if (graphPath === "") {
+    throw new Error(
+      "createWriteGuard 需要 graphPath：数据根由组合根注入（index → organs/guards），守卫不自己拼（data.root）。",
+    );
+  }
   // 记忆图：写入通道是 memory_*。插件在内存持有整图、回合末 flush 整份重写，agent 手改的文件
   // 会在下一次落盘被写回旧状态（2026-11-30 实测丢过 6 处），所以 edit/write 一律拒。
-  // 数据根只认 lib/paths.mjs（DSH_MEMORY_DATA 会把整根搬走）：自己拼 pluginDir/../data/memory
-  // 时，环境变量一开就保护错对象（2026-12-02）。
-  const dataDir = pluginDir === "" ? "" : MEMORY_DIR;
+  // 数据根只认组合根注入的 graphPath（config.root / DSH_MEMORY_DATA 的唯一结果）：
+  // 守卫自己拼 pluginDir/../data/memory 时，环境变量一开就保护错对象（2026-12-02）。
   function graphFileOf(target) {
-    if (dataDir === "") return null;
-    for (const base of ["graph.json", "graph.json.bak"]) {
-      if (pathKey(target) === pathKey(resolve(dataDir, base))) return base;
+    for (const base of [graphPath, `${graphPath}.bak`]) {
+      if (pathKey(target) === pathKey(base)) {
+        return base === graphPath ? "graph.json" : "graph.json.bak";
+      }
     }
     return null;
   }
-  const keyOf = (execution, target) => `${execution?.agent?.id ?? ""}\u0000${pathKey(target)}`;
+  const keyOf = (execution, target) => `${sessionIdOf(execution?.agent)}\u0000${pathKey(target)}`;
 
   const targetOf = (raw) => resolveTarget(raw, { workspaceRoot: root });
 
@@ -179,7 +191,7 @@ export function createWriteGuard({
   function noteWritten(execution) {
     const args = parseArgs(execution?.arguments);
     if (args === undefined) return;
-    const raw = filePathOf(args).trim();
+    const raw = pathArg(args).trim();
     if (raw === "") return;
     const target = targetOf(raw);
     if (target === null) return;
@@ -194,7 +206,7 @@ export function createWriteGuard({
   const guard = function writeGuard(execution) {
     const args = parseArgs(execution?.arguments);
     if (args === undefined) return undefined;
-    const raw = filePathOf(args).trim();
+    const raw = pathArg(args).trim();
     if (raw === "") return undefined;
     const target = targetOf(raw);
     if (target === null) return undefined;
@@ -222,18 +234,18 @@ export function createWriteGuard({
     const base = canonName(canonical.split(/[\\/]/).pop() ?? "");
     // B 级（宿主生成物 / 包管理器状态）整份覆盖一样没有正当用途：edit 分支的 NEVER_EDIT
     // 对 write 同样成立（2026-12-01 实测：edit 拒了、write 先读一遍就放行）。
-    if (PROFILE_RE.test(canonical) && NEVER_EDIT.has(base)) {
+    if (isProfilePath(canonical) && NEVER_EDIT.has(base)) {
       return `不写 ${base}：它是宿主生成物或包管理器状态，整份覆盖只会让磁盘与声明分歧。改配置请改 ${PATCH_FILE}。`;
     }
     // 2026-12-05（低4）：patch 拒写只对 profile 里那份成立——与 package.json 分支对称，
     // 别的项目里同名文件不该被这条规则误拒。
-    if (base === PATCH_FILE && PROFILE_RE.test(canonical)) {
+    if (base === PATCH_FILE && isProfilePatch(canonical)) {
       return `不写 ${PATCH_FILE}：插件组合由 profile 管。要重载，跑 node gate.mjs（绿了会自动重载）；急用可 node plugin\\reload.mjs。`;
     }
     // 2026-12-04 审计：判据原来只看「不在插件树」，任意别的项目的 package.json 也被拒、
-    // 话术却说 profile。收窄到真正的 profile 路径（与 edit 分支共用 PROFILE_RE 这一份判据）；
+    // 话术却说 profile。收窄到真正的 profile 路径（与 edit 分支共用 isProfilePath 这一份判据）；
     // 仍是「所有 profile」而不是「当前 profile」——别退回到 2026-12-02 撤掉的那种更窄写法。
-    if (base === "package.json" && PROFILE_RE.test(canonical) && !insidePlugin(target)) {
+    if (base === "package.json" && isProfilePath(canonical) && !insidePlugin(target)) {
       return "不写 profile 的 package.json：依赖与安装只放插件自己的清单。";
     }
     if (!exists(target)) return undefined;

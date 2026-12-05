@@ -9,6 +9,7 @@
 
 import { readJson } from "../lib/text-io.mjs";
 import { composeAreaTable, pickScoredAreas } from "../lib/area-table.mjs";
+import { FILE_CACHE_MS } from "../lib/limits.mjs";
 
 export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
   let cache = null;
@@ -18,7 +19,7 @@ export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
    * 读不到种子时 seedReadable=false：检索侧降级为「全部可见」，写入侧也不再硬拒区名。
    */
   function table() {
-    if (cache !== null && now() - cache.at < 60000) return cache.value;
+    if (cache !== null && now() - cache.at < FILE_CACHE_MS) return cache.value;
     // 保证读的是重放完成后的状态；load 幂等，失败时按种子降级。
     ledger.load();
     const { defs, removed } = ledger.areaState();

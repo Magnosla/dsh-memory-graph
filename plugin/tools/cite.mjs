@@ -6,6 +6,7 @@
 // 引用与 miss 都在回合末按最终集合结算：某个检索里若没有任何 id 入选，整池不判；否则
 // 入选的 +cite、读过的照旧、其余 +miss。空数组＝本回合不主张（不记 miss）。
 // 只存计数，不存理由；不写任何事件。
+import { isMemoryId } from "../lib/graph-check.mjs";
 
 export function createCiteTool({ defineTool, usage }) {
   return defineTool({
@@ -38,7 +39,7 @@ export function createCiteTool({ defineTool, usage }) {
       }
       // 只收记忆 id 的形状（2026-12-02）：把 key 当 id 传时，错误会变成「不在本回合召回里」，
       // 把人引去重查而不是去改参数。
-      const notIds = args.ids.filter((id) => !/^m_[0-9a-f-]{36}$/.test(id));
+      const notIds = args.ids.filter((id) => !isMemoryId(id));
       if (notIds.length > 0) {
         throw new Error(`memory_cite 的 ids 只能是记忆 id（m_+uuid）；这些不像：${notIds.join("、")}。`);
       }

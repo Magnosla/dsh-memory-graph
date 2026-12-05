@@ -431,7 +431,7 @@ function testArchitectureGuards() {
   const guardDir = mkdtempSync(join(tmpdir(), "memory-chlog-"));
   const guardLog = join(guardDir, "变更记录.md");
   writeFileSync(guardLog, "# 变更记录\n\n| 日期 | 变更 |\n|---|---|\n| 2026-11-05 | 首版 |\n", "utf8");
-  const changelogGuard = createChangelogGuard({ changelogPath: guardLog });
+  const changelogGuard = createChangelogGuard({ changelogPath: guardLog, workspaceRoot: PLUGIN });
   check(
     "变更记录拒绝新增日期行",
     typeof changelogGuard({
@@ -1327,19 +1327,100 @@ async function testGuardFace() {
     onDisk.every((rel) => inFace.has(rel)),
     onDisk.filter((rel) => !inFace.has(rel)).join("、"),
   );
-  const made = createGuards({ pluginDir: PLUGIN, usage: { stats: () => ({ hasTurn: false }) }, review: null });
+  const made = createGuards({
+    pluginDir: PLUGIN,
+    graphPath: join(PLUGIN, "..", "data", "memory", "graph.json"),
+    usage: { stats: () => ({ hasTurn: false }) },
+    review: null,
+  });
   check("createGuards 按清单创建", made.list().length === GUARD_FACE.length, `${made.list().length} vs ${GUARD_FACE.length}`);
   check("byName 取得到 write-guard", typeof made.byName("write-guard") === "function");
+  // P2：依赖边是闭集——缺一个就构造期抛，不整体下发、不静默。
+  let missingDeps = "";
+  try {
+    createGuards({ pluginDir: PLUGIN, usage: { stats: () => ({ hasTurn: false }) }, review: null });
+  } catch (error) {
+    missingDeps = String(error?.message ?? error);
+  }
+  check("守卫依赖缺失在构造期抛", missingDeps.includes("graphPath") || missingDeps.includes("没提供"), missingDeps);
   // 2026-12-02：集合与检查器必须有生产读者。「有测试」不等于「已接线」——审计里 validateGraph
   // 只在测试里被调，就是这个洞。判据在 lib/set-registry.mjs（扫 import，零状态）。
   const registry = registryProblems(PLUGIN);
   check("集合与检查器都有生产读者", registry.length === 0, registry.join("；"));
 }
 
+async function testGuardDepsProbe() {
+  // 反向探针：构造期只能读 face.needs 里声明的键（reads ⊆ needs），不能偷偷摸别的端口。
+  const sources = {
+    pluginDir: PLUGIN,
+    workspaceRoot: join(PLUGIN, "..", "..", ".."),
+    graphPath: join(PLUGIN, "..", "data", "memory", "graph.json"),
+    patchPath: "",
+    backupEdit: null,
+    usage: { stats: () => ({ hasTurn: false }) },
+    review: null,
+    markerPath: join(PLUGIN, ".gate-marker"),
+    backupsDir: join(PLUGIN, "backups"),
+    snapshotFn: () => {},
+    baselinePath: join(PLUGIN, ".gate-baseline.json"),
+    docsRoot: join(PLUGIN, "..", ".."),
+    docsDir: join(PLUGIN, ".."),
+    changelogPath: join(PLUGIN, "..", "变更记录.md"),
+  };
+  const problems = [];
+  for (const entry of GUARD_FACE) {
+    const reads = new Set();
+    const deps = new Proxy(
+      { ...sources },
+      {
+        get(target, key) {
+          if (typeof key === "string" && key in target) reads.add(key);
+          return target[key];
+        },
+      },
+    );
+    entry.create(deps);
+    const unread = entry.needs.filter((key) => !reads.has(key));
+    const undeclared = [...reads].filter((key) => !entry.needs.includes(key));
+    if (unread.length > 0) problems.push(`${entry.name} 声明了没读：${unread.join("、")}`);
+    if (undeclared.length > 0) problems.push(`${entry.name} 读了没声明：${undeclared.join("、")}`);
+  }
+  check("守卫构造只读 needs（双向）", problems.length === 0, problems.join("；"));
+}
+
+async function testGuardHostRootMatrix() {
+  // 环境矩阵：宿主 cwd = 插件树本身（≠ 三上退）。守卫必须按注入的 workspaceRoot 解析，
+  // 不能退回「插件树上三层」——那正是 backup-guard 静默不拍快照的那条。
+  const pluginDir = mkdtempSync(join(tmpdir(), "memory-root-matrix-"));
+  try {
+    const made = createGuards({
+      pluginDir,
+      workspaceRoot: pluginDir,
+      graphPath: join(pluginDir, "graph.json"),
+      usage: { stats: () => ({ hasTurn: false }) },
+      review: null,
+    });
+    const backup = made.byName("backup-guard");
+    const verdict = backup({ name: "edit", arguments: { file_path: "lib/a.mjs" } });
+    check(
+      "宿主 cwd = 插件树：备份守卫仍按同一基准解析",
+      typeof verdict === "string" && verdict.includes("快照失败"),
+      verdict ?? "",
+    );
+  } finally {
+    rmSync(pluginDir, { recursive: true, force: true });
+  }
+}
+
 // 路径写法一致性（2026-12-01）：同一个目标，绝对路径、工作区相对路径、大小写变体必须同判。
 // 之前 doc-guard / changelog-guard 只认绝对路径，docs-backup 又把归属根当解析基准，
 // 于是相对写法整层跳过——备份不留、策略不跑，写入照常放行。
 async function testPathForms() {
+  const { pathArg } = await import("../../lib/guard-args.mjs");
+  check(
+    "guard-args：pathArg 认 file_path 与 path",
+    pathArg({ file_path: "a" }) === "a" && pathArg({ path: "b" }) === "b" && pathArg(null) === "",
+  );
   const root = mkdtempSync(join(tmpdir(), "memory-pathforms-"));
   try {
     const docsDir = join(root, "记忆系统");
@@ -1363,6 +1444,10 @@ async function testPathForms() {
     check(
       "文档策略不误伤非文档",
       docGuard({ name: "write", arguments: { file_path: "记忆系统/说明.txt", content: bad } }) === undefined,
+    );
+    check(
+      "文档策略认 path 形态（与 file_path 同一读取面）",
+      typeof docGuard({ name: "write", arguments: { path: doc, content: bad } }) === "string",
     );
 
     const log = join(docsDir, "变更记录.md");
@@ -1520,6 +1605,7 @@ async function testWriteGuardWorkspaceRoot() {
     writeFileSync(join(wsRoot, "rel.md"), "第一行\n", "utf8");
     const made = createGuards({
       pluginDir,
+      graphPath: join(wsRoot, "graph.json"),
       usage: { stats: () => ({ hasTurn: false }) },
       review: null,
       workspaceRoot: wsRoot,
@@ -1621,6 +1707,8 @@ export async function run() {
     ["testSingleImplementations", testSingleImplementations],
     ["testToolFace", testToolFace],
     ["testGuardFace", testGuardFace],
+    ["testGuardDepsProbe", testGuardDepsProbe],
+    ["testGuardHostRootMatrix", testGuardHostRootMatrix],
     ["testNumberSources", testNumberSources],
     ["testPathSources", testPathSources],
     ["testStatusSource", testStatusSource],

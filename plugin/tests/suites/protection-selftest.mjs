@@ -216,6 +216,7 @@ export async function run() {
     const backup = createBackupGuard({
       markerPath,
       pluginDir,
+      workspaceRoot: ws,
       backupsDir,
       snapshotFn: ({ pluginDir: p, backupsDir: b }) => {
         snapshots.push([p, b]);
@@ -256,6 +257,7 @@ export async function run() {
     const failing = createBackupGuard({
       markerPath,
       pluginDir,
+      workspaceRoot: ws,
       backupsDir,
       snapshotFn: () => {
         throw new Error("盘满");

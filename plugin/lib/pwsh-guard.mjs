@@ -11,6 +11,7 @@
 // 另有两条独立规则：node -e/-p 等解释器载荷双引号形状、删除/移动的二次确认。
 import { parseArgs } from "./guard-args.mjs";
 import { createRetryGate } from "./retry-gate.mjs";
+import { sessionIdOf } from "./host-text.mjs";
 
 // 文本读写 cmdlet（2026-12-02 从「命令位置白名单」退回）：
 // 这个域是「什么不该出现」——会造成毁坏的就是「按 ANSI 解码再写回」的那一族，集合有限、能列完。
@@ -292,7 +293,7 @@ export function createPwshGuard({ now = () => Date.now() } = {}) {
     if (deleting.length > 0 && !dryOnly) {
       // 2026-12-04 审计：键补会话/代理维度——A 确认过的删除不能替 B 也确认一次；
       // agent.id 在会话内跨回合稳定（2026-12-03 复核），拿不到就退化成「全体共用一个键」。
-      const agentKey = String(execution?.agent?.id ?? "");
+      const agentKey = sessionIdOf(execution?.agent);
       if (gate.confirmed(`${agentKey}\u0000${command.trim()}`)) return undefined;
       return MUTATION_HINT;
     }

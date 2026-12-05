@@ -4,9 +4,14 @@
 
 import { NODE_KINDS, REVISION_KINDS, STATUSES } from "./node-tables.mjs";
 import { LINK_TYPES } from "./links.mjs";
-import { normKey } from "./model.mjs";
+import { keyIndex } from "./model.mjs";
 // id 只有一种格式（2026-11-24 迁移后）：m_ + uuid。旧的 m_+8 位十六进制已全部换掉。
 export const ID_FORMAT = /^m_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** 记忆 id 的唯一判据：graph-check 与 memory_cite 共用（2026-12-05；cite 原先用自己的宽松正则）。 */
+export function isMemoryId(value) {
+  return typeof value === "string" && ID_FORMAT.test(value);
+}
 
 const isText = (value) => typeof value === "string" && value.trim() !== "";
 
@@ -51,7 +56,8 @@ export function validateGraph(graph) {
     if (!isText(node.key)) problems.push(`${at}（${node.id ?? "?"}）的 key 为空`);
     if (node.status === "active" && isText(node.key)) {
       // 同 scope 同 canon key 只能有一个 active：写端会拒，盘上没人验过（2026-12-02）。
-      const slot = `${node.scope ?? "global"}\u0000${normKey(node.key)}`;
+      // 槽位走 lib/model.mjs 的唯一 keyIndex（2026-12-05：原先在这里手拼 scope\0normKey，与写端口径分家）。
+      const slot = keyIndex(node.scope, node.key);
       if (activeByKey.has(slot)) problems.push(`${at}（${node.id ?? "?"}）与 ${activeByKey.get(slot)} 同 key 且都 active`);
       else activeByKey.set(slot, node.id);
     }

@@ -8,7 +8,7 @@ import { formatResults, formatNode, formatExpand } from "./lib/format.mjs";
 import { formatStatus } from "./lib/status-text.mjs";
 import { staleCodeLine, pluginVersion } from "./lib/code-freshness.mjs";
 import { runtimeFiles } from "./lib/change-set.mjs";
-import { latestUserText, latestUserTextFromSession } from "./lib/host-text.mjs";
+import { latestUserText, latestUserTextFromSession, sessionIdOf } from "./lib/host-text.mjs";
 import { createDiaryWrite } from "./organs/diary-write.mjs";
 import { protocolAuthority, statusStepHealth } from "./lib/inject.mjs";
 import { pwshPostExecute } from "./lib/post-execute.mjs";
@@ -40,6 +40,7 @@ import { backupBeforeEdit } from "./profile-backup.mjs";
 import { TOOL_FACE, maintenanceNames } from "./lib/tool-face.mjs";
 import { createGuards } from "./organs/guards.mjs";
 import { createReviewRequests } from "./organs/review-requests.mjs";
+import { MAP_MAX, evictOldest } from "./lib/limits.mjs";
 import { createLoadState } from "./organs/load-state.mjs";
 
 const name = "memory-graph";
@@ -158,7 +159,7 @@ function applyPlugin(ctx, config) {
   // 惩罚已删（2026-11-21 用户决定：罚一条无辜的记忆没有因果），只剩 steer。
   const steeredTurns = new Set();
   function pruneTurnKeys() {
-    while (steeredTurns.size > 512) steeredTurns.delete(steeredTurns.values().next().value);
+    evictOldest(steeredTurns, MAP_MAX);
   }
   // steer 的文案：只说要做什么，不复述惩罚细节（细节在状态行与日志里）。
   const VIOLATION_STEER =
@@ -175,10 +176,6 @@ function applyPlugin(ctx, config) {
       return ledger.size();
     },
   };
-  function sessionIdOf(agent) {
-    return String(agent?.session?.id ?? agent?.id ?? "").trim();
-  }
-
   // 回合类型在 organs/turn-kind.mjs（支撑器官）。这里只做宿主翻译与薄委托。
   function turnKindLine() {
     const agent = ctx.agents?.currentInitiator?.();
@@ -252,7 +249,7 @@ function applyPlugin(ctx, config) {
         healthLine(),
         staleCodeLine({ pluginDir: PLUGIN_DIR, loadedAt: LOADED_AT, runtime: RUNTIME_FILES, instanceVersion: PLUGIN_VERSION }),
         workspaceRootFallback
-          ? "路径基准：宿主没给工作目录，按插件树上三层推断（本地布局碰巧正确；换安装位置要核对）"
+          ? `路径基准：宿主没给工作目录，按插件树上三层推断（${guards?.root ?? "?"}；本地布局碰巧正确；换安装位置要核对）`
           : "",
       ]
         .filter(Boolean)
@@ -335,7 +332,7 @@ function applyPlugin(ctx, config) {
       let text = "";
       if (firstOfTurn || changed) {
         lastStatus.set(key, full);
-        if (lastStatus.size > 512) lastStatus.delete(lastStatus.keys().next().value);
+        evictOldest(lastStatus, MAP_MAX);
         text = note === "" ? full : full === "" ? note : `${full}\n\n${note}`;
       } else {
         text = note;
@@ -512,6 +509,7 @@ function applyPlugin(ctx, config) {
       usage,
       review,
       workspaceRoot: hostWorkspaceRoot,
+      graphPath,
     });
     const guardList = guards.list();
     ctx.effect(() => {

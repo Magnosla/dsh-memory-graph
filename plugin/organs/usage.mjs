@@ -6,6 +6,8 @@
 //   - 回合结束统一 flush() 落一次盘；不写任何「某时某刻发生过什么」。
 // 没有 naked：某回合没写记忆不再建档。
 
+import { MAP_MAX, evictOldest } from "../lib/limits.mjs";
+
 export function createUsage({ ledger, now = () => new Date().toISOString() }) {
   /** @type {Map<string, { recalled: Set<string>, touched: Set<string> }>} */
   const turns = new Map();
@@ -14,20 +16,9 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
   /** @type {Map<string, { session: number, turn: number }>} */
   const counts = new Map();
 
-  /** 长驻进程里这些 Map 只增不减：超过上限按插入序淘汰最旧的。 */
+  /** 长驻进程里这些 Map 只增不减：超过上限按插入序淘汰最旧的（活跃会话先跳过）。 */
   function prune(map, max, isActive) {
-    if (isActive === undefined) {
-      while (map.size > max) map.delete(map.keys().next().value);
-      return;
-    }
-    // 2026-12-02（Q-1）：按插入序淘汰会把**回合进行中**的会话挤掉——cite 抛错、miss 漏罚、
-    // recall-gate 反过来拦它的写类工具。活跃会话（本回合有池/召回/已读）先跳过，
-    // 真到全是活跃才让 size 超着（内存换正确性）。
-    for (const key of [...map.keys()]) {
-      if (map.size <= max) break;
-      if (isActive(map.get(key))) continue;
-      map.delete(key);
-    }
+    evictOldest(map, max, isActive);
   }
 
   function turnOf(sessionId) {
@@ -37,7 +28,7 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
       // 2026-12-04 改口径：「N 次检索未引用」按池判（见 pendingSearches），clearedAt 是空 cite 的清零点。
       state = { pools: [], recalled: new Set(), touched: new Set(), cited: new Set(), searched: false, hitSearches: 0, citeCalls: 0, clearedAt: 0 };
       turns.set(sessionId, state);
-      prune(turns, 512, (entry) => entry.pools.length > 0 || entry.recalled.size > 0 || entry.touched.size > 0 || entry.cited.size > 0);
+      prune(turns, MAP_MAX, (entry) => entry.pools.length > 0 || entry.recalled.size > 0 || entry.touched.size > 0 || entry.cited.size > 0);
     }
     return state;
   }
@@ -64,7 +55,7 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
     if (state === undefined) {
       state = { turn: -1, step: -1, tools: new Set(), toolSteps: 0, diarySteps: 0 };
       steps.set(sessionId, state);
-      prune(steps, 512);
+      prune(steps, MAP_MAX);
     }
     return state;
   }
@@ -212,7 +203,7 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
     const prev = lastTurn.get(sessionId);
     if (prev !== undefined && prev !== t) settleNow(sessionId);
     lastTurn.set(sessionId, t);
-    if (lastTurn.size > 512) lastTurn.delete(lastTurn.keys().next().value);
+    if (lastTurn.size > MAP_MAX) evictOldest(lastTurn, MAP_MAX);
   }
 
   /**
@@ -230,7 +221,7 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
     counter.session += 1;
     counter.turn += 1;
     counts.set(sessionId, counter);
-    prune(counts, 512);
+    prune(counts, MAP_MAX);
   }
 
   /** 状态行读取用：不创建状态，避免"看一眼"就制造一条空回合。 */

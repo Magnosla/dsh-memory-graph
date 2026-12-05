@@ -7,12 +7,13 @@
 
 import { readText } from "../lib/text-io.mjs";
 import { parseDiaryIndex } from "../lib/diary-write.mjs";
+import { DIARY_CACHE_MS } from "../lib/limits.mjs";
 
 export function createDiary({ indexPath, now = () => Date.now() }) {
   let cache = { at: 0, rows: [], error: "", bad: 0 };
 
   function data() {
-    if (now() - cache.at < 30000 && cache.error === "") return cache;
+    if (now() - cache.at < DIARY_CACHE_MS && cache.error === "") return cache;
     let rows = [];
     let bad = 0;
     let error = "";

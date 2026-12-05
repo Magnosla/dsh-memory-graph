@@ -5,22 +5,30 @@
 // 两者各有自己的守卫。把范围写成整个"记忆系统"，会让改文档时拍一张
 // 不含被改文件的插件批次——那种"备份"回滚不了任何东西。
 import { resolve } from "node:path";
-import { parseArgs } from "./guard-args.mjs";
-import { isUnder, resolveTarget, workspaceRootOf } from "./guard-path.mjs";
+import { parseArgs, pathArg } from "./guard-args.mjs";
+import { isUnder, resolveTarget } from "./guard-path.mjs";
 import { markerExists } from "./state-read.mjs";
+
+/** 消费者声明：根由组合根注入，守卫不自己推（data 边，见 lib/contracts.mjs）。 */
+export const NEEDS = [{ id: "workspace.root", key: "workspaceRoot", shape: "abs-path/v1" }];
 
 export function createBackupGuard({
   markerPath,
   pluginDir = "",
   backupsDir = "",
   snapshotFn = null,
+  workspaceRoot = "",
 }) {
+  // 漏接时构造期就炸：不要退回「插件树上三层」——那会让守卫静默指向另一棵树。
+  if (workspaceRoot === "") {
+    throw new Error(
+      "createBackupGuard 需要 workspaceRoot：根由组合根注入（organs/guards），守卫不自己推（lib/contracts.mjs 的 data 边）。",
+    );
+  }
   const root = pluginDir === "" ? "" : resolve(pluginDir);
   // 相对路径按工作区根解析（与宿主的 edit/write 同一基准）。
-  // 插件树固定在 <workspace>\_AI协作区\记忆系统\plugin（往上是三层，不是两层——
-  // `PLUGIN_DIR/../..` 是 `_AI协作区`，拿它当工作区根会把相对路径解析到不存在的兄弟目录）。
-  // 归一实现在 lib/guard-path.mjs：五处守卫共用一份，避免各自拼基准。
-  const workspaceRoot = workspaceRootOf(pluginDir);
+  // 根由组合根传入；守卫不再自己推「插件树上三层」——两份来源正是 2026-12-05 那条静默漏备。
+  // 归一实现在 lib/guard-path.mjs：五处守卫共用一份。
 
   const targetOf = (raw) => resolveTarget(raw, { workspaceRoot });
 
@@ -33,7 +41,7 @@ export function createBackupGuard({
     if (execution?.name !== "edit" && execution?.name !== "write") return undefined;
     const args = parseArgs(execution.arguments);
     if (args === undefined) return undefined;
-    const raw = typeof args.file_path === "string" ? args.file_path : "";
+    const raw = pathArg(args);
     if (raw.trim() === "") return undefined;
     const target = targetOf(raw);
     if (!inside(target)) return undefined;

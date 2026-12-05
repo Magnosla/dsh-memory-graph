@@ -10,21 +10,12 @@
 // 覆盖：plugin_manager 的 set_plugin（旧路径）；edit / write 改 profile 的 cordis.patch.yml。
 import { existsSync } from "node:fs";
 import { treeHash } from "./change-set.mjs";
-import { parseArgs } from "./guard-args.mjs";
+import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readBaseline } from "./state-read.mjs";
-import { PATCH_FILE } from "./paths.mjs";
+import { isProfilePatch } from "./paths.mjs";
 import { pathKey } from "./guard-path.mjs";
 import { createRetryGate } from "./retry-gate.mjs";
-
-/** 目标是不是 profile 的 patch 文件（名字来自 lib/paths.mjs 的唯一出处）。 */
-function isPatchTarget(target) {
-  const key = pathKey(target);
-  return key.endsWith(`/${PATCH_FILE}`) || key.endsWith(`\\${PATCH_FILE}`);
-}
-
-function filePathOf(args) {
-  return typeof args.file_path === "string" ? args.file_path : typeof args.path === "string" ? args.path : "";
-}
+import { sessionIdOf } from "./host-text.mjs";
 
 export function createReloadGuard({ pluginDir, baselinePath, patchPath = "", now = () => Date.now() } = {}) {
   // agent + 归一化路径 → 上次警告时间；只对手改 patch 生效。
@@ -35,10 +26,11 @@ export function createReloadGuard({ pluginDir, baselinePath, patchPath = "", now
     if (String(execution?.name ?? "") !== "edit") return null;
     const args = parseArgs(execution.arguments);
     if (args === undefined) return null;
-    const target = filePathOf(args).trim();
+    const target = pathArg(args).trim();
     if (target === "") return null;
-    if (patchPath !== "" && target.toLowerCase() === String(patchPath).toLowerCase()) return target;
-    return isPatchTarget(target) ? target : null;
+    // patchPath 是宿主给的绝对路径；用 pathKey 比，兼容大小写/分隔符/\\?\ 写法。
+    if (patchPath !== "" && pathKey(target) === pathKey(patchPath)) return target;
+    return isProfilePatch(target) ? target : null;
   }
 
   function pluginManagerReload(execution) {
@@ -50,7 +42,7 @@ export function createReloadGuard({ pluginDir, baselinePath, patchPath = "", now
   return function reloadGuard(execution) {
     const manual = manualPatch(execution);
     if (manual !== null) {
-      const key = `${execution?.agent?.id ?? ""}\u0000${manual.toLowerCase()}`;
+      const key = `${sessionIdOf(execution?.agent)}\u0000${manual.toLowerCase()}`;
       if (!gate.confirmed(key)) {
         return "重载请跑 node gate.mjs：绿了会自动重载；急用可 node plugin\\reload.mjs。确认要手改 patch 的话，5 分钟内把这条再发一次。";
       }

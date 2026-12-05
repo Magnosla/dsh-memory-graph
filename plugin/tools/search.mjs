@@ -5,10 +5,11 @@
 //
 // 契约：createSearchTool({ defineTool, formatResults, ledger, recall, usage }) → 工具定义。
 // 依赖：无（不 import index；guards 会查这条）。
+import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT } from "../lib/limits.mjs";
 
-// 条数只有一个来源：schema 文案与执行兜底都取这两个常量，否则文案写 10、代码截 5，没人发现。
-const DEFAULT_LIMIT = 10;
-const MAX_LIMIT = 20;
+// 条数只有一个来源（lib/limits.mjs）；schema 文案与执行兜底都取这两个常量。
+const DEFAULT_LIMIT = SEARCH_DEFAULT_LIMIT;
+const MAX_LIMIT = SEARCH_MAX_LIMIT;
 
 export function createSearchTool({ defineTool, formatResults, ledger, recall, usage }) {
   return defineTool({

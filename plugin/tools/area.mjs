@@ -6,6 +6,7 @@
 // 手工 invalidate 正是"第二份状态"最容易长出来的地方。
 
 import { normKey } from "../lib/model.mjs";
+import { KEY_MAX } from "../lib/limits.mjs";
 import { assertIn, assertShape } from "../lib/validate.mjs";
 
 export function createAreaTools({ defineTool, ledger, areas, write }) {
@@ -373,7 +374,7 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
       "维护工具：改一块 active 记忆的 key（标题）。同 scope 下已有活着的同 key 会被拒；不改正文、标签、关系与取代链。",
     parameters: {
       id: { type: "string", required: true, description: "要改标题的节点 id。" },
-      key: { type: "string", required: true, description: "新的短标题（≤40 字）。" },
+      key: { type: "string", required: true, description: `新的短标题（≤${KEY_MAX} 字）。` },
     },
     output: {
       schema: { type: "object" },

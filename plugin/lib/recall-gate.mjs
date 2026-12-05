@@ -19,6 +19,7 @@
 // 不在这里手抄。两条历史决定写成数据而不是漏项：memory_cite（记账）与 memory_review（回顾按钮的
 // 等价物）都是 requiresRecall:false；plugin_reload 自 2026-11-30 起进门。
 import { recallGatedNames } from "./tool-face.mjs";
+import { sessionIdOf } from "./host-text.mjs";
 
 export const HOST_GATED = ["write", "edit", "pwsh"];
 
@@ -32,7 +33,7 @@ export function createRecallGate({ usage, gated = DEFAULT_GATED, review = null, 
   return function recallGate(execution) {
     const name = String(execution?.name ?? "").trim();
     if (name === "") return undefined;
-    const sessionId = String(execution?.agent?.session?.id ?? execution?.agent?.id ?? "").trim();
+    const sessionId = sessionIdOf(execution?.agent);
     // 启动子代理即算完成（用户 2026-11-22 定的判据）：清账后再放行这次调用。
     if (review !== null && startsSubagent.has(name)) {
       try {

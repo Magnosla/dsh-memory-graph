@@ -12,6 +12,7 @@
 import { classifyTurn, normalizeRules, DEFAULT_RULES } from "../lib/turn-kind.mjs";
 import { KIND_LABELS, kindOf } from "../lib/confirm.mjs";
 import { appendText, readJson } from "../lib/text-io.mjs";
+import { FILE_CACHE_MS, MAP_MAX, evictOldest } from "../lib/limits.mjs";
 
 // 纠正标签只有「可映射到 KIND_LABELS」的四类；继续型是状态，不是可纠正类型。
 const CORRECTION_RE = new RegExp(`(${Object.values(KIND_LABELS).join("|")})`);
@@ -23,15 +24,12 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
   let rulesCache = { at: 0, value: DEFAULT_RULES };
 
   function prune(map, max) {
-    while (map.size > max) {
-      const oldest = map.keys().next().value;
-      map.delete(oldest);
-    }
+    evictOldest(map, max);
   }
 
   /** 分类规则：turn-kind.json 可编辑；缺文件用内置缺省。60 秒缓存。 */
   function rules() {
-    if (Date.now() - rulesCache.at < 60000) return rulesCache.value;
+    if (Date.now() - rulesCache.at < FILE_CACHE_MS) return rulesCache.value;
     let value = DEFAULT_RULES;
     try {
       value = normalizeRules(readJson(rulesPath));
@@ -128,7 +126,7 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
     }
     const result = safeClassify(value);
     kinds.set(id, { turn: t, text: value.slice(0, 1000), ...result });
-    prune(kinds, 512);
+    prune(kinds, MAP_MAX);
     log({
       t: "turn-kind",
       ts: now(),
@@ -150,7 +148,7 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
       if (value.length === 0) return "";
       item = { turn: 0, text: value.slice(0, 1000), ...safeClassify(value) };
       kinds.set(id, item);
-      prune(kinds, 512);
+      prune(kinds, MAP_MAX);
     }
     if (item.kind === "continuation") return withRulesNote("本轮：接着上一回合。");
     if (item.kind === "unknown") return withRulesNote("本轮类型（机器）：未判定（无关键词）；按你的判断走。");

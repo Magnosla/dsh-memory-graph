@@ -13,12 +13,15 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join, parse, relative, resolve } from "node:path";
 import { localStamp } from "./stamp.mjs";
-import { parseArgs } from "./guard-args.mjs";
+import { parseArgs, pathArg } from "./guard-args.mjs";
 import { canonPath, resolveTarget } from "./guard-path.mjs";
 
 export const KEEP_PER_VERSION_FILE = 10;
 const ROOT_DOCS = /^(00_总则|导航|命名规范)\.md$/;
 const VERSION_RE = /^\d{8}-\d{4,6}(?:-\d+)?\.md$/;
+
+/** 消费者声明：根由组合根注入（data 边，见 lib/contracts.mjs）。 */
+export const NEEDS = [{ id: "workspace.root", key: "workspaceRoot", shape: "abs-path/v1" }];
 
 /**
  * 记忆系统子树的文档（排除 data / experiments / backups）——「归我管」的唯一谓词。
@@ -48,15 +51,10 @@ export function isDocPath(docsRoot, filePath, workspaceRoot = "") {
   const abs = resolveTarget(filePath, { workspaceRoot });
   if (abs === null) return false;
   const base = canonPath(resolve(docsRoot));
-  const canonAbs = canonPath(abs);
-  // 2026-12-04：跨盘时 relative 不以 `..` 开头，会把别盘的 .md 误判成记忆文档。
-  if (parse(base).root.toLowerCase() !== parse(canonAbs).root.toLowerCase()) return false;
-  const rel = relative(base, canonAbs).replace(/\\/g, "/");
-  if (rel.startsWith("..")) return false;
-  if (!rel.toLowerCase().endsWith(".md")) return false;
+  const rel = relative(base, canonPath(abs)).replace(/\\/g, "/");
+  // 根三份在记忆系统外面，先按归属根判；其余交给 isMemoryDoc（跨盘 / .. / .md / 排除目录都在那里）。
+  // 2026-12-05：核心三段（盘符、..、.md）原先在这里又抄一遍——只改一处会让两份谓词给出相反答案。
   if (ROOT_DOCS.test(rel)) return true;
-  // 2026-12-03（M501）：范围只由 isMemoryDoc 这一处定义——原先这里还有一道
-  // `rel.startsWith("记忆系统/")`，两层都拦同一件事，变异打在任何一层上都不可观察。
   return isMemoryDoc(join(docsRoot, "记忆系统"), abs);
 }
 
@@ -116,10 +114,13 @@ export function backupDoc({ docsRoot, workspaceRoot = "", filePath, backupsDir, 
 
 /** 守卫：拦 `edit` / `write`，放行前先留旧版；复制失败就拒绝写入。 */
 export function createDocsBackupGuard({ docsRoot, workspaceRoot = "", backupsDir, now = () => new Date() }) {
+  if (workspaceRoot === "") {
+    throw new Error("createDocsBackupGuard 需要 workspaceRoot：根由组合根注入（organs/guards）。");
+  }
   return function docsBackupGuard(execution) {
     if (execution?.name !== "write" && execution?.name !== "edit") return undefined;
     const args = parseArgs(execution.arguments);
-    const filePath = typeof args?.file_path === "string" ? args.file_path : "";
+    const filePath = pathArg(args);
     if (filePath === "") return undefined;
     try {
       backupDoc({ docsRoot, workspaceRoot, filePath, backupsDir, now: now() });

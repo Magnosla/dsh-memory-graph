@@ -385,6 +385,7 @@ export async function run() {
     const backupAfter = createBackupGuard({
       markerPath: join(dir, ".gate-marker"),
       pluginDir: dir,
+      workspaceRoot: dir,
       backupsDir: join(dir, "backups"),
       snapshotFn: () => {
         snapshotCalls.push(1);

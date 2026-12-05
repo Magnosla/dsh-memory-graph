@@ -22,6 +22,8 @@ import { treeHash } from "../../lib/change-set.mjs";
 
 const PLUGIN = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const GRAPH = join(PLUGIN, "..", "data", "memory", "graph.json");
+// 守卫必填工作区根：本套件多为绝对路径用例，统一用真实工作区根。
+const WS = join(PLUGIN, "..", "..", "..");
 
 export const covers = ["lib/write-guard.mjs", "profile-backup.mjs", "lib/reload.mjs", "reload.mjs", "lib/params-check.mjs", "lib/switch-check.mjs", "lib/policy-scan.mjs", "lib/doc-policy.mjs", "lib/doc-refs.mjs", "lib/doc-guard.mjs", "lib/graph-check.mjs", "lib/node-tables.mjs"];
 
@@ -65,7 +67,7 @@ export async function run() {
     check("取代链：健康链不误报", successionProblems({ nodes: [mkNode(A, { replaces: B }), mkNode(B, { status: "superseded" })] }).length === 0);
   }
   // 1. write 路径黑名单：组合文件与 profile 的 package.json 直接拒绝。
-  const guard = createWriteGuard({ exists: () => true, pluginDir: PLUGIN });
+  const guard = createWriteGuard({ exists: () => true, pluginDir: PLUGIN, workspaceRoot: WS, graphPath: GRAPH });
   const write = (file_path) => guard({ name: "write", arguments: { file_path } });
   // 2026-12-05（低4）：patch 拒写只对 profile 里那份成立——路径必须真是 profile。
   check(
@@ -99,7 +101,7 @@ export async function run() {
       const patch = join(profile, "cordis.patch.yml");
       writeFileSync(patch, "# a\n- id: x\n# b\n", "utf8");
       const backups = [];
-      const eg = createWriteGuard({ exists: () => true, pluginDir: PLUGIN, backupEdit: (t) => backups.push(t) });
+      const eg = createWriteGuard({ exists: () => true, pluginDir: PLUGIN, workspaceRoot: WS, graphPath: GRAPH, backupEdit: (t) => backups.push(t) });
       const editOn = (file_path, old_string, new_string) =>
         eg({ name: "edit", arguments: { file_path, old_string, new_string } });
 
@@ -197,7 +199,8 @@ export async function run() {
     const dir = mkdtempSync(join(tmpdir(), "reload-guard-"));
     try {
       const baseline = join(dir, "baseline.json");
-      const patch = join(dir, "cordis.patch.yml");
+      const patch = join(dir, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+      mkdirSync(dirname(patch), { recursive: true });
       writeFileSync(patch, "# reload-marker: 0\n", "utf8");
       let clock = 1000;
       const guard = createReloadGuard({ pluginDir: dir, baselinePath: baseline, now: () => clock });
@@ -403,7 +406,7 @@ export async function run() {
   // 6. write 覆写的读取窗口：多段读的并集覆盖全文即可；缺一段仍拒（2026-11-21 修假阳性）。
   {
     const stat = () => ({ mtimeMs: 7, size: 10 });
-    const guardOf = () => createWriteGuard({ exists: () => true, stat, lines: () => 300 });
+    const guardOf = () => createWriteGuard({ exists: () => true, stat, lines: () => 300, workspaceRoot: WS, graphPath: GRAPH });
     const read = (guard, offset, limit) =>
       guard({ name: "read", agent: { id: "a" }, arguments: { file_path: "C:\\p\\x.md", offset, limit } });
     const write = (guard) => guard({ name: "write", agent: { id: "a" }, arguments: { file_path: "C:\\p\\x.md" } });
@@ -431,6 +434,8 @@ export async function run() {
       exists: () => true,
       stat: () => ({ mtimeMs: calls++ < 1 ? 7 : 8, size: 10 }),
       lines: () => 300,
+      workspaceRoot: WS,
+      graphPath: GRAPH,
     });
     read(changed, 1, 300);
     check("读后文件变了仍拒", typeof write(changed) === "string");
@@ -441,6 +446,8 @@ export async function run() {
       exists: () => true,
       stat: () => ({ mtimeMs: mtime, size: 10 }),
       lines: () => 300,
+      workspaceRoot: WS,
+      graphPath: GRAPH,
     });
     read(resetting, 1, 120);
     mtime = 8;
@@ -527,7 +534,7 @@ export async function run() {
   try {
     const guardFile = join(guardDir, "评审与设计.md");
     writeFileSync(guardFile, "## 零、设计初衷（2026-11-11）\n\n## 一、约束条件\n", "utf8");
-    const guard = createDocGuard({ docsDir: guardDir });
+    const guard = createDocGuard({ docsDir: guardDir, workspaceRoot: WS });
     const write = (content) => guard({ name: "write", arguments: { file_path: guardFile, content } });
     check(
       "文档守卫拒绝最后更新时间",
@@ -562,7 +569,7 @@ export async function run() {
     mkdirSync(emptyPlugin, { recursive: true });
     writeFileSync(join(refGuardDir, "手册.md"), "## 4. 数据模型\n", "utf8");
     writeFileSync(join(refGuardDir, "架构.md"), "见 手册.md §4。\n", "utf8");
-    const guard = createDocGuard({ docsDir: refGuardDir, pluginDir: emptyPlugin });
+    const guard = createDocGuard({ docsDir: refGuardDir, pluginDir: emptyPlugin, workspaceRoot: WS });
     const out = guard({
       name: "edit",
       arguments: {

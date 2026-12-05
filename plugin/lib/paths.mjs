@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { canonName, canonPath } from "./guard-path.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // plugin/lib
 const DEFAULT_DATA = resolve(HERE, "..", "..", "data");
@@ -23,6 +24,21 @@ export const DIARY_INDEX_PATH = join(DIARY_DIR, "index.jsonl");
 
 /** profile 的组合文件名：重载脚本与三道守卫都读它（2026-11-30 收口：原来 8 处各写一份）。 */
 export const PATCH_FILE = "cordis.patch.yml";
+
+// profile 目录：不按当前 profile 收窄——守卫该更严，不是更窄（2026-12-02 定）。
+const PROFILE_RE = /[\\/]\.dsh[\\/]profiles[\\/]/i;
+
+/** “这是不是 profile 里的文件”：write-guard / reload-guard 共用的一份判据。 */
+export function isProfilePath(value) {
+  return PROFILE_RE.test(canonPath(String(value ?? "")));
+}
+
+/** “这是不是 profile 的组合文件”：基名必须是 PATCH_FILE（大小写/尾点由 canon 消掉）。 */
+export function isProfilePatch(value) {
+  const canonical = canonPath(String(value ?? ""));
+  if (!PROFILE_RE.test(canonical)) return false;
+  return canonName(canonical.split(/[\\/]/).pop() ?? "") === PATCH_FILE;
+}
 
 /**
  * 命令行脚本启动时调一次：目录不在就直说，别让 readFileSync 在深处抛 ENOENT。

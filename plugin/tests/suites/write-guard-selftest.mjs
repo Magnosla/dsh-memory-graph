@@ -6,6 +6,10 @@ import { check, PLUGIN } from "../harness.mjs";
 import { MEMORY_DIR } from "../../lib/paths.mjs";
 import { createWriteGuard } from "../../lib/write-guard.mjs";
 
+// 守卫必填工作区根与图路径：本套件的绝对路径用例统一用这个基准（相对路径用例另给 relDir 的根）。
+const WS = "C:\\ws";
+const GRAPH = join(MEMORY_DIR, "graph.json");
+
 export const covers = ["lib/write-guard.mjs"];
 
 export async function run() {
@@ -19,7 +23,7 @@ export async function run() {
     const text = files.get(path).text;
     return text.endsWith("\n") ? text.split(/\r?\n/).length - 1 : text.split(/\r?\n/).length;
   };
-  const guard = createWriteGuard({ exists, stat, lines });
+  const guard = createWriteGuard({ exists, stat, lines, workspaceRoot: WS, graphPath: GRAPH });
 
   check("write 新建放行", guard({ name: "write", arguments: { file_path: "C:\\x\\new.md" } }) === undefined);
   const unread = guard({ name: "write", arguments: { file_path: "C:\\x\\a.md" } });
@@ -68,14 +72,14 @@ export async function run() {
     stat: () => ({ mtimeMs: 1, size: 1 }),
     lines: () => 2,
     pluginDir: "C:\\ws\\_AI协作区\\记忆系统\\plugin",
+    workspaceRoot: WS, graphPath: GRAPH,
   });
   const graphPath = join(MEMORY_DIR, "graph.json");
-  // 数据根只认 lib/paths.mjs：自己拼 pluginDir/../data/memory 时，DSH_MEMORY_DATA 一指到别处
-  // 就保护错对象（2026-12-02）。静态口径钉住「别再拼第二处」。
+  // 数据根由组合根注入（config.root / DSH_MEMORY_DATA 的唯一结果）；静态口径钉住「守卫别再自己拼」。
   const wgSource = readFileSync(join(PLUGIN, "lib", "write-guard.mjs"), "utf8");
   check(
-    "记忆图保护从 lib/paths.mjs 取数据根",
-    wgSource.includes("MEMORY_DIR") && !wgSource.includes('"..", "data", "memory"'),
+    "记忆图保护用注入的 graphPath",
+    wgSource.includes("graphPath") && !wgSource.includes("MEMORY_DIR"),
     "",
   );
   const graphEdit = graphGuard({
@@ -94,7 +98,7 @@ export async function run() {
   files.set("C:\\ws\\a.md", { text: "第一行\n第二行\n", mtimeMs: 100, size: 20 });
   files.set("C:\\ws\\b.md", { text: "第一行\n第二行\n第三行\n", mtimeMs: 100, size: 30 });
   const relDir = "C:\\ws\\_AI协作区\\记忆系统\\plugin";
-  const relGuard = createWriteGuard({ exists, stat, lines, pluginDir: relDir });
+  const relGuard = createWriteGuard({ exists, stat, lines, pluginDir: relDir, workspaceRoot: WS, graphPath: GRAPH });
   check("相对路径的新建放行", relGuard({ name: "write", arguments: { file_path: "new.md" } }) === undefined);
   relGuard({ name: "read", arguments: { file_path: "a.md" } });
   check("相对读 → 相对写放行", relGuard({ name: "write", arguments: { file_path: "a.md" } }) === undefined);
@@ -102,7 +106,7 @@ export async function run() {
     "相对读 → 绝对写放行",
     relGuard({ name: "write", arguments: { file_path: "C:\\ws\\a.md" } }) === undefined,
   );
-  const halfGuard = createWriteGuard({ exists, stat, lines, pluginDir: relDir });
+  const halfGuard = createWriteGuard({ exists, stat, lines, pluginDir: relDir, workspaceRoot: WS, graphPath: GRAPH });
   halfGuard({ name: "read", arguments: { file_path: "b.md", limit: 1 } });
   check(
     "相对读半段 → 拒",
@@ -116,6 +120,7 @@ export async function run() {
     stat: anyStat,
     lines: () => 2,
     pluginDir: relDir,
+    workspaceRoot: WS, graphPath: GRAPH,
   });
   caseGuard({ name: "read", arguments: { file_path: "C:\\WS\\A.MD" } });
   check(
@@ -126,7 +131,7 @@ export async function run() {
 
   // B 级（宿主生成物 / 包管理器状态）：edit 与 write 必须同判。
   // 2026-12-01 实测：edit 拒了，write 先 read 一遍就整份覆盖放行。
-  const bGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 2, pluginDir: relDir });
+  const bGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 2, pluginDir: relDir, workspaceRoot: WS, graphPath: GRAPH });
   const cordis = "C:\\Users\\u\\.dsh\\profiles\\desktop\\cordis.yml";
   const bEdit = bGuard({ name: "edit", arguments: { file_path: cordis, old_string: "a", new_string: "b" } });
   bGuard({ name: "read", arguments: { file_path: cordis } });
@@ -175,7 +180,7 @@ export async function run() {
   // 变异飞行锁（2026-12-02）：变异在跑时改插件树会让整轮作废，守卫直接拒；插件树外不受影响。
   const lockRoot = mkdtempSync(join(tmpdir(), "memory-guard-lock-"));
   try {
-    const lockedGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 2, pluginDir: lockRoot });
+    const lockedGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 2, pluginDir: lockRoot, workspaceRoot: WS, graphPath: GRAPH });
     writeFileSync(
       join(lockRoot, ".gate-mutation.lock"),
       `${JSON.stringify({ pid: process.pid, startedAt: Date.now() })}\n`,
@@ -208,14 +213,14 @@ export async function run() {
   // 2026-12-05（低3）：撤窗口以 execution 对象为键（pre-tool 与 post-execute 是同一次调用），
   // 没登记过的调用不撤——否则会误撤上一次成功读。
   {
-    const dropGuard = createWriteGuard({ exists, stat, lines });
+    const dropGuard = createWriteGuard({ exists, stat, lines, workspaceRoot: WS, graphPath: GRAPH });
     const failedRead = { name: "read", arguments: { file_path: "C:\\x\\a.md" } };
     dropGuard(failedRead);
     dropGuard.dropRead(failedRead);
     const afterDrop = dropGuard({ name: "write", arguments: { file_path: "C:\\x\\a.md" } });
     check("失败 read 撤回窗口后覆写被拒", typeof afterDrop === "string" && afterDrop.includes("先 read"), afterDrop ?? "");
 
-    const keepGuard = createWriteGuard({ exists, stat, lines });
+    const keepGuard = createWriteGuard({ exists, stat, lines, workspaceRoot: WS, graphPath: GRAPH });
     keepGuard({ name: "read", arguments: { file_path: "C:\\x\\a.md" } });
     const halfExec = { name: "read", arguments: { file_path: "C:\\x\\a.md", offset: 1, limit: 1 } };
     keepGuard(halfExec);
@@ -224,7 +229,7 @@ export async function run() {
     check("撤回只撤失败那次，成功读的窗口保留", afterKeep === undefined, afterKeep ?? "");
 
     // 没登记窗口的 dropRead 不能顺手续掉上一次成功读（2026-12-05 低3 的反例）。
-    const noRegGuard = createWriteGuard({ exists, stat, lines });
+    const noRegGuard = createWriteGuard({ exists, stat, lines, workspaceRoot: WS, graphPath: GRAPH });
     noRegGuard({ name: "read", arguments: { file_path: "C:\\x\\b.md" } });
     noRegGuard.dropRead({ name: "read", arguments: { file_path: "C:\\x\\b.md" } });
     const afterNoReg = noRegGuard({ name: "write", arguments: { file_path: "C:\\x\\b.md" } });

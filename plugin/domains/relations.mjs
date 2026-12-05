@@ -5,6 +5,14 @@
 //         工具 schema 与渲染（tools/relations.mjs）、落盘（ledger.append/mutate）。
 // 依赖：lib/links 的类型与顺序、注入的 ledger 与 recall。
 import { LINK_TYPES, LINK_ORDER, linkEndpointProblem } from "../lib/links.mjs";
+import {
+  EXPAND_DEPTH_DEFAULT,
+  EXPAND_DEPTH_MAX,
+  EXPAND_LIMIT_DEFAULT,
+  EXPAND_LIMIT_MAX,
+  SUGGEST_LIMIT_DEFAULT,
+  SUGGEST_LIMIT_MAX,
+} from "../lib/limits.mjs";
 
 export function createRelations({ ledger, recall }) {
   /** 扇出连边：先收集、最后落一次盘（N 条边不该写 N 次整图）。 */
@@ -102,10 +110,10 @@ export function createRelations({ ledger, recall }) {
       }
       // 2026-12-05（低13）：与 memory_expand 同口径——非整数/越界硬拒，不夹取回落。
       // 夹取会让 memory_suggest(limit: 0) 静默变成 1，用户以为参数生效了。
-      if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 20)) {
-        throw new Error(`memory_suggest 的 limit 必须是 1..20 的整数；收到 ${JSON.stringify(args.limit)}。`);
+      if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > SUGGEST_LIMIT_MAX)) {
+        throw new Error(`memory_suggest 的 limit 必须是 1..${SUGGEST_LIMIT_MAX} 的整数；收到 ${JSON.stringify(args.limit)}。`);
       }
-      const limit = args.limit === undefined ? 8 : args.limit;
+      const limit = args.limit === undefined ? SUGGEST_LIMIT_DEFAULT : args.limit;
       const { liveTokens, linked, scored } = recall.similar(root);
       const suggestions = scored.slice(0, limit).map((item) => ({
         id: String(item.node.id),
@@ -153,8 +161,8 @@ export function createRelations({ ledger, recall }) {
       if (root === undefined) throw new Error(`没有这个 id：${id || "(空)"}`);
       const rawDepth = Number(args.depth);
       const rawLimit = Number(args.limit);
-      const depth = Math.max(1, Math.min(2, Number.isFinite(rawDepth) ? Math.floor(rawDepth) : 1));
-      const limit = Math.max(1, Math.min(20, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 10));
+      const depth = Math.max(EXPAND_DEPTH_DEFAULT, Math.min(EXPAND_DEPTH_MAX, Number.isFinite(rawDepth) ? Math.floor(rawDepth) : EXPAND_DEPTH_DEFAULT));
+      const limit = Math.max(1, Math.min(EXPAND_LIMIT_MAX, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : EXPAND_LIMIT_DEFAULT));
       // 2026-12-03（M198）：types 的数组形状在 tools/relations.mjs 适配器已校验；这里不再重复。
       // 成员是否合法仍在这里查（适配器不认 LINK_TYPES）。
       const unknownTypes = Array.isArray(args.types)

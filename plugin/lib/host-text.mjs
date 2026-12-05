@@ -2,7 +2,7 @@
 // 从 index.js 抽出来（2026-11-14）：这四件是插件里**唯一**知道宿主消息/事件长什么样的代码，
 // 宿主契约是外部假设（从 session 事件里反推的），单独成块才好核对、好替换。
 //
-// 拥有：contentText 的三种形态归一；messages/session 里的「最后一条 user」。
+// 拥有：contentText 的三种形态归一；messages/session 里的「最后一条 user」；会话 id 的归一。
 // 不拥有：分类与结算（organs/turn-kind、organs/usage）、工具面、状态行。
 // 依赖：无（纯函数，不读文件、不碰 ctx）。
 // 契约：
@@ -29,6 +29,11 @@ export function contentText(content) {
   }
   if (content !== null && typeof content === "object" && typeof content.text === "string") return content.text;
   return "";
+}
+
+/** 会话 id 的唯一归一：命令通道的 agent.id 就是 sessionId；先认 session.id。 */
+export function sessionIdOf(agent) {
+  return String(agent?.session?.id ?? agent?.id ?? "").trim();
 }
 
 /** pre-step 的 messages 里最后一条 user 消息的文本。 */

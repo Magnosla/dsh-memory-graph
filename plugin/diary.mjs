@@ -30,7 +30,7 @@ import { basename, join, resolve, sep } from "node:path";
 // 数据与代码分离：脚本在 记忆系统\plugin\，数据在 记忆系统\data\diary\。
 // 目录名只在 lib/paths.mjs 定义一次；搬迁时用 DSH_MEMORY_DATA 覆盖，不必改代码。
 import { DIARY_DIR, requireDataDir } from "./lib/paths.mjs";
-import { writeTextAtomic } from "./lib/atomic.mjs";
+import { fileSha, writeTextAtomic, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { localIso, readDiaryIndex } from "./lib/diary-write.mjs";
 import { createDiaryWrite } from "./organs/diary-write.mjs";
 import { readText, appendText, readStdin } from "./lib/text-io.mjs";
@@ -98,9 +98,12 @@ function ageLabel(ts) {
 function localStampText() {
   return localIso().slice(0, 16).replace("T", " ");
 }
-/** 索引读取只有一份实现（lib/diary-write.mjs）；这里只把数据目录绑上去。 */
+/** 索引读取只有一份实现（lib/diary-write.mjs）；这里只把数据目录绑上去，并在读之前取 sha。 */
 function readIndex() {
-  return readDiaryIndex(INDEX);
+  // sha 必须在读索引之前取（与 organs/diary-write.mjs 的 add 同序）：读之后、写之前被人追加，
+  // checked 写就会 STALE，而不是拿旧 rows 把那一行吃掉。
+  const sha = fileSha(INDEX);
+  return { ...readDiaryIndex(INDEX), sha };
 }
 function requireWritable() {
   const idx = readIndex();
@@ -131,8 +134,15 @@ function writeAtomic(path, text) {
     process.exit(1);
   }
 }
-function writeRows(rows) {
-  writeAtomic(INDEX, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+function writeRows(rows, sha) {
+  // 2026-12-05：CLI 的整份重写也过代际校验。原先三条写路径都用 plain writeTextAtomic，
+  // 读之后别人 add 的那一行会被静默覆盖（插件 add 早已 checked；CLI 没跟）。
+  try {
+    writeTextAtomicChecked(INDEX, rows.map((row) => JSON.stringify(row)).join("\n") + "\n", sha);
+  } catch (error) {
+    console.error(`${error?.message ?? error}`);
+    process.exit(1);
+  }
 }
 /**
  * 回收站清单（一行一条：id/file/ts/why）。
@@ -351,7 +361,7 @@ if (command === "add") {
       console.error(`已移入回收站，但清单没写成（${error?.code ?? error?.message}）：${row.file}`);
     }
   }
-  writeRows(idx.rows.filter((item) => item.id !== row.id));
+  writeRows(idx.rows.filter((item) => item.id !== row.id), idx.sha);
   console.log(`已归档：${row.id} → trash/${row.file}`);
 } else if (command === "trash") {
   const trash = readTrash();
@@ -472,7 +482,7 @@ if (command === "add") {
   }
   // 先删索引行：之后即使崩溃，也只是留下孤儿文件，不会出现"索引指向已删正文"。
   const rows = idx.rows.filter((item) => item.id !== row.id);
-  writeRows(rows);
+  writeRows(rows, idx.sha);
   let leftover = 0;
   const path = inside(row.file);
   if (path !== null) {
@@ -584,7 +594,7 @@ if (command === "add") {
     console.error(`迁移前快照失败（${error?.code ?? error?.message}）；未改索引。`);
     process.exit(1);
   }
-  writeRows(rows);
+  writeRows(rows, idx.sha);
   console.log(`已迁移 ${rows.length} 条；迁移前索引：${snapshot}`);
 } else {
   console.log(

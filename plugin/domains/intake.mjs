@@ -13,6 +13,7 @@ import { normKey } from "../lib/model.mjs";
 
 import { NODE_KINDS as KINDS, PROVENANCES } from "../lib/node-tables.mjs";
 import { KEY_MAX, SUMMARY_MAX } from "../lib/limits.mjs";
+import { scopeKeyOf } from "../lib/scope.mjs";
 import { createRetryGate } from "../lib/retry-gate.mjs";
 
 export function createIntake({ ledger, areas, now = () => new Date().toISOString() }) {
@@ -35,14 +36,10 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
         `memory_write 的 provenance 必须是 ${PROVENANCES.join(" | ")}；收到 ${JSON.stringify(args.provenance)}。`,
       );
     }
-    const scope =
-      typeof args.scope === "string" && args.scope.trim().length > 0 ? args.scope.trim() : "global";
-    // scope 只有三级：global 与 project:<名>。别的写法会造出一条谁也召回不到的分区。
-    if (!/^(global|project:\S+)$/.test(scope)) {
-      throw new Error(
-        `memory_write 的 scope 只能是 global 或 project:<名>；收到 ${JSON.stringify(scope)}。项目内容用 project:<项目名>。`,
-      );
-    }
+    const scope = scopeKeyOf(args.scope, {
+      defaultGlobal: true,
+      message: `memory_write 的 scope 只能是 global 或 project:<名>；收到 ${JSON.stringify(args.scope)}。项目内容用 project:<项目名>。`,
+    });
     const key = String(args.key).trim();
     // 参数说明里承诺的上限必须在入口执行：key 会进状态行与候选列表，超长会把它们撑爆。
     if ([...key].length > KEY_MAX) {
