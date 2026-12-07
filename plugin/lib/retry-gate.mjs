@@ -6,7 +6,22 @@
 //
 // 形态：工厂（闭包持有 Map），不是纯函数——窗口判定本身有状态；`now` 注入后测试不用 sleep。
 // 键由调用点拼（命令文本 / agent+路径 / agent+旧 id+新 key）。
+//
+// 2026-12-07：判定抽成纯函数 gateStep（状态转换），confirmed 只剩 Map + 时钟 + 过期清理。
+// 这样「立即放行 / 5 分钟放行 / 超窗重来」可以单独喂时间戳测，变异也能钉到分支。
 export const CONFIRM_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * 纯判定：给定上一次记录与本次尝试，返回「放不放行 + 新记录」。
+ * - 首次 / 过期：拒，并记下本次时间；
+ * - 窗口内同 key：放行，并清掉记录（下一次重新按首次算）。
+ * 调用方负责把 record 写回/删掉；这里不碰 Map、不读时钟。
+ */
+export function gateStep(prev, attempt, windowMs) {
+  const expired = prev !== undefined && attempt.now - prev.at > windowMs;
+  if (prev === undefined || expired) return { allow: false, record: { at: attempt.now } };
+  return { allow: true, record: undefined };
+}
 
 export function createRetryGate({ windowMs = CONFIRM_WINDOW_MS, now = () => Date.now() } = {}) {
   const seen = new Map();
@@ -20,16 +35,14 @@ export function createRetryGate({ windowMs = CONFIRM_WINDOW_MS, now = () => Date
     confirmed(key) {
       const at = now();
       // E-1（2026-12-05）：顺手清过期项——长驻进程里 seen 只增不减，每个被拒过的 key 留一条。
+      // 2026-12-07：seen 里存的是 { at }，以前 `at - seenAt` 是 NaN、这条清理从来没执行过。
       for (const [seenKey, seenAt] of seen) {
-        if (at - seenAt > windowMs) seen.delete(seenKey);
+        if (at - seenAt.at > windowMs) seen.delete(seenKey);
       }
-      const last = seen.get(key);
-      if (last !== undefined && at - last <= windowMs) {
-        seen.delete(key);
-        return true;
-      }
-      seen.set(key, at);
-      return false;
+      const step = gateStep(seen.get(key), { now: at }, windowMs);
+      if (step.record === undefined) seen.delete(key);
+      else seen.set(key, step.record);
+      return step.allow;
     },
     /** 测试与收尾用；生产路径不调用。 */
     reset() {

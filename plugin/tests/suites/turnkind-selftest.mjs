@@ -9,7 +9,7 @@ import { check, checkHas, freshRoot, makeHarness, runEach } from "../harness.mjs
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { classifyTurn, DEFAULT_RULES, kindOfLabel, normalizeRules } from "../../lib/turn-kind.mjs";
-import { commandUpdate } from "../../lib/confirm.mjs";
+import { commandUpdate, kindOf } from "../../lib/confirm.mjs";
 import { createTurnKind } from "../../organs/turn-kind.mjs";
 
 function testTurnKind() {
@@ -35,6 +35,26 @@ function testTurnKind() {
   check("分类：也许可以再想想不算继续", kind("也许可以再想想") === "unknown", kind("也许可以再想想"));
   check("分类：那就继续仍是继续", kind("那就继续") === "continuation", kind("那就继续"));
   check("分类：不想写不是产出", kind("不想写") === "unknown", kind("不想写"));
+  // 2026-12-07：三处判定偏差（修正样本回放得出）。
+  check("分类：别忘检查仍是验证型", kind("别忘检查一下") === "verification", kind("别忘检查一下"));
+  check("分类：别忘了检查仍是验证型", kind("别忘了检查一下") === "verification", kind("别忘了检查一下"));
+  check("分类：继续不继续是问句", kind("继续不继续？") === "unknown", kind("继续不继续？"));
+  check(
+    "分类：priority 是主序（决策不被产出吃掉）",
+    kind("分析利弊，是否应该保留？") === "decision",
+    kind("分析利弊，是否应该保留？"),
+  );
+  const mixedTurn = classifyTurn("评估一下，是否应该继续？", DEFAULT_RULES);
+  check(
+    "分类：验证+决策同时成立→混合弃权",
+    mixedTurn.kind === "unknown" && mixedTurn.mixed === true,
+    JSON.stringify(mixedTurn),
+  );
+  check(
+    "标签：不确定/混合 与 接着上一回合 可映射",
+    kindOf("不确定/混合") === "mixed" && kindOf("接着上一回合") === "continuation",
+    `${kindOf("不确定/混合")}/${kindOf("接着上一回合")}`,
+  );
   // 2026-12-05（低12）：英文关键词按词边界——preview / interview 里的 review 不是审查。
   check("英文关键词按词边界：preview 不算审查", kind("preview the code") === "unknown", kind("preview the code"));
   check("英文关键词按词边界：interview 不算审查", kind("interview notes") === "unknown", kind("interview notes"));
@@ -99,6 +119,17 @@ function testConfirmFold() {
     "",
   );
   check("命令折叠：无关事件返回 null", commandUpdate(base, { type: "turn/end" }) === null, "");
+  // 2026-12-07：菜单新增「不确定/混合」「接着上一回合」，命令折叠要认这两条。
+  const mixedRun = { type: "command/run", data: { commandId: "cmd-9", name: "memory-correct-mixed" } };
+  const mixedDone = { type: "command/done", data: { commandId: "cmd-9", kind: "success" } };
+  const afterMixed = commandUpdate(commandUpdate(base, mixedRun), mixedDone);
+  check("命令折叠：mixed 命令也被接受", afterMixed?.confirm?.kind === "mixed", JSON.stringify(afterMixed));
+  const contRun = { type: "command/run", data: { commandId: "cmd-10", name: "memory-correct-continuation" } };
+  const afterCont = commandUpdate(commandUpdate(base, contRun), {
+    type: "command/done",
+    data: { commandId: "cmd-10", kind: "success" },
+  });
+  check("命令折叠：continuation 命令也被接受", afterCont?.confirm?.kind === "continuation", JSON.stringify(afterCont));
 }
 
 async function testTurnKindLog() {

@@ -51,13 +51,20 @@ export function isBatchName(name) {
   return BATCH_RE.test(String(name));
 }
 
-/** 只算「该删哪些批次」，不碰磁盘。批次名天然按时间排序。 */
-export function planPrune(names) {
+/** 只算「该删哪些批次」，不碰磁盘。批次名天然按时间排序；`protect` 是刚建的那批，
+ *  时钟回拨时它会排到旧批之前——2026-12-07：不能刚建完就删掉它。 */
+export function planPrune(names, protect = "") {
   const batches = names.filter(isBatchName).sort().reverse();
-  return {
-    keep: batches.slice(0, KEEP_BATCHES).sort(),
-    remove: batches.slice(KEEP_BATCHES).sort(),
-  };
+  let keep = batches.slice(0, KEEP_BATCHES);
+  let remove = batches.slice(KEEP_BATCHES);
+  if (protect !== "" && remove.includes(protect)) {
+    remove = remove.filter((name) => name !== protect);
+    if (keep.length >= KEEP_BATCHES) remove.push(keep.pop());
+    keep.push(protect);
+    keep.sort();
+    remove.sort();
+  }
+  return { keep: keep.sort(), remove: remove.sort() };
 }
 
 /** 列出批次，标出保留/多余。 */
@@ -78,9 +85,9 @@ export function listLegacy(backupsDir) {
 }
 
 /** 删除旧批次；apply=false 时只看计划。 */
-export function prune({ backupsDir, apply = false }) {
+export function prune({ backupsDir, apply = false, protect = "" }) {
   if (!existsSync(backupsDir)) return { keep: [], remove: [], applied: apply };
-  const plan = planPrune(readdirSync(backupsDir));
+  const plan = planPrune(readdirSync(backupsDir), protect);
   if (apply) {
     for (const name of plan.remove) {
       rmSync(join(backupsDir, name), { recursive: true, force: true });
@@ -208,7 +215,7 @@ export function snapshot({ pluginDir, backupsDir, now = new Date() }) {
     // 改名失败：批次不存在，临时目录保留（以 .tmp- 开头，不会被当成批次）。
     throw new Error(`快照改名失败：${error?.code ?? error?.message}；临时目录保留：${tmp}`);
   }
-  const pruned = prune({ backupsDir, apply: true });
+  const pruned = prune({ backupsDir, apply: true, protect: stamp });
   // 备份标记不在这里置：快照是 lib 引擎，置标归工作台（immunity/snapshot.mjs）。
   // 提醒（不阻断）：距上次 gate 还有改动时，交付前该再跑一次闸门。
   try {

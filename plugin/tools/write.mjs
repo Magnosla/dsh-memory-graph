@@ -106,6 +106,13 @@ export function createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write,
               "空数组表示不分区（等同于不自动分拣）。",
           );
         }
+        // 2026-12-07：对象 body 会被 String() 折成 "[object Object]" 落盘，且绕过 JSON 守卫。
+        if (args.body !== undefined && typeof args.body !== "string") {
+          throw new Error(
+            `memory_write 的 body 必须是字符串；收到 ${JSON.stringify(args.body)}。` +
+              "结构化数据存成文件，body 写路径与一句摘要。",
+          );
+        }
         const result = await write.apply(args);
         if (result.status === "duplicate") return result;
         const sessionId = port?.sessionId;

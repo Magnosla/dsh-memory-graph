@@ -15,12 +15,11 @@
 // 想立刻改，却被逼着先读全文或换文件名）。写后文件又被改过，记录失效，回到读校验。
 // 只认 write，不认 edit：edit 成功只证明改的那段与磁盘一致，不能推知全文（改第 999 行不代表知道第 1 行）。
 import { existsSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
 import { PATCH_FILE, isProfilePath, isProfilePatch } from "./paths.mjs";
-import { canonName, canonPath, isUnder, pathKey, resolveTarget } from "./guard-path.mjs";
-import { mutationInFlight } from "./mutation-lock.mjs";
+import { canonName, canonPath, pathKey, resolveTarget } from "./guard-path.mjs";
 import { sessionIdOf } from "./host-text.mjs";
 
 /** 消费者声明：根/数据根由组合根注入（data 边，见 lib/contracts.mjs）。 */
@@ -114,7 +113,8 @@ export function createWriteGuard({
   exists = existsSync,
   stat = statSync,
   lines = countLines,
-  pluginDir = "",
+  insidePluginTree = () => false,
+  mutationInFlight = () => ({ active: false, lock: null }),
   backupEdit = null,
   workspaceRoot = "",
   graphPath = "",
@@ -142,6 +142,11 @@ export function createWriteGuard({
       "createWriteGuard 需要 graphPath：数据根由组合根注入（index → organs/guards），守卫不自己拼（data.root）。",
     );
   }
+  // 2026-12-07：形状契约是 abs-path；相对 graphPath 会让「手改 graph.json 一律拒」静默失效
+  // （pathKey 与已归一的绝对 target 永不相等），数据还会写到 cwd。构造期就拒绝。
+  if (!isAbsolute(graphPath)) {
+    throw new Error(`createWriteGuard 的 graphPath 必须是绝对路径（abs-path/v1）；收到 ${graphPath}。`);
+  }
   // 记忆图：写入通道是 memory_*。插件在内存持有整图、回合末 flush 整份重写，agent 手改的文件
   // 会在下一次落盘被写回旧状态（2026-11-30 实测丢过 6 处），所以 edit/write 一律拒。
   // 数据根只认组合根注入的 graphPath（config.root / DSH_MEMORY_DATA 的唯一结果）：
@@ -158,10 +163,10 @@ export function createWriteGuard({
 
   const targetOf = (raw) => resolveTarget(raw, { workspaceRoot: root });
 
-  // 插件树：变异在跑时改它，会让这一轮结果作废（全表要几分钟）。
+  // 插件树边界由组合根注入谓词（insidePluginTree），守卫不拿 pluginDir——自己拼的原料没有（2026-12-07）。
   // 「在树内」只有一处实现（lib/guard-path.mjs 的 isUnder），别在这里再写一份前缀比较。
   function insidePlugin(target) {
-    return pluginDir !== "" && isUnder(resolve(pluginDir), target);
+    return insidePluginTree(target);
   }
 
   function recordRead(execution, args, target) {
@@ -212,8 +217,13 @@ export function createWriteGuard({
     if (target === null) return undefined;
 
     if (execution.name === "edit" || execution.name === "write") {
-      const lock = mutationInFlight(pluginDir);
+      const lock = mutationInFlight();
       if (lock.active && insidePlugin(target)) {
+        // 坏锁（fail-closed，读不出 pid）单独出话术：别读 lock.lock.pid，那会抛 TypeError，
+        // 把「被拒」变成内部错误（2026-12-07）。
+        if (lock.lock === null) {
+          return "变异锁文件坏了（读不出 pid）：删掉 .gate-mutation.lock，或等 2 小时自动失效；期间改源码会让变异结果作废。";
+        }
         return `变异正在跑（pid ${lock.lock.pid}，起于 ${new Date(lock.lock.startedAt).toISOString()}）：改源码会让这一轮结果作废，白等几分钟。等它结束再改。`;
       }
       const graph = graphFileOf(target);

@@ -7,9 +7,9 @@
 // 再发一次 → 放行（之后仍过 baseline 检查）。第一次就拒，是为了让“跑 gate”成为默认路径，
 // 而不是靠我记得。
 // 2026-12-02：窗口判定抽到 lib/retry-gate.mjs，与 pwsh-guard / intake 改名共用一份。
+// 2026-12-07：树哈希由组合根注入（currentTree 谓词），守卫不拿 pluginDir——自己推树的原料没有了。
 // 覆盖：plugin_manager 的 set_plugin（旧路径）；edit / write 改 profile 的 cordis.patch.yml。
 import { existsSync } from "node:fs";
-import { treeHash } from "./change-set.mjs";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readBaseline } from "./state-read.mjs";
 import { isProfilePatch } from "./paths.mjs";
@@ -17,7 +17,7 @@ import { pathKey } from "./guard-path.mjs";
 import { createRetryGate } from "./retry-gate.mjs";
 import { sessionIdOf } from "./host-text.mjs";
 
-export function createReloadGuard({ pluginDir, baselinePath, patchPath = "", now = () => Date.now() } = {}) {
+export function createReloadGuard({ currentTree = () => ({}), baselinePath, patchPath = "", now = () => Date.now() } = {}) {
   // agent + 归一化路径 → 上次警告时间；只对手改 patch 生效。
   const gate = createRetryGate({ now });
 
@@ -57,7 +57,7 @@ export function createReloadGuard({ pluginDir, baselinePath, patchPath = "", now
     if (baseline === null) return undefined; // 没有 baseline（首次接入）时放行，由 gate --init 建立。
     const files = baseline.files;
     if (files === null || typeof files !== "object") return undefined;
-    const current = treeHash(pluginDir);
+    const current = currentTree();
     const changed = Object.keys(current).filter((file) => files[file] !== current[file]);
     const removed = Object.keys(files).filter((file) => !(file in current));
     if (changed.length + removed.length === 0) return undefined;

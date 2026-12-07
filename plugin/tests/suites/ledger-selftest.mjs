@@ -142,6 +142,18 @@ async function testStoreCore() {
     await ledger.append({ t: "unlink", from: testId("m_b"), to: testId("m_lesson"), type: "related_to" });
 
     check("取代写在 write 里生效：旧版本 superseded", ledger.get(testId("m_a"))?.status === "superseded");
+    // 2026-12-07：status 走转移表——superseded 不能借 status 复活（migrate/CLI 能直发）。
+    let reviveError = null;
+    try {
+      await ledger.append({ t: "status", id: testId("m_a"), status: "active" });
+    } catch (thrown) {
+      reviveError = thrown;
+    }
+    check(
+      "被取代的不能借 status 复活",
+      reviveError !== null && /非法状态转移/.test(String(reviveError.message)),
+      String(reviveError?.message ?? "没有报错"),
+    );
     check("byKey 跟着取代走", ledger.byKeyOf("global", "同一个标题")?.id === testId("m_b"));
     check(
       "取代方式读得出来（新端 compact、旧端 replacedByKind）",
@@ -727,7 +739,11 @@ async function testCounterFlushOwnership() {
       );
       const afterTakeover = await takeover.flush();
       check("接管后计数 flush 被跳过（内存已重载）", afterTakeover === false);
-      check("接管时留痕", takeover.healthLine().includes("计数落盘被跳过"), takeover.healthLine());
+      check(
+        "接管后状态行无异常（预期行为不提示）",
+        !takeover.healthLine().includes("接管") && !takeover.healthLine().includes("记忆库自检异常"),
+        takeover.healthLine(),
+      );
     } finally {
       rmSync(takeoverRoot, { recursive: true, force: true });
     }

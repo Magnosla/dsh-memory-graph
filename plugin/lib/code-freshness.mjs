@@ -12,7 +12,6 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { RUNTIME_DIRS } from "./layers.mjs";
 import { runtimeFiles } from "./change-set.mjs";
-import { PATCH_FILE } from "./paths.mjs";
 import { readText } from "./text-io.mjs";
 
 const CODE_EXT = [".js", ".mjs"];
@@ -76,18 +75,33 @@ export function pluginVersion(pluginDir) {
   }
 }
 
-/** 磁盘代码比本实例新时给一行警告；否则空串。2 秒容差吸收同一批写入的时间差。 */
+const RELOAD_ADVICE = "重启 DSH 生效（或先跑 node gate.mjs 看原因）";
+
+/** 2 秒容差吸收同一批写入的时间差；这是「实例不旧于代码」判定的唯一容差值。 */
+export const FRESH_SLACK_MS = 2000;
+
+/**
+ * 运行实例是否已经加载了当前全部代码：loadedAt 不早于最新代码 mtime（含容差）。
+ * 单源（D22，2026-12-07）：状态行的「⚠ 插件代码未重载」与 gate 的自动重载判定共用这一条。
+ * 宿主 HMR 只替换「自应用就绪以来文件在磁盘上真的变过」的模块（dsh-hmr），
+ * 所以「实例比代码新」时写 reload-marker 再等新实例是空转，不是加载失败。
+ */
+export function isInstanceFresh({ loadedAt, newest, slack = FRESH_SLACK_MS }) {
+  return Number.isFinite(loadedAt) && Number.isFinite(newest) && newest <= loadedAt + slack;
+}
+
+/** 磁盘代码比本实例新时给一行警告；否则空串。 */
 export function staleCodeLine({ pluginDir, loadedAt, runtime, instanceVersion = "" }) {
-  // 2026-12-05（6.3）：版本也要对——mtime 判据有个反向：回滚重跑 apply 刷新了 loadedAt，
-  // 会把「磁盘比实例新」抹掉。版本不同就一律告警。
-  const disk = pluginVersion(pluginDir);
-  if (disk !== "" && instanceVersion !== "" && disk !== instanceVersion) {
-    return `⚠ 插件代码未重载：磁盘版本 v${disk}，本实例 v${instanceVersion}——改一次 profiles/desktop/${PATCH_FILE} 的注释即可触发重组合。`;
-  }
+  // 2026-12-06：只看「运行期文件是否真的更新」。版本不同但文件没变 = 纯版本发布，
+  // 不报警（重载也不会换实例；重启后显示新版本即可）。
   if (!Number.isFinite(loadedAt)) return "";
   const newest = newestCodeMtime(pluginDir, runtime);
-  if (!(newest > loadedAt + 2000)) return "";
-  return (
-    `⚠ 插件代码未重载：磁盘代码比本实例新——改一次 profiles/desktop/${PATCH_FILE} 的注释即可触发重组合。`
-  );
+  if (isInstanceFresh({ loadedAt, newest })) return "";
+  // 版本不同 + 文件更新：6.3 要防的「loadedAt 被刷新、mtime 判不出来」也落在这里，带版本更可诊断。
+  const disk = pluginVersion(pluginDir);
+  const versionDiff = disk !== "" && instanceVersion !== "" && disk !== instanceVersion;
+  const what = versionDiff
+    ? `磁盘版本 v${disk}，本实例 v${instanceVersion}，且运行期文件比实例新`
+    : "磁盘代码比本实例新";
+  return `⚠ 插件代码未重载：${what}——${RELOAD_ADVICE}。`;
 }

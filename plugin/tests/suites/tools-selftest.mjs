@@ -267,6 +267,14 @@ async function testArgumentGuards() {
       limitTypeError = error;
     }
     check("limit 非数字给明确错误", limitTypeError !== null, limitTypeError?.message ?? "");
+    // 2026-12-07：与 expand/suggest 同口径——非整数不再被静默取整。
+    let limitFractionError = null;
+    try {
+      await h.call("memory_search", { query: "限流", limit: 2.5 });
+    } catch (error) {
+      limitFractionError = error;
+    }
+    check("limit 非整数给明确错误", limitFractionError !== null, limitFractionError?.message ?? "");
 
     const many = await h.call("memory_search", { query: "限流" });
     let emptyScope = null;
@@ -324,6 +332,14 @@ async function testArgumentGuards() {
       typesError = String(error?.message ?? error);
     }
     check("types 传非数组给明确错误", typesError.includes("types 必须是字符串数组"), typesError);
+    // 2026-12-07：空数组没有合理用法（「只要这些」的口径下它是「什么都不要」），报错而不是当全选。
+    let emptyTypesError = "";
+    try {
+      await h.call("memory_expand", { id: many.results[0].id, types: [] });
+    } catch (error) {
+      emptyTypesError = String(error?.message ?? error);
+    }
+    check("types 空数组给明确错误", emptyTypesError.includes("types 为空数组"), emptyTypesError);
 
     let targetsError = "";
     try {
@@ -339,6 +355,22 @@ async function testArgumentGuards() {
       targetsItemError = String(error?.message ?? error);
     }
     check("targets 元素非字符串给明确错误", targetsItemError.includes("每一项"), targetsItemError);
+    // 2026-12-07：非字符串 id/note 不再被 String() 折成 "undefined"/"[object Object]"。
+    const lesson = await h.call("memory_write", { kind: "lesson", key: "检验参数", summary: "检验参数" });
+    let noteError = "";
+    try {
+      await h.call("memory_test", { id: lesson.id, verdict: "held", note: { text: "x" } });
+    } catch (error) {
+      noteError = String(error?.message ?? error);
+    }
+    check("note 传对象给明确错误", noteError.includes("note 必须是字符串"), noteError);
+    let idError = "";
+    try {
+      await h.call("memory_test", { id: 123, verdict: "held", note: "x" });
+    } catch (error) {
+      idError = String(error?.message ?? error);
+    }
+    check("id 传非字符串给明确错误", idError.includes("id 必须是字符串"), idError);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

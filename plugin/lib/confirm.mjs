@@ -11,6 +11,8 @@ export const KIND_LABELS = {
   decision: "决策型",
   production: "产出型",
   divergence: "发散型",
+  continuation: "接着上一回合",
+  mixed: "不确定/混合",
 };
 
 /** 中文标签 → id（老日志里的聊天纠正写的是中文，新日志写 id）。 */

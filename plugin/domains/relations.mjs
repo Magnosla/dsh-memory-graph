@@ -162,6 +162,10 @@ export function createRelations({ ledger, recall }) {
       const depth = args.depth === undefined ? EXPAND_DEPTH_DEFAULT : args.depth;
       const limit = args.limit === undefined ? EXPAND_LIMIT_DEFAULT : args.limit;
       // 2026-12-03（M198）：types 的数组形状在 tools/relations.mjs 适配器已校验；这里不再重复。
+      // 2026-12-07：空数组没有合理用法（「只要这些」的口径下它是「什么都不要」），报错而不是当全选。
+      if (Array.isArray(args.types) && args.types.length === 0) {
+        throw new Error("memory_expand 的 types 为空数组；要全部类型就别传 types。");
+      }
       // 成员是否合法仍在这里查（适配器不认 LINK_TYPES）。
       const unknownTypes = Array.isArray(args.types)
         ? args.types.map(String).filter((x) => !LINK_TYPES.includes(x))
@@ -179,8 +183,8 @@ export function createRelations({ ledger, recall }) {
       const deadSeen = new Set();
       const rows = [];
       let hidden = 0;
-      // 死纤维默认不走，但它存在这件事不能因此消失：否则"没有关联"和
-      // "关联的另一端都归档了"在输出上长得一样。
+      // 死纤维默认不走、也不提示（2026-12-07 用户判定：提示它等于让归档/被取代失去意义）。
+      // deadHidden 仍计数，留给测试与 includeDead 路径；默认渲染里不出现。
       let deadHidden = 0;
       let frontier = [id];
       for (let hop = 1; hop <= depth; hop += 1) {

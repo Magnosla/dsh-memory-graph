@@ -361,6 +361,46 @@ function testFormatFoldNewlines() {
     expanded.includes("邻 居") && expanded.includes("摘 要") && !expanded.includes("凭\n据"),
     expanded.slice(0, 300),
   );
+  // 2026-12-07：死纤维默认完全静默（提示它等于让归档/被取代失去意义）；要看必须显式 includeDead。
+  const expandedWithDead = formatExpand({
+    node: { id: testId("m_root"), key: "根" },
+    depth: 1,
+    limit: 10,
+    filtered: false,
+    truncated: false,
+    deadHidden: 3,
+    nodes: [
+      {
+        id: testId("m_n"),
+        key: "邻居",
+        kind: "fact",
+        status: "active",
+        summary: "摘要",
+        hop: 1,
+        dir: "out",
+        via: testId("m_root"),
+        type: "related_to",
+        dead: false,
+      },
+    ],
+  });
+  check(
+    "formatExpand 有活邻居时静默不报死纤维",
+    !expandedWithDead.includes("另有") && !expandedWithDead.includes("已归档"),
+    expandedWithDead.slice(-200),
+  );
+  const emptyWithDead = formatExpand({
+    node: { id: testId("m_root"), key: "根" },
+    depth: 1,
+    limit: 10,
+    deadHidden: 2,
+    nodes: [],
+  });
+  check(
+    "formatExpand 零结果也不报死纤维",
+    !emptyWithDead.includes("另有") && !emptyWithDead.includes("已归档"),
+    emptyWithDead,
+  );
 }
 
 export const covers = ["tools/relations.mjs", "domains/relations.mjs", "lib/format.mjs", "lib/links.mjs"];

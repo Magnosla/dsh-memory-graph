@@ -59,6 +59,8 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
     if (state === undefined) {
       state = { turn: -1, step: -1, tools: new Set(), toolSteps: 0, diarySteps: 0 };
       steps.set(sessionId, state);
+      // 已知限制（2026-12-07 判不修）：这里没有 isActive 保护。同一进程累计超过 512 个会话时，
+      // 仍在用的老会话的步计数会被当期淘汰——只影响状态行读数（工具步归 0），不动记忆数据。
       prune(steps, MAP_MAX);
     }
     return state;
@@ -142,6 +144,8 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
     if (state === undefined || (state.searched !== true && state.touched.size === 0)) {
       throw new Error("本回合还没有召回或读过记忆，没有可申报的引用。");
     }
+    // 被取代/归档的块即使读过也不可申报：read 只对 active 记 touch（tools/read.mjs），
+    // 所以「读过也不可 cite」是判定，不是缺口。
     const seen = new Set([...state.recalled, ...state.touched]);
     const wanted = [];
     for (const raw of ids) {
@@ -237,6 +241,7 @@ export function createUsage({ ledger, now = () => new Date().toISOString() }) {
     counter.session += 1;
     counter.turn += 1;
     counts.set(sessionId, counter);
+    // 同上：超过 512 个会话后，活跃会话的「本次运行已落盘 N 条」可能被淘汰回 0；只影响读数。
     prune(counts, MAP_MAX);
   }
 

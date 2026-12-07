@@ -46,6 +46,13 @@ export function createTestTool({ defineTool, ledger, write }) {
     async execute(args) {
       return ledger.serial(async () => {
         ledger.requireLoaded();
+        // 2026-12-07：非字符串会被 String() 折成 "undefined"/"[object Object]"，错误话术会把人引向查库。
+        if (args.id !== undefined && typeof args.id !== "string") {
+          throw new Error(`memory_test 的 id 必须是字符串；收到 ${JSON.stringify(args.id)}。`);
+        }
+        if (args.note !== undefined && typeof args.note !== "string") {
+          throw new Error(`memory_test 的 note 必须是字符串；收到 ${JSON.stringify(args.note)}。`);
+        }
         return write.test(args);
       });
     },

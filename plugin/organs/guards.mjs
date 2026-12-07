@@ -6,9 +6,12 @@
 // 说明：实现留在 lib 是因为它们是无模块级状态的工厂；这里只按 face 的 needs 裁剪 sources，
 // 再调用 face 的 create。加守卫＝加一行 face，不再手写第二张 creators 表（D21 的“拿什么依赖”）。
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { GUARD_FACE } from "../lib/guard-face.mjs";
-import { workspaceRootOf } from "../lib/guard-path.mjs";
+import { isUnder, posixPath, workspaceRootOf } from "../lib/guard-path.mjs";
+import { treeHash } from "../lib/change-set.mjs";
+import { mutationInFlight } from "../lib/mutation-lock.mjs";
+import { collectCode } from "../lib/doc-refs.mjs";
 import { baselinePathOf, markerPathOf } from "../lib/state-read.mjs";
 import { timedOut, VERIFY_TIMEOUT_MS } from "../lib/verify/timeouts.mjs";
 
@@ -38,6 +41,16 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
   // 组合根一次备齐所有端口；每个守卫只拿 face 声明的 needs。
   const sources = {
     pluginDir,
+    // 2026-12-07：守卫不拿 pluginDir——树边界/树哈希/文档代码都折成谓词或派生值注入。
+    insidePluginTree: (target) => isUnder(pluginDir, target),
+    mutationInFlight: () => mutationInFlight(pluginDir),
+    currentTree: () => treeHash(pluginDir),
+    docCode: () => collectCode(pluginDir),
+    // 插件内相对路径：契约 refs 用的是这种形态；树外返回空串（守卫据此跳过）。
+    relOf: (abs) => {
+      const rel = posixPath(relative(pluginDir, String(abs ?? "")));
+      return rel === "" || rel.startsWith("..") ? "" : rel;
+    },
     workspaceRoot: root,
     graphPath,
     patchPath,

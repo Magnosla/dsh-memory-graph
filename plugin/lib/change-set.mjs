@@ -68,13 +68,31 @@ export function stableTreeHash(pluginDir) {
   return createHash("sha256").update(lines.join("\n")).digest("hex");
 }
 
+// 输入规则（2026-12-06）：一个文件「算什么级别、要不要重载」只在这里判一次。
+// 消费者是 classify 与 needsReload；runtime 是否真在闭包里仍由 import 图（runtimeFiles）算——
+// 表只写特例（patch=always、package=pkg、测试=never），不假装能表达闭包。
+export const INPUT_RULES = [
+  { name: "tests", match: (rel) => TEST_TOOLS.has(rel) || rel.startsWith("tests/"), level: "B", reload: "never" },
+  { name: "entry", match: (rel) => rel === "index.js" || rel === "client.js", level: "D", reload: "runtime" },
+  { name: "package", match: (rel) => rel === "package.json", level: "D", reload: "pkg" },
+  { name: "patch", match: (rel) => rel === PATCH_FILE, level: "A", reload: "always" },
+  { name: "code", match: (rel) => /\.(mjs|js)$/.test(rel), level: "C", reload: "runtime" },
+  { name: "default", match: () => true, level: "A", reload: "never" },
+];
+
+/** 一个相对路径命中的规则；`default` 兜底，永远有返回值。 */
+export function inputRuleOf(rel) {
+  const file = String(rel ?? "");
+  return INPUT_RULES.find((rule) => rule.match(file)) ?? INPUT_RULES[INPUT_RULES.length - 1];
+}
+
 export function classify(changed) {
   let level = "A";
   for (const file of changed) {
-    if (TEST_TOOLS.has(file) || file.startsWith("tests/")) return "B";
-    if (file === "index.js" || file === "client.js" || file === "package.json") return "D";
-    // 根脚本（gate/backup/migrate/…）是执行逻辑，不是文档：改它必须跑 selftest。
-    if (/\.(mjs|js)$/.test(file)) level = "C";
+    const rule = inputRuleOf(file);
+    // B/D 一旦出现就抬到最高；C 只记，A 不盖章（与旧实现逐条等价）。
+    if (rule.level === "B" || rule.level === "D") return rule.level;
+    if (rule.level === "C") level = "C";
   }
   return level;
 }
@@ -133,11 +151,13 @@ const LOADED_DIRS = ["lib/", "organs/", "tools/", "wire/"];
 
 /**
  * file 改了要不要 set_plugin 重载。
- * 传 runtime（runtimeFiles 的结果）时按闭包判；不传时退回按目录判（旧调用方兜底，会多报）。
- * package.json 不在闭包里：要不要重载看运行期字段（gate 用 pkgRuntimeFingerprint 比对），这里一律 false。
+ * 规则在 INPUT_RULES（2026-12-06 单源）：always=是、never=否、pkg=看运行期字段（gate 比指纹）、
+ * runtime=按 import 闭包判；不传 runtime 时退回按目录判（旧调用方兜底，会多报）。
  */
 export function needsReload(file, runtime) {
-  if (file === "package.json") return false;
+  const rule = inputRuleOf(file);
+  if (rule.reload === "always") return true;
+  if (rule.reload === "never" || rule.reload === "pkg") return false;
   if (runtime !== undefined) return runtime.has(file);
   return file === "index.js" || LOADED_DIRS.some((dir) => file.startsWith(dir));
 }

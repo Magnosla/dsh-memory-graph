@@ -14,7 +14,8 @@ import { KIND_LABELS, kindOf } from "../lib/confirm.mjs";
 import { appendText, readJson } from "../lib/text-io.mjs";
 import { FILE_CACHE_MS, MAP_MAX, evictOldest } from "../lib/limits.mjs";
 
-// 纠正标签只有「可映射到 KIND_LABELS」的四类；继续型是状态，不是可纠正类型。
+// 纠正标签是 KIND_LABELS 的六类（含继续型与混合型）；混合型记 corrected=unknown + mixed，
+// 因为它表达的是「判不了」，不是第五个协议类型。
 const CORRECTION_RE = new RegExp(`(${Object.values(KIND_LABELS).join("|")})`);
 const CORRECTION_ALL_RE = new RegExp(CORRECTION_RE.source, "g");
 
@@ -148,6 +149,7 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
       kind: result.kind,
       confidence: result.confidence,
       evidence: result.evidence,
+      ...(result.mixed === true ? { mixed: true } : {}),
     });
   }
 
@@ -163,8 +165,14 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
       kinds.set(id, item);
       prune(kinds, MAP_MAX);
     }
-    if (item.kind === "continuation") return withRulesNote("本轮：接着上一回合。");
-    if (item.kind === "unknown") return withRulesNote("本轮类型（机器）：未判定（无关键词）；按你的判断走。");
+    if (item.kind === "continuation") {
+      return withRulesNote("本轮：接着上一回合（类型不再重判；本回合仍要查一次）。");
+    }
+    if (item.kind === "unknown") {
+      // 2026-12-07：混合型是「判不了」，不是「没有关键词」——分开说，否则弃权看起来像漏判。
+      if (item.mixed === true) return withRulesNote("本轮：混合型（验证型与决策型同时命中）；按你的判断走。");
+      return withRulesNote("本轮类型（机器）：未判定（无关键词）；按你的判断走。");
+    }
     return withRulesNote(`本轮类型（机器）：${item.label}（依据：${item.evidence.join("、")}）；预算：${item.budget}。判错直接说。`);
   }
 
@@ -180,12 +188,26 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
     if (id.length === 0) return { kind: "unknown", label: "未判定", budget: "", evidence: [] };
     const item = kinds.get(id);
     if (item !== undefined) {
-      return { kind: item.kind, label: item.label, budget: item.budget, evidence: item.evidence, turn: item.turn };
+      return {
+        kind: item.kind,
+        label: item.mixed === true ? "混合型" : item.label,
+        budget: item.budget,
+        evidence: item.evidence,
+        turn: item.turn,
+        ...(item.mixed === true ? { mixed: true } : {}),
+      };
     }
     const value = String(text ?? "");
     if (value.trim().length === 0) return { kind: "unknown", label: "未判定", budget: "", evidence: [] };
     const result = safeClassify(value);
-    return { kind: result.kind, label: result.label, budget: result.budget, evidence: result.evidence, turn: 0 };
+    return {
+      kind: result.kind,
+      label: result.mixed === true ? "混合型" : result.label,
+      budget: result.budget,
+      evidence: result.evidence,
+      turn: 0,
+      ...(result.mixed === true ? { mixed: true } : {}),
+    };
   }
 
   return { observe, line, view, info, isContinuation, log, rules };

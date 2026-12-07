@@ -440,7 +440,7 @@ async function testAreaVisibility() {
 }
 
 async function testLimitFloor() {
-  // limit 是整数契约：2.5 过去会取到 3 条（Math.max 不取整），调用方以为拿的是 2。
+  // 2026-12-07：limit 与 expand/suggest 同口径——非整数硬拒，不再向下取整。
   const root = freshRoot("limit-floor");
   try {
     const h = makeHarness(root);
@@ -452,8 +452,17 @@ async function testLimitFloor() {
         provenance: "doc",
       });
     }
-    const found = await h.call("memory_search", { query: "共享检索词限流", limit: 2.5 });
-    check("limit 小数向下取整", found.results.length === 2, `实得 ${found.results.length}`);
+    let error = null;
+    try {
+      await h.call("memory_search", { query: "共享检索词限流", limit: 2.5 });
+    } catch (thrown) {
+      error = thrown;
+    }
+    check(
+      "limit 小数被拒（与 expand/suggest 同口径）",
+      error !== null && /整数/.test(String(error.message)),
+      String(error?.message ?? "没有报错"),
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -18,12 +18,11 @@ import { GATED_DIRS, HOST_WHITELIST, LAYERS, allowedImport, emptyLayers, factory
 import { GUARD_FACE } from "../../lib/guard-face.mjs";
 import { registryProblems } from "../../lib/set-registry.mjs";
 import { createGuards } from "../../organs/guards.mjs";
-import { PATCH_FILE } from "../../lib/paths.mjs";
 import { STATUSES } from "../../lib/node-tables.mjs";
 import { checkLog, insertRow, tableProblems } from "../../lib/changelog.mjs";
 import { createChangelogGuard } from "../../lib/changelog-guard.mjs";
 import { createDocGuard } from "../../lib/doc-guard.mjs";
-import { newestCodeMtime, staleCodeLine } from "../../lib/code-freshness.mjs";
+import { isInstanceFresh, newestCodeMtime, staleCodeLine } from "../../lib/code-freshness.mjs";
 import { packGaps, runtimeFiles } from "../../lib/change-set.mjs";
 import { latestLoggedVersion } from "../../lib/version-log.mjs";
 import { createDocSync, toolNamesInSource } from "../../lib/doc-sync.mjs";
@@ -512,26 +511,33 @@ async function testCodeFreshness() {
     writeFileSync(join(dir, "index.js"), "// x\n", "utf8");
     const newer = staleCodeLine({ pluginDir: dir, loadedAt: Date.now() - 60000 });
     check("代码比实例新时报未重载", newer.includes("未重载"), newer);
-    // 2026-11-25 改：重载改走 edit patch（实测），提示必须给出这条路，且不再点名 plugin_manager。
-    check("未重载提示给出重载办法", newer.includes("触发重组合") && newer.includes(PATCH_FILE), newer);
+    // 2026-12-06：不再教「改 patch 注释」——version-only 这么做也等不到新实例；改为重启/看 gate。
+    check("未重载提示给出重载办法", newer.includes("重启 DSH"), newer);
     check("未重载提示不点名旧入口", !newer.includes("plugin_manager"), newer);
     const older = staleCodeLine({ pluginDir: dir, loadedAt: Date.now() + 60000 });
     check("代码比实例旧时不报", older === "", older);
     check("能读到代码树的最新 mtime", newestCodeMtime(dir) > 0);
+    // 2026-12-07：gate 自动重载的空转判据（与 staleCodeLine 同源）——实例不旧于代码时不该判「未激活」。
+    check("实例新鲜：容差内的更新不算旧", isInstanceFresh({ loadedAt: 10_000, newest: 11_000 }) === true);
+    check("实例新鲜：超过容差算旧", isInstanceFresh({ loadedAt: 10_000, newest: 13_001 }) === false);
+    check("实例新鲜：loadedAt 缺失时保守算旧", isInstanceFresh({ loadedAt: Number.NaN, newest: 1 }) === false);
 
-    // 2026-12-05（6.3）：版本不同一律告警——回滚重跑 apply 会刷新 loadedAt，把 mtime 判据抹掉。
+    // 2026-12-06：版本不同但运行期文件没变 = 纯版本发布，不报警（重启后显示新版本即可）。
     const verDir = mkdtempSync(join(tmpdir(), "memory-fresh-ver-"));
     try {
       writeFileSync(join(verDir, "index.js"), "// x\n", "utf8");
       writeFileSync(join(verDir, "package.json"), JSON.stringify({ version: "9.9.9" }), "utf8");
-      const mismatch = staleCodeLine({ pluginDir: verDir, loadedAt: Date.now() + 60_000, instanceVersion: "1.0.0" });
+      const versionOnly = staleCodeLine({ pluginDir: verDir, loadedAt: Date.now() + 60_000, instanceVersion: "1.0.0" });
+      check("版本不同但文件没变：不告警", versionOnly === "", versionOnly);
+      // 版本不同 + 文件确实更新：仍要报，且带两个版本（6.3 的诊断价值）。
+      const mismatch = staleCodeLine({ pluginDir: verDir, loadedAt: Date.now() - 60_000, instanceVersion: "1.0.0" });
       check(
-        "版本不同一律告警（mtime 判据被抹掉也报）",
+        "版本不同且文件更新：告警并带上两个版本",
         mismatch.includes("9.9.9") && mismatch.includes("1.0.0"),
         mismatch,
       );
-      const same = staleCodeLine({ pluginDir: verDir, loadedAt: Date.now() + 60_000, instanceVersion: "9.9.9" });
-      check("版本相同且 mtime 不新时不报", same === "", same);
+      const same = staleCodeLine({ pluginDir: verDir, loadedAt: Date.now() - 60_000, instanceVersion: "9.9.9" });
+      check("版本相同且文件更新：普通告警", same.includes("磁盘代码比本实例新"), same);
     } finally {
       rmSync(verDir, { recursive: true, force: true });
     }
@@ -1290,7 +1296,7 @@ async function testPackCoverage() {
   check("包清单覆盖声明过的资源文件", absent.length === 0, absent.join("、"));
 }
 
-export const covers = ["*", "lib/guard-face.mjs", "lib/guard-path.mjs", "organs/guards.mjs", "lib/code-freshness.mjs", "lib/text-io.mjs", "lib/area-table.mjs", "lib/version-log.mjs", "lib/docs-backup.mjs", "lib/arch-projection.mjs", "lib/layers.mjs", "lib/limits.mjs", "lib/changelog.mjs", "lib/changelog-guard.mjs", "arch-report.mjs", "changelog.mjs"];
+export const covers = ["*", "lib/guard-face.mjs", "lib/guard-path.mjs", "organs/guards.mjs", "lib/code-freshness.mjs", "lib/text-io.mjs", "lib/area-table.mjs", "lib/version-log.mjs", "lib/docs-backup.mjs", "lib/arch-projection.mjs", "lib/layers.mjs", "lib/limits.mjs", "lib/changelog.mjs", "lib/changelog-guard.mjs", "lib/dup-call-guard.mjs", "arch-report.mjs", "changelog.mjs"];
 
 // 工具面：lib/tool-face.mjs 与 tools/*.mjs 必须双向一致。
 // 这是"工具名"的静态断言：漏登记一行，工具的注册/文档/门名单会在三处各错一次（2026-11-30 之前）。
@@ -1446,6 +1452,11 @@ async function testGuardDepsProbe() {
     docsRoot: join(PLUGIN, "..", ".."),
     docsDir: join(PLUGIN, ".."),
     changelogPath: join(PLUGIN, "..", "变更记录.md"),
+    insidePluginTree: () => false,
+    mutationInFlight: () => ({ active: false, lock: null }),
+    currentTree: () => ({}),
+    docCode: () => [],
+    relOf: (abs) => String(abs ?? ""),
   };
   const problems = [];
   for (const entry of GUARD_FACE) {
@@ -1783,6 +1794,52 @@ async function testSkipAccounting() {
   check("跳过不增加通过数", after === before, `passed ${before}→${after}`);
 }
 
+async function testDupCallGuard() {
+  // 双击确认：未声明的新调用先拒；同内容 5 分钟内重发放行；超窗重新拒；已声明/树外直接放行。
+  const { createDupCallGuard } = await import("../../lib/dup-call-guard.mjs");
+  let now = 0;
+  const relOf = (abs) => {
+    const text = String(abs ?? "").replace(/\\/g, "/");
+    if (text.endsWith("lib/other.mjs")) return "lib/other.mjs";
+    if (text.endsWith("index.js")) return "index.js";
+    return "";
+  };
+  const guard = createDupCallGuard({ workspaceRoot: "C:\\ws", relOf, now: () => now });
+  const exec = {
+    name: "write",
+    arguments: { file_path: "C:\\ws\\plugin\\lib\\other.mjs", content: "const id = sessionIdOf(agent);\n" },
+  };
+  const first = guard(exec);
+  check("dup-call：未声明的新调用先拒", typeof first === "string" && first.includes("等价用途警告"), first ?? "");
+  now = 1000;
+  const second = guard(exec);
+  check("dup-call：同内容 5 分钟内重发放行", second === undefined, second ?? "");
+  now = 1000 + 6 * 60 * 1000;
+  const third = guard(exec);
+  check("dup-call：超窗后重新拒", typeof third === "string", third ?? "");
+  const declared = guard({
+    name: "write",
+    arguments: { file_path: "C:\\ws\\plugin\\index.js", content: "const id = sessionIdOf(agent);\n" },
+  });
+  check("dup-call：已声明的文件直接放行", declared === undefined, declared ?? "");
+  const outside = guard({
+    name: "write",
+    arguments: { file_path: "C:\\ws\\docs\\a.md", content: "const id = sessionIdOf(agent);\n" },
+  });
+  check("dup-call：插件树外不管", outside === undefined, outside ?? "");
+  const existingGuard = createDupCallGuard({
+    workspaceRoot: "C:\\ws",
+    relOf: (abs) => (String(abs).replace(/\\/g, "/").endsWith("lib/existing.mjs") ? "lib/existing.mjs" : ""),
+    now: () => now,
+    read: () => "const id = sessionIdOf(agent);\n",
+  });
+  const existing = existingGuard({
+    name: "write",
+    arguments: { file_path: "C:\\ws\\plugin\\lib\\existing.mjs", content: "const id = sessionIdOf(agent);\n" },
+  });
+  check("dup-call：旧内容已有同调用不拦", existing === undefined, existing ?? "");
+}
+
 export async function run() {
   await runEach([
     ["testIsUnder", testIsUnder],
@@ -1798,6 +1855,7 @@ export async function run() {
     ["testGuardFace", testGuardFace],
     ["testGuardDepsProbe", testGuardDepsProbe],
     ["testGuardHostRootMatrix", testGuardHostRootMatrix],
+    ["testDupCallGuard", testDupCallGuard],
     ["testNumberSources", testNumberSources],
     ["testPathSources", testPathSources],
     ["testStatusSource", testStatusSource],

@@ -8,13 +8,14 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
 
-    // 四个类型的颜色（续做不是类型，只用于徽标显示）：都在白底上过 4.5:1。
+    // 六个选项的颜色（续做/混合不是协议类型，只用于徽标与判错菜单）：都在白底上过 4.5:1。
     const KIND_META = {
       verification: { label: '验证型', color: '#2563eb' },
       decision: { label: '决策型', color: '#b45309' },
       production: { label: '产出型', color: '#15803d' },
       divergence: { label: '发散型', color: '#7c3aed' },
       continuation: { label: '接着上一回合', color: '#0e7490' },
+      mixed: { label: '不确定/混合', color: '#64748b' },
       unknown: { label: '未判定', color: '#64748b' },
     };
 
@@ -35,13 +36,31 @@ window.__ModuleLoader__.load({
     }
     function badgeLabel(info) {
       const manual = info && info.manual ? info.manual.kind : null;
-      const meta = KIND_META[manual] ?? KIND_META[info && info.kind] ?? KIND_META.unknown;
+      // 混合型在投影里 kind 仍是 unknown，靠 mixed 标记换标签（2026-12-07）。
+      const machineMeta = info && info.mixed === true ? KIND_META.mixed : KIND_META[info && info.kind];
+      const meta = (manual ? KIND_META[manual] : machineMeta) ?? KIND_META.unknown;
       return manual ? `已确认：${meta.label}` : `本轮：${meta.label}`;
     }
 
     // 纯函数：与 selftest 共用；命令通道的形态与判错按钮一致（sessionId, line, []）。
     function reviewArgs(sessionId) {
       return [sessionId, '/memory-review', []];
+    }
+
+    // 命令通道返回 CommandExecution = { commandId, result: CommandResult }（Host Inspect 实证）；
+    // result.kind 是 success | error，undefined 表示没到宿主（admission miss）。
+    // 2026-12-07：旧代码判 execution.error / execution.ok 两个不存在的字段，失败会被当成功显示。
+    function commandOutcome(execution) {
+      if (!execution || typeof execution !== 'object') {
+        return { ok: false, text: '命令未到达宿主' };
+      }
+      // 宿主契约是 { commandId, result }，但客户端 remote 层可能已把 result 解包到顶层。
+      // 两种形状都认（2026-12-07 实测：按钮实际登记成功，界面却报「未登记：命令未执行」）。
+      const result = execution.result ?? execution;
+      if (!result || result.kind !== 'success') {
+        return { ok: false, text: String((result && result.text) || '命令未执行') };
+      }
+      return { ok: true, text: String(result.text ?? '') };
     }
 
     // 「回顾」按钮：只登记一条请求，不起回合；下一回合开头由回顾子代理处理。
@@ -59,9 +78,9 @@ window.__ModuleLoader__.load({
         }
         remoteApi(...reviewArgs(sessionId), new AbortController().signal)
           .then((execution) => {
-            const error = execution && execution.error;
-            if (!execution || error || execution.ok === false) {
-              setState(`未登记：${(error && error.code) || '命令未执行'}`);
+            const outcome = commandOutcome(execution);
+            if (!outcome.ok) {
+              setState(`未登记：${outcome.text}`);
               return;
             }
             setState('已登记：下回合开头审阅');
@@ -147,12 +166,10 @@ window.__ModuleLoader__.load({
         }
         remoteApi(...confirmArgs(sessionId, kind), new AbortController().signal)
           .then((execution) => {
-            // 返回值没有稳定的 result 字段：undefined 是「没到宿主」（admission miss），
-            // 有 error/ok:false 是网关拒绝；其余都视为已执行（日志里由宿主自己写）。
-            const error = execution && execution.error;
-            if (!execution || error || execution.ok === false) {
-              const code = (error && error.code) || (execution ? '命令未执行' : '命令未到达宿主');
-              setFailure(`请改用 ${command} 提交；${code}`);
+            // 2026-12-07：按宿主契约判 result.kind；undefined 是「没到宿主」（admission miss）。
+            const outcome = commandOutcome(execution);
+            if (!outcome.ok) {
+              setFailure(`请改用 ${command} 提交；${outcome.text}`);
               return;
             }
             // 不写本地状态：徽标只认宿主回传的 manual；写完强制刷新投影让它出现。
@@ -242,8 +259,8 @@ window.__ModuleLoader__.load({
       }
       if (!open) return box([badge]);
 
-      // 续做不是可纠正的类型：菜单只放四类。
-      const choices = Object.entries(KIND_META).filter(([kind]) => kind !== 'unknown' && kind !== 'continuation');
+      // 2026-12-07：续做与「不确定/混合」都进菜单——判不了要能说得出，而不是被逼着选一个。
+      const choices = Object.entries(KIND_META).filter(([kind]) => kind !== 'unknown');
       const menu = h(
         'div',
         { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4, alignSelf: 'flex-start' } },
@@ -273,7 +290,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'remote.commands'],
       // selftest 用：只暴露两段纯判断，不是新的运行面。
-      _test: { confirmArgs, badgeLabel, reviewArgs },
+      _test: { confirmArgs, badgeLabel, reviewArgs, commandOutcome },
       apply(ctx) {
         // 在 apply（本插件 ctx，带 remote.commands inject）里取出并绑定 execute；
         // 组件只调这个函数，避免运行期再触碰被守卫的 remote.commands 属性。

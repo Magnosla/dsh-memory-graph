@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check, PLUGIN } from "../harness.mjs";
 import { classify, coverageLine, createGate, failureLines, runSelftestStep, treeHash, writeFailureDigest } from "../../gate.mjs";
-import { gatedFiles, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles } from "../../lib/change-set.mjs";
+import { gatedFiles, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles, stableTreeHash } from "../../lib/change-set.mjs";
 import { PATCH_FILE } from "../../lib/paths.mjs";
 import { upgradePlan } from "../../lib/upgrade.mjs";
 import { clearMarker, hasMarker, readBaseline, setMarker, writeBaseline } from "../../immunity/state.mjs";
 import { createBackupGuard } from "../../lib/backup-guard.mjs";
+import { isUnder } from "../../lib/guard-path.mjs";
 import { duplicateMutationIds, expectProblems } from "../../lib/verify/expects.mjs";
 import { judgeAlive } from "../../lib/verify/judge.mjs";
 import { MUTATION_TIMEOUT_MS, SELFTEST_TIMEOUT_MS, timedOut } from "../../lib/verify/timeouts.mjs";
@@ -16,8 +17,9 @@ import { logicChanged, reloadDecision } from "../../lib/gate-steps.mjs";
 import { FULL, decide } from "../../lib/verify/plan.mjs";
 import { expectNameProblems } from "../../lib/gate-report.mjs";
 import { protocolAuthority } from "../../lib/inject.mjs";
+import { failureLine } from "../../lib/reload-monitor.mjs";
 
-export const covers = ["gate.mjs", "lib/gate-report.mjs", "lib/gate-steps.mjs", "lib/upgrade.mjs", "immunity/state.mjs", "lib/verify/expects.mjs", "lib/verify/timeouts.mjs"];
+export const covers = ["gate.mjs", "lib/gate-report.mjs", "lib/gate-steps.mjs", "lib/upgrade.mjs", "lib/reload-monitor.mjs", "organs/reload-monitor.mjs", "immunity/state.mjs", "lib/verify/expects.mjs", "lib/verify/timeouts.mjs"];
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "memory-gate-"));
@@ -35,6 +37,26 @@ function fixture() {
 }
 
 export async function run() {
+  // 2026-12-07：测试期树哈希守卫（selftest 用它判断「测试跑的时候有人改文件」）。
+  {
+    const dir = fixture();
+    try {
+      const before = stableTreeHash(dir);
+      writeFileSync(join(dir, "lib", "a.mjs"), "export const x = 2;\n", "utf8");
+      const after = stableTreeHash(dir);
+      check("测试期树哈希：改文件后必须变", before !== after, `${before}/${after}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  // 2026-12-07：重载失败标记的健康行话术（纯函数）：带时间与去哪看。
+  const failureText = failureLine({ at: "2026-12-07T11:01:49.319Z", by: "gate" });
+  check(
+    "重载失败话术带时间与去向",
+    /上次重载未激活（\d{2}:\d{2}:\d{2}，gate）/.test(failureText) && failureText.includes("hmr-events.jsonl"),
+    failureText,
+  );
+  check("没有失败标记时健康行不加话", failureLine(null) === "" && failureLine({}) === "", failureLine({}));
   // 2026-12-02（C-9）：表解析原先没有哨兵，格式一漂移就解析出 0 条、这道闸静默变绿。
   {
     const sentinelDir = mkdtempSync(join(tmpdir(), "expect-sentinel-"));
@@ -124,6 +146,13 @@ export async function run() {
   check("client.js 需要刷新页面", needsPageRefresh("client.js") === true && needsReload("client.js") === false, "");
   // 2026-12-05（低19）：补丁文件进 hash 输入（改 patch 不再报「0 改动」）；图标也要刷新页面。
   check("cordis.patch.yml 进改动集", gatedFiles(PLUGIN).includes(PATCH_FILE), "");
+  // 2026-12-06：看见不够——改 patch 必须触发重载（加载期输入，不在 import 闭包里）。
+  check("cordis.patch.yml 改动要重载（加载期输入）", needsReload(PATCH_FILE) === true, "");
+  check(
+    "重载判定：只改 patch 也要重载",
+    reloadDecision({ changed: [PATCH_FILE], baseline: null, pkgNow: null, runtime: new Set() }).reload === true,
+    "",
+  );
   check("icon.svg 需要刷新页面", needsPageRefresh("icon.svg") === true && needsReload("icon.svg") === false, "");
   // 默认链路不跑变异，但 expect 写错名（或断言被改名）必须当场红：静态核名的纯函数。
   check(
@@ -396,7 +425,7 @@ export async function run() {
     const snapshotCalls = [];
     const backupAfter = createBackupGuard({
       markerPath: join(dir, ".gate-marker"),
-      pluginDir: dir,
+      insidePluginTree: (t) => isUnder(dir, t),
       workspaceRoot: dir,
       backupsDir: join(dir, "backups"),
       snapshotFn: () => {

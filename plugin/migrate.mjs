@@ -323,17 +323,25 @@ if (existsSync(eventsPath)) {
   copyFileSync(eventsPath, join(root, `events.pre-migrate-${stamp}.jsonl`));
 }
 
-writeTextAtomicChecked(
-  graphPath,
-  serializeGraph(
-    {
-      nodes: [...nodes.values()],
-      areas: { defs: Object.fromEntries(areaDefs), removed: [...areaRemoved] },
-      savedAt: new Date().toISOString(),
-    },
-    // 写出口必须严：迁移是唯一能批量造坏数据的路径（2026-12-02）。
-    { strict: true },
-  ),
-  fileSha(graphPath),
-);
+try {
+  writeTextAtomicChecked(
+    graphPath,
+    serializeGraph(
+      {
+        nodes: [...nodes.values()],
+        areas: { defs: Object.fromEntries(areaDefs), removed: [...areaRemoved] },
+        savedAt: new Date().toISOString(),
+      },
+      // 写出口必须严：迁移是唯一能批量造坏数据的路径（2026-12-02）。
+      { strict: true },
+    ),
+    fileSha(graphPath),
+  );
+} catch (error) {
+  // 2026-12-07：STALE_FILE 用一句话说清，不甩堆栈。
+  console.error(
+    `\n没写 graph.json：${error?.code === "STALE_FILE" ? "图在你读入之后变过，重跑一次 --apply" : String(error?.message ?? error)}`,
+  );
+  process.exit(1);
+}
 console.log(`\n已写出 ${graphPath}（${nodes.size} 个节点）。events.jsonl 未改动。`);

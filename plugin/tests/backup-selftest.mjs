@@ -47,6 +47,21 @@ check(
   plan.remove.join(",") === "20261108-090000,20261108-100000",
   JSON.stringify(plan.remove),
 );
+// 2026-12-07：时钟回拨时新批名字排在旧批之前——protect 的那批不能被自己的 prune 删掉。
+const protectedPlan = planPrune(
+  ["20261108-100000", "20261108-110000", "20261108-120000", "20261108-090000"],
+  "20261108-090000",
+);
+check(
+  "protect 的批次留在保留位",
+  protectedPlan.keep.includes("20261108-090000") && protectedPlan.keep.length === 2,
+  JSON.stringify(protectedPlan),
+);
+check(
+  "protect 换掉的是最旧的非受保护批",
+  !protectedPlan.remove.includes("20261108-090000") && protectedPlan.remove.includes("20261108-100000"),
+  JSON.stringify(protectedPlan.remove),
+);
 
 // ② 快照是整棵树；三次快照后收敛到两批
 {

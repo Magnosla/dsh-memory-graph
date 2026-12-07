@@ -1,14 +1,17 @@
 // 结构守卫：导入白名单、schema 形状、空参数必报错、头注释依赖对账。
 // 这三条以前只在手册 §3 的散文里；现在由测试盯着，谁回退谁红。
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { check, errorHint, freshRoot, makeHarness, PLUGIN } from "../harness.mjs";
 import { isAllowedImport, sanitize } from "../../lib/policy-scan.mjs";
 import { GATED_DIRS, libWriteProblems } from "../../lib/layers.mjs";
 import { createLedger } from "../../organs/ledger.mjs";
 import { createAreas } from "../../organs/areas.mjs";
-import { checkContracts } from "../contracts-check.mjs";
-import { OUTPUTS } from "../../lib/contracts.mjs";
+import { checkContracts, workspaceRootViolations } from "../contracts-check.mjs";
+import { callSiteProblems } from "../../lib/call-sites.mjs";
+import { AUTHORITIES, KINDS, OUTPUTS, SHAPES } from "../../lib/contracts.mjs";
+import { SMOKES } from "../contract-smoke.mjs";
+import { profilePatchPath } from "../../lib/paths.mjs";
 import { createBackupGuard, NEEDS } from "../../lib/backup-guard.mjs";
 import { NEEDS as WRITE_NEEDS } from "../../lib/write-guard.mjs";
 import { NEEDS as DOC_NEEDS } from "../../lib/doc-guard.mjs";
@@ -16,7 +19,7 @@ import { NEEDS as CHANGELOG_NEEDS } from "../../lib/changelog-guard.mjs";
 import { NEEDS as DOCS_NEEDS } from "../../lib/docs-backup.mjs";
 
 // covers-gap 不认 "*"（2026-12-04 已核），新文件必须点名——否则"全树静态检查"只是没分类。
-export const covers = ["*", "lib/contracts.mjs", "lib/scope.mjs"];
+export const covers = ["*", "lib/contracts.mjs", "lib/scope.mjs", "lib/call-sites.mjs"];
 
 function walk(dir, prefix) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -204,8 +207,8 @@ export async function run() {
       "",
     );
 
-    // data 边：workspace.root 一条纵向样板。四种红各一条 + 真实基线绿 + Proxy 实读。
-    // 声明图在 lib/contracts.mjs；消费者声明 NEEDS 与工厂同文件；实际读取由 Proxy 记录。
+    // data 边：声明图在 lib/contracts.mjs；扫描面 = 每行 refs 的文件 + 声明 NEEDS 的五个守卫。
+    // 不再手挑第二个清单——refs 就是声明面；调用点与 refs 的对账在 call-sites 里做。
     const sourceOf = (rel) => readFileSync(join(PLUGIN, rel), "utf8");
     const consumers = [
       ["lib/backup-guard.mjs", NEEDS],
@@ -214,45 +217,147 @@ export async function run() {
       ["lib/changelog-guard.mjs", CHANGELOG_NEEDS],
       ["lib/docs-backup.mjs", DOCS_NEEDS],
     ];
-    const realModules = [
-      { file: "organs/guards.mjs", source: sourceOf("organs/guards.mjs") },
-      ...consumers.map(([file, needs]) => ({
-        file,
-        source: sourceOf(file),
-        needs,
-        reads: needs.map((need) => need.key),
-      })),
-      // 会话 id 的消费者：只扫 forbid（它们调 sessionIdOf，不是端口读取）。
-      ...["lib/recall-gate.mjs", "lib/pwsh-guard.mjs", "lib/reload-guard.mjs"].map((file) => ({
-        file,
-        source: sourceOf(file),
-      })),
-      // scope 的消费者：只扫 forbid（它们调 scopeKeyOf）。
-      ...["domains/intake.mjs", "domains/recall.mjs"].map((file) => ({
-        file,
-        source: sourceOf(file),
-      })),
-    ];
-    const base = { outputs: OUTPUTS, modules: realModules };
+    const allSources = productionFiles().map((abs) => ({
+      file: abs.slice(PLUGIN.length + 1).split("\\").join("/"),
+      source: readFileSync(abs, "utf8"),
+    }));
+    // 2026-12-07：forbid 扫全树（声明面 lib/contracts.mjs 除外——表里写着 forbid 的正文，扫它等于自指）；
+    // needs/reads 仍只挂在五个守卫上。
+    const allModulesByFile = new Map(
+      allSources.filter((item) => item.file !== "lib/contracts.mjs").map((item) => [item.file, item]),
+    );
+    for (const [file, needs] of consumers) {
+      const prev = allModulesByFile.get(file) ?? { file, source: sourceOf(file) };
+      allModulesByFile.set(file, { ...prev, needs, reads: needs.map((need) => need.key) });
+    }
+    const allModules = [...allModulesByFile.values()];
+    const realModules = allModules;
+    // 根 CLI 不在 modules 里：给它们一份 sources，消费者接线在 checkContracts 里核（2026-12-06）。
+    const sources = {
+      "gate.mjs": sourceOf("gate.mjs"),
+      "reload.mjs": sourceOf("reload.mjs"),
+      "check-injection.mjs": sourceOf("check-injection.mjs"),
+      "index.js": sourceOf("index.js"),
+      "graph-stats.mjs": sourceOf("graph-stats.mjs"),
+      "diary.mjs": sourceOf("diary.mjs"),
+      "lib/gate-steps.mjs": sourceOf("lib/gate-steps.mjs"),
+    };
+    const base = { outputs: OUTPUTS, modules: allModules, sources, shapes: SHAPES, authorities: AUTHORITIES, kinds: KINDS };
     const baseProblems = checkContracts(base);
     check("契约图：workspace.root 基线绿", baseProblems.length === 0, baseProblems.join("；"));
     check(
-      "契约图：12 行已登记，0 行待接线",
-      Object.keys(OUTPUTS).length === 12 &&
-        Object.values(OUTPUTS).filter((def) => def.status === "planned").length === 0,
-      `总 ${Object.keys(OUTPUTS).length} / 待 ${Object.values(OUTPUTS).filter((def) => def.status === "planned").length}`,
+      "契约图：forbid 扫全树（声明面除外）",
+      allModules.length === productionFiles().length - 1,
+      `${allModules.length} vs ${productionFiles().length - 1}`,
     );
-    const formerlyPlanned = ["path.canon", "key.normalized", "write.text", "limits.page", "registries"];
+    check("契约图：13 行已登记", Object.keys(OUTPUTS).length === 13, String(Object.keys(OUTPUTS).length));
+    // 2026-12-07：调用点投影与 refs 对账——漏声明、过期声明都红。
+    const callProblems = callSiteProblems(OUTPUTS, allSources);
+    check("契约图：调用点都已声明", callProblems.length === 0, callProblems.join("；"));
+    const undeclaredCaller = callSiteProblems({ "session.id": { ...OUTPUTS["session.id"], refs: [] } }, allSources);
     check(
-      "契约图：原先 planned 的 5 行都 enforced",
-      formerlyPlanned.every((id) => OUTPUTS[id]?.status === "enforced"),
-      formerlyPlanned.filter((id) => OUTPUTS[id]?.status !== "enforced").join("、"),
+      "契约图：未声明的调用点会被点出",
+      undeclaredCaller.some((item) => item.includes("未在 refs 声明")),
+      undeclaredCaller.join("；"),
     );
+    const staleRef = callSiteProblems(
+      {
+        "session.id": {
+          ...OUTPUTS["session.id"],
+          refs: [...OUTPUTS["session.id"].refs, { file: "lib/limitless.mjs", what: "过期条目" }],
+        },
+      },
+      allSources,
+    );
+    check("契约图：过期 refs 会被点出", staleRef.some((item) => item.includes("声明过期")), staleRef.join("；"));
+    // 2026-12-06：形状/归属/kind 是白名单（不是黑名单）——表里出现未登记的词汇就该红。
+    const vocabProblems = checkContracts({ outputs: OUTPUTS, modules: [], sources, shapes: SHAPES, authorities: AUTHORITIES, kinds: KINDS })
+      .filter((item) => item.includes("白名单") || item.includes("KINDS"));
+    check("契约图：表里的形状/归属/kind 都在白名单", vocabProblems.length === 0, vocabProblems.join("；"));
+    const vocabBogus = checkContracts({
+      outputs: { ...OUTPUTS, bogus: { shape: "abs-path/v9", authority: "nobody", kind: "weird", producer: "lib/paths.mjs" } },
+      modules: [],
+      sources,
+      shapes: SHAPES,
+      authorities: AUTHORITIES,
+      kinds: KINDS,
+    }).filter((item) => item.includes("白名单"));
+    check("契约图：白名单拦截拼错/未登记", vocabBogus.length === 2, vocabBogus.join("；"));
+    const kindBogus = checkContracts({
+      outputs: { ...OUTPUTS, "profile.patch": { ...OUTPUTS["profile.patch"], kind: "weird" } },
+      modules: [],
+      sources,
+      shapes: SHAPES,
+      authorities: AUTHORITIES,
+      kinds: KINDS,
+    }).filter((item) => item.includes("KINDS"));
+    check("契约图：kind 必须在白名单", kindBogus.length === 1, kindBogus.join("；"));
     check(
       "契约图：五处消费者声明同形",
       consumers.every(([, needs]) => needs.every((need) => OUTPUTS[need.id]?.shape === need.shape)),
       consumers.map(([file]) => file).join("、"),
     );
+    // 2026-12-06：登记了 refs 就必须核到「真的接上」；空数组、核不到、没调用都红。
+    const consumerProblems = baseProblems.filter(
+      (item) => item.includes("consumers") || item.includes("消费者") || item.includes("接上"),
+    );
+    check("契约图：消费者都真的接上", consumerProblems.length === 0, consumerProblems.join("；"));
+    const emptyConsumers = checkContracts({
+      outputs: { ...OUTPUTS, "profile.patch": { ...OUTPUTS["profile.patch"], refs: [] } },
+      modules: [],
+      sources,
+      shapes: SHAPES,
+      authorities: AUTHORITIES,
+      kinds: KINDS,
+    });
+    check("契约图：空 refs（消费者）被拒", emptyConsumers.some((item) => item.includes("refs")), emptyConsumers.join("；"));
+    const missingConsumer = checkContracts({
+      outputs: { ...OUTPUTS, "profile.patch": { ...OUTPUTS["profile.patch"], refs: [{ file: "nope.mjs", what: "x" }] } },
+      modules: [],
+      sources,
+      shapes: SHAPES,
+      authorities: AUTHORITIES,
+    });
+    check("契约图：核不到消费者就红", missingConsumer.some((item) => item.includes("核不了接线")), missingConsumer.join("；"));
+    // import 不是推导：只 import 常量不算第二生产者；裸用才算（2026-12-06）。
+    const importOnly = checkContracts({
+      outputs: OUTPUTS,
+      modules: [{ file: "lib/other.mjs", source: "import { sessionIdOf } from '../lib/host-text.mjs';\n" }],
+      sources,
+      shapes: SHAPES,
+      authorities: AUTHORITIES,
+    });
+    check("契约图：import 不算自己推导", !importOnly.some((item) => item.includes("自己推导")), importOnly.join("；"));
+    const rawUse = checkContracts({
+      outputs: OUTPUTS,
+      modules: [{ file: "lib/other.mjs", source: "const s = agent?.session?.id;\n" }],
+      sources,
+      shapes: SHAPES,
+      authorities: AUTHORITIES,
+    });
+    check("契约图：裸用仍被抓", rawUse.some((item) => item.includes("自己推导")), rawUse.join("；"));
+    check(
+      "契约图：profile.patch 的 CLI 生产者返回绝对路径",
+      isAbsolute(profilePatchPath({ DSH_PROFILE_DIR: process.cwd() })) && profilePatchPath({}) === "",
+      String(profilePatchPath({ DSH_PROFILE_DIR: process.cwd() })),
+    );
+    // 2026-12-06：契约冒烟——登记的输出必须真的产出那个形状（每行一条 probe）。
+    const smokeIds = new Set(SMOKES.map((item) => item.id));
+    check(
+      "契约冒烟：每行都有 probe",
+      SMOKES.length === Object.keys(OUTPUTS).length && Object.keys(OUTPUTS).every((id) => smokeIds.has(id)),
+      `${SMOKES.length}/${Object.keys(OUTPUTS).length}`,
+    );
+    for (const { id, probe } of SMOKES) {
+      let ok = false;
+      let detail = "";
+      try {
+        ok = probe() === true;
+      } catch (error) {
+        detail = String(error?.message ?? error);
+      }
+      check(`契约冒烟：${id}`, ok, detail);
+    }
 
     // 2026-12-05 收口：契约表只剩 data 边的消费面；这五条是 all-text 侧的唯一性，
     // 扫全部生产文件（不只 realModules），新文件抄一份旧写法也会红。
@@ -265,6 +370,30 @@ export async function run() {
         .filter(({ file }) => pattern.test(withoutComments(readFileSync(file, "utf8"))))
         .map(({ rel }) => rel);
     };
+
+    // 2026-12-07：数据根提示文件（memory-root.json）只许 lib/paths.mjs 按名读写；别处出现即算第二来源。
+    const hintOffenders = offendersOf(/memory-root\.json|ROOT_HINT_FILE/, ["lib/paths.mjs", "lib/contracts.mjs"]);
+    check("提示文件只在 paths 一处", hintOffenders.length === 0, hintOffenders.slice(0, 5).join("、"));
+    check("提示文件检查能抓住别处读取", /memory-root\.json/.test('const p = "memory-root.json";'), "");
+
+    // 2026-12-06：workspaceRootOf 的调用点白名单——器官绕过宿主根直接调它算自己推导。
+    const wsCallers = workspaceRootViolations(
+      productionFiles().map((file) => ({ file: relOf(file), source: readFileSync(file, "utf8") })),
+    );
+    check("契约图：workspaceRootOf 只许两处调用", wsCallers.length === 0, wsCallers.slice(0, 5).join("、"));
+    check(
+      "契约图：调用点白名单放行定义与 guards",
+      workspaceRootViolations([
+        { file: "lib/guard-path.mjs", source: "export function workspaceRootOf(p) {}" },
+        { file: "organs/guards.mjs", source: "const r = workspaceRootOf(pluginDir);" },
+      ]).length === 0,
+      "",
+    );
+    check(
+      "契约图：别处调 workspaceRootOf 被点出",
+      workspaceRootViolations([{ file: "organs/other.mjs", source: "const r = workspaceRootOf(pluginDir);" }]).length === 1,
+      "",
+    );
 
     const pathOffenders = offendersOf(/\.replace\(\/\\\\\/g/, "lib/guard-path.mjs");
     check("路径分隔符归一只有 guard-path 一处", pathOffenders.length === 0, pathOffenders.slice(0, 5).join("、"));
@@ -353,22 +482,14 @@ export async function run() {
       [...reads].join(","),
     );
 
-    const second = checkContracts({
-      ...base,
-      modules: [...realModules, { file: "lib/other.mjs", source: "", provides: [{ id: "workspace.root" }] }],
-    });
-    check("契约图：抓第二生产者", second.some((item) => item.includes("第二生产者")), second.join("；"));
-
     const raw = checkContracts({
       ...base,
-      modules: [...realModules, { file: "lib/other.mjs", source: "const r = workspaceRootOf(pluginDir);" }],
+      modules: [...realModules, { file: "lib/other.mjs", source: "const s = agent?.session?.id;" }],
     });
     check("契约图：抓原始推导", raw.some((item) => item.includes("自己推导")), raw.join("；"));
 
-    const missing = checkContracts({
-      ...base,
-      modules: [realModules[0], { ...realModules[1], reads: [] }],
-    });
+    const needsModule = { file: consumers[0][0], source: sourceOf(consumers[0][0]), needs: consumers[0][1], reads: [] };
+    const missing = checkContracts({ ...base, modules: [needsModule] });
     check("契约图：抓漏接", missing.some((item) => item.includes("漏接")), missing.join("；"));
 
     const bumped = {

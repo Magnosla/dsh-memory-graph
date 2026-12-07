@@ -19,8 +19,10 @@ import { spawnSync } from "node:child_process";
 import { readBytes, readText, writeText } from "./lib/text-io.mjs";
 import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { planReload, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
-import { MEMORY_DIR, PATCH_FILE } from "./lib/paths.mjs";
-import { activationFailureLine, waitForActivation } from "./lib/load-state.mjs";
+import { MEMORY_DIR, PATCH_FILE, profilePatchPath } from "./lib/paths.mjs";
+import { activationFailureLine, readLoadState, waitForActivation } from "./lib/load-state.mjs";
+import { isInstanceFresh, newestCodeMtime } from "./lib/code-freshness.mjs";
+import { createReloadMonitor } from "./organs/reload-monitor.mjs";
 import { latestLoggedDate, latestLoggedVersion } from "./lib/version-log.mjs";
 import { localStamp } from "./lib/stamp.mjs";
 import { captureEntrySurface, hashSurface } from "./lib/entry-surface.mjs";
@@ -355,35 +357,93 @@ export function createGate({
  * 返回 { note, reloaded }：reloaded 为真时，调用方还要单独打印重载窗口的读法
  * （lib/reload.mjs 的 RELOAD_WINDOW_NOTE）——那句是预测，不是汇报，别并进总结行。
  */
-async function autoReloadNote(pluginDir) {
+async function autoReloadNote(pluginDir, changed = []) {
   const real = resolve(pluginDir).toLowerCase();
-  if (real.startsWith(resolve(tmpdir()).toLowerCase())) return { note: "；运行时已改（副本里不自动重载）", reloaded: false };
-  const profileDir = process.env.DSH_PROFILE_DIR ?? "";
-  const patchPath = profileDir === "" ? "" : join(profileDir, PATCH_FILE);
+  if (real.startsWith(resolve(tmpdir()).toLowerCase())) {
+    return { note: "；运行时已改（副本里不自动重载）", reloaded: false, failed: false };
+  }
+  const patchPath = profilePatchPath();
   if (patchPath === "" || !existsSync(patchPath)) {
-    return { note: "；运行时已改，需要重载（没有 DSH_PROFILE_DIR 或 patch）", reloaded: false };
+    return { note: "；运行时已改，需要重载（没有 DSH_PROFILE_DIR 或 patch）", reloaded: false, failed: false };
   }
-  try {
-    const plan = planReload(readText(patchPath), Date.now());
-    if (!plan.ok) throw new Error(plan.error);
-    if (!plan.changed) return { note: "；marker 未变，未触发重载", reloaded: false };
-    // 2026-12-05（6.2）：marker 的写入时刻就是「新实例的 loadedAt 必须晚于」的门槛。
-    const markerAt = Date.now();
-    const patchSha = fileSha(patchPath);
-    writeTextAtomicChecked(patchPath, plan.after, patchSha);
-    // 重载后自检：插件自己写 loaded；等不到就是「插件不在运行」，不能当成功报。
-    const activated = await waitForActivation({ root: MEMORY_DIR, sinceMs: markerAt });
-    if (!activated.ok) {
-      console.error(activationFailureLine(activated.state));
-      process.exit(2);
+  const reloadMonitor = createReloadMonitor({ root: MEMORY_DIR });
+  let before = "";
+  let plan = null;
+  let lastFailure = "";
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      before = readText(patchPath);
+      // marker 每次都必须不同：dsh-hmr 只比较 patch 文本，相同就是空转。
+      plan = planReload(before, Date.now() + attempt);
+      if (!plan.ok) throw new Error(plan.error);
+      if (!plan.changed) return { note: "；marker 未变，未触发重载", reloaded: false, failed: false };
+      // 2026-12-05（6.2）：marker 的写入时刻就是「新实例的 loadedAt 必须晚于」的门槛。
+      const markerAt = Date.now();
+      const patchSha = fileSha(patchPath);
+      writeTextAtomicChecked(patchPath, plan.after, patchSha);
+      reloadMonitor.appendEvent({ event: "reload-attempt", by: "gate", attempt, marker: plan.afterLine, changed });
+      // 重载后自检：插件自己写 loaded；等不到就是「插件不在运行」，不能当成功报。
+      const activated = await waitForActivation({ root: MEMORY_DIR, sinceMs: markerAt });
+      if (activated.ok) {
+        reloadMonitor.clearFailure();
+        reloadMonitor.appendEvent({
+          event: "reload-ok",
+          by: "gate",
+          attempt,
+          version: String(activated.state?.version ?? ""),
+        });
+        return {
+          note: `；已自动重载（${plan.afterLine}）；新实例已激活（v${String(activated.state.version ?? "?")}）`,
+          reloaded: true,
+          failed: false,
+        };
+      }
+      lastFailure = activationFailureLine(activated.state);
+      // 2026-12-07：宿主 HMR 只替换「自应用就绪以来文件在磁盘上真的变过」的模块（dsh-hmr）。
+      // 运行实例若已加载当前全部运行期代码，这次写 marker 是空转：不产生新实例，也不能算失败。
+      const state = readLoadState(MEMORY_DIR);
+      const loadedAt = Date.parse(String(state?.loadedAt ?? ""));
+      const newest = newestCodeMtime(pluginDir, runtimeFiles(pluginDir));
+      if (isInstanceFresh({ loadedAt, newest })) {
+        try {
+          // 没有真正重载：把 marker 还原，patch 保持原样（也避免留下假的加载期变动）。
+          writeTextAtomicChecked(patchPath, before, fileSha(patchPath));
+        } catch (error) {
+          console.error(`!! 运行实例已是当前代码，但 marker 还原失败：${String(error?.message ?? error)}`);
+        }
+        reloadMonitor.appendEvent({ event: "reload-noop", by: "gate", attempt });
+        return { note: "；运行实例已是当前代码，无需重载", reloaded: false, failed: false };
+      }
+      // 还有一次机会：宿主 reconcile 的偶发抛错被吞掉时，第二次通常能过（2026-12-07 实测）。
+    } catch (error) {
+      lastFailure = `自动重载失败：${String(error?.message ?? error)}`;
     }
-    return {
-      note: `；已自动重载（${plan.afterLine}）；新实例已激活（v${String(activated.state.version ?? "?")}）`,
-      reloaded: true,
-    };
-  } catch (error) {
-    return { note: `；自动重载失败：${String(error?.message ?? error)}`, reloaded: false };
   }
+  // 两次都没成：先按 D23 处理「改的是加载期 patch」的回滚，再留失败标记。
+  if (Array.isArray(changed) && changed.includes(PATCH_FILE)) {
+    const restoreAt = Date.now();
+    try {
+      const restoreSha = fileSha(patchPath);
+      writeTextAtomicChecked(patchPath, before, restoreSha);
+      const restored = await waitForActivation({ root: MEMORY_DIR, sinceMs: restoreAt });
+      if (restored.ok) {
+        console.error(`!! 新配置没有起来，已回滚 patch：旧内容已写回并激活（v${String(restored.state?.version ?? "?")}）。`);
+      } else {
+        console.error(`!! 回滚也未激活：${activationFailureLine(restored.state)}`);
+      }
+    } catch (error) {
+      console.error(`!! 回滚写回 patch 失败：${String(error?.message ?? error)}——请手动恢复 patch 并重启 DSH。`);
+    }
+  }
+  reloadMonitor.writeFailure({
+    at: new Date().toISOString(),
+    by: "gate",
+    marker: plan?.afterLine ?? "",
+    changed,
+    message: lastFailure,
+  });
+  reloadMonitor.appendEvent({ event: "reload-failed", by: "gate", attempts: 2, message: lastFailure });
+  return { note: `；${lastFailure}`, reloaded: false, failed: true };
 }
 
 // CLI：node gate.mjs [--init]
@@ -445,15 +505,25 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     writeBaseline(join(pluginDir, ".gate-baseline.json"), { files: treeHash(pluginDir), entrySurface: surface });
     console.log(`gate：已写 baseline（--init，未跑闸门；entrySurface=${surface === null ? "未捕获" : "已记录"}）`);
   } else {
-    const result = await createGate({ pluginDir: dirname(fileURLToPath(import.meta.url)), allowFull, mutation }).execute();
+    const pluginDir = dirname(fileURLToPath(import.meta.url));
+    const baselinePath = join(pluginDir, ".gate-baseline.json");
+    // 2026-12-07：重载失败时要把 baseline 回写，否则下一轮 gate 认为「无改动」、永远不再试。
+    let baselineBefore = "";
+    try {
+      baselineBefore = readText(baselinePath);
+    } catch {
+      baselineBefore = "";
+    }
+    const result = await createGate({ pluginDir, allowFull, mutation }).execute();
     const coverage = coverageLine(result);
     let pkgVersion = "?";
     try {
-      pkgVersion = JSON.parse(readText(join(dirname(fileURLToPath(import.meta.url)), "package.json"))).version;
+      pkgVersion = JSON.parse(readText(join(pluginDir, "package.json"))).version;
     } catch {
       pkgVersion = "?";
     }
-    const reloadInfo = result.reload && result.ok ? await autoReloadNote(pluginDir) : null;
+    const reloadInfo = result.reload && result.ok ? await autoReloadNote(pluginDir, result.changed) : null;
+    const reloadFailed = reloadInfo !== null && reloadInfo.failed === true;
     // 2026-12-04：重载与不重载都要说原因，别让人从「没重载」猜。
     const reloadTail = result.reload
       ? `；重载判定：${result.reloadReason ?? "原因未知"}${
@@ -467,8 +537,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
     // 重载窗口单独一行：它是给下一步的预测，混在「通过」后面会被当成装饰。
     if (reloadInfo !== null && reloadInfo.reloaded) console.log(RELOAD_WINDOW_NOTE);
+    if (reloadFailed) {
+      try {
+        if (baselineBefore !== "") writeTextAtomicChecked(baselinePath, baselineBefore, fileSha(baselinePath));
+        else rmSync(baselinePath, { force: true });
+      } catch (error) {
+        console.error(`!! baseline 回写失败：${String(error?.message ?? error)}——下一轮 gate 可能不会重试。`);
+      }
+      console.error(`!! ${String(reloadInfo.note ?? "").replace(/^；/, "")}`);
+      console.error("!! 已回写上一份 baseline：下一次 node gate.mjs 会再试重载；两次都失败再看 hmr-events.jsonl 与宿主 console。");
+    }
     // 最后一行是给人/智能体读的结论：退出码会被 shell 管道篡改，这一行不会（2026-11-22）。
-    console.log(verdictLine({ code: result.ok ? 0 : 1 }));
-    process.exitCode = result.ok ? 0 : 1;
+    const code = reloadFailed ? 2 : result.ok ? 0 : 1;
+    console.log(verdictLine({ code }));
+    process.exitCode = code;
   }
 }

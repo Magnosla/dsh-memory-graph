@@ -89,6 +89,29 @@ async function testClientModule() {
       })(),
       JSON.stringify(api.reviewArgs("session-x")),
     );
+    // 2026-12-07：命令结果按宿主契约 result.kind 判，不再看 execution.error/ok。
+    check(
+      "命令失败：result.kind=error 视为失败",
+      api.commandOutcome({ commandId: "c1", result: { kind: "error", text: "确认未记录（no-turn）" } }).ok === false,
+      JSON.stringify(api.commandOutcome({ result: { kind: "error", text: "x" } })),
+    );
+    check(
+      "命令成功：result.kind=success 视为成功",
+      api.commandOutcome({ commandId: "c2", result: { kind: "success", text: "ok" } }).ok === true,
+      "",
+    );
+    check("命令未到达：undefined 视为失败", api.commandOutcome(undefined).ok === false, "");
+    // 2026-12-07：客户端 remote 层可能已把 result 解包到顶层——两形状都要认（按钮实测踩到）。
+    check(
+      "命令结果被解包到顶层也认成功",
+      api.commandOutcome({ kind: "success", text: "已登记回顾请求" }).ok === true,
+      JSON.stringify(api.commandOutcome({ kind: "success", text: "已登记回顾请求" })),
+    );
+    check(
+      "解包后的 error 也能取出话术",
+      api.commandOutcome({ kind: "error", text: "回顾请求未登记：拿不到会话 id" }).text.includes("回顾请求未登记"),
+      JSON.stringify(api.commandOutcome({ kind: "error", text: "回顾请求未登记：拿不到会话 id" })),
+    );
     check(
       "徽标：无 manual 显示本轮",
       api.badgeLabel({ kind: "production" }) === "本轮：产出型",
@@ -105,15 +128,14 @@ async function testClientModule() {
   // 所以这里看 lib 的键 + wire 里的命令名与 import。
   const hostSource = readFileSync(join(PLUGIN, "wire", "host-edge.mjs"), "utf8");
   const kindSource = readFileSync(join(PLUGIN, "lib", "confirm.mjs"), "utf8");
-  const correctionKinds = ["verification", "decision", "production", "divergence"];
+  const correctionKinds = ["verification", "decision", "production", "divergence", "continuation", "mixed"];
   check(
-    "纠正命令在 client/host 两端同用四类",
+    "纠正命令在 client/host 两端同用六类",
     correctionKinds.every((kind) => source.includes(kind) && kindSource.includes(kind)) &&
       source.includes("memory-correct-") &&
       hostSource.includes("memory-correct-") &&
       hostSource.includes("./lib/confirm.mjs") &&
-      !kindSource.includes("continuation") &&
-      source.includes("kind !== 'continuation'"),
+      source.includes("kind !== 'unknown'"),
     "",
   );
 }

@@ -15,6 +15,7 @@ import { checkRefs, collectCode } from "../../lib/doc-refs.mjs";
 import { createDocGuard } from "../../lib/doc-guard.mjs";
 import { successionProblems, validateGraph } from "../../lib/graph-check.mjs";
 import { createWriteGuard } from "../../lib/write-guard.mjs";
+import { isUnder } from "../../lib/guard-path.mjs";
 import { backupBeforeEdit, pruneEditBackups } from "../../profile-backup.mjs";
 import { planReload } from "../../lib/reload.mjs";
 import { createReloadGuard } from "../../lib/reload-guard.mjs";
@@ -42,6 +43,8 @@ const ATOMIC_WRITERS = new Set([
   "organs/review-requests.mjs",
   // 2026-12-05（6.1）：加载自检写 load-state.json，显式加进来。
   "organs/load-state.mjs",
+  // 2026-12-07：重载失败标记走原子写，显式加进来。
+  "organs/reload-monitor.mjs",
   "lib/doc-sync.mjs",
   "changelog.mjs",
 ]);
@@ -67,7 +70,7 @@ export async function run() {
     check("取代链：健康链不误报", successionProblems({ nodes: [mkNode(A, { replaces: B }), mkNode(B, { status: "superseded" })] }).length === 0);
   }
   // 1. write 路径黑名单：组合文件与 profile 的 package.json 直接拒绝。
-  const guard = createWriteGuard({ exists: () => true, pluginDir: PLUGIN, workspaceRoot: WS, graphPath: GRAPH });
+  const guard = createWriteGuard({ exists: () => true, insidePluginTree: (t) => isUnder(PLUGIN, t), workspaceRoot: WS, graphPath: GRAPH });
   const write = (file_path) => guard({ name: "write", arguments: { file_path } });
   // 2026-12-05（低4）：patch 拒写只对 profile 里那份成立——路径必须真是 profile。
   check(
@@ -101,7 +104,7 @@ export async function run() {
       const patch = join(profile, "cordis.patch.yml");
       writeFileSync(patch, "# a\n- id: x\n# b\n", "utf8");
       const backups = [];
-      const eg = createWriteGuard({ exists: () => true, pluginDir: PLUGIN, workspaceRoot: WS, graphPath: GRAPH, backupEdit: (t) => backups.push(t) });
+      const eg = createWriteGuard({ exists: () => true, insidePluginTree: (t) => isUnder(PLUGIN, t), workspaceRoot: WS, graphPath: GRAPH, backupEdit: (t) => backups.push(t) });
       const editOn = (file_path, old_string, new_string) =>
         eg({ name: "edit", arguments: { file_path, old_string, new_string } });
 
@@ -203,7 +206,7 @@ export async function run() {
       mkdirSync(dirname(patch), { recursive: true });
       writeFileSync(patch, "# reload-marker: 0\n", "utf8");
       let clock = 1000;
-      const guard = createReloadGuard({ pluginDir: dir, baselinePath: baseline, now: () => clock });
+      const guard = createReloadGuard({ currentTree: () => treeHash(dir), baselinePath: baseline, now: () => clock });
       const edit = (agentId) => ({
         name: "edit",
         agent: { id: agentId },
@@ -352,6 +355,15 @@ export async function run() {
     check(
       "文档承诺了没登记的开关会被点出来",
       checkSwitches(swDir, { docsDir: docs }).some((p) => p.includes("DSH_NOT_REG")),
+      checkSwitches(swDir, { docsDir: docs }).join("；"),
+    );
+    // 2026-12-07：single 声明只许登记文件读——第二个读者要点出来。
+    writeIndex();
+    writeSwitches({ env: { DSH_OK: { file: "index.js", single: true } }, config: {} });
+    writeFileSync(join(swDir, "other.mjs"), "const c = process.env.DSH_OK;\n", "utf8");
+    check(
+      "single 的 env 被别的文件读会点出来",
+      checkSwitches(swDir, { docsDir: docs }).some((p) => p.includes("DSH_OK") && p.includes("single")),
       checkSwitches(swDir, { docsDir: docs }).join("；"),
     );
   } finally {
@@ -585,7 +597,7 @@ export async function run() {
     mkdirSync(emptyPlugin, { recursive: true });
     writeFileSync(join(refGuardDir, "手册.md"), "## 4. 数据模型\n", "utf8");
     writeFileSync(join(refGuardDir, "架构.md"), "见 手册.md §4。\n", "utf8");
-    const guard = createDocGuard({ docsDir: refGuardDir, pluginDir: emptyPlugin, workspaceRoot: WS });
+    const guard = createDocGuard({ docsDir: refGuardDir, workspaceRoot: WS });
     const out = guard({
       name: "edit",
       arguments: {

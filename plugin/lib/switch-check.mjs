@@ -1,10 +1,11 @@
 // 开关（env / config 项）的自动对账，替代「定期全仓手扫死开关」。
 // 为什么需要：没有读者的开关不报错——`config?.maintainance` 拼错就是静默失效，维护工具
 // 永远不注册，而文档照旧承诺（外部参考里 CONTENT_MAX_CHARS 就是文档承诺、代码无读者）。
-// 口径与 params.json 相同：登记表 switches.json 是唯一事实源，三个方向都查：
+// 口径与 params.json 相同：登记表 switches.json 是唯一事实源，四个方向都查：
 //   1. 生产文件里读到 process.env.X / config.X，却没在 switches.json 登记；
 //   2. switches.json 登记了，但声明的 file 里找不到读者（死开关/搬家没改登记）；
-//   3. 手册/评审/协议里写出的 DSH_* 或 config.<key> 没有登记（文档在承诺不存在的开关）。
+//   3. 手册/评审/协议里写出的 DSH_* 或 config.<key> 没有登记（文档在承诺不存在的开关）；
+//   4. 声明 single 的 env，除登记文件外还有读者（第二读口；2026-12-07 起数据根 env 用这条）。
 // 注释不算读者：否则注释里的 config.x 能替死开关作证。
 
 import { existsSync, readdirSync } from "node:fs";
@@ -94,6 +95,13 @@ export function checkSwitches(pluginDir, options = {}) {
   for (const [name, spec] of Object.entries(config)) {
     const files = readers.get(`config:${name}`);
     if (!files?.has(spec?.file)) problems.push(`死开关 config:${name}（${spec?.file ?? "缺 file"} 里没有读者）`);
+  }
+  // 4) single：只许登记文件读——别的文件也读就是第二读口（2026-12-07，数据根 env）。
+  for (const [name, spec] of Object.entries(env)) {
+    if (spec?.single !== true) continue;
+    for (const file of readers.get(`env:${name}`) ?? []) {
+      if (file !== spec.file) problems.push(`env:${name} 声明了 single（只许 ${spec.file} 读），但 ${file} 也在读`);
+    }
   }
   // 3) 文档承诺了没登记的开关
   for (const doc of DOC_FILES) {

@@ -62,6 +62,7 @@ export function createReadTool({ defineTool, formatNode, ledger, usage }) {
         const live = ledger.live(id);
         const node = ledger.get(id);
         if (live !== undefined && live.status === "active") {
+          // 只对 active 记：被取代/归档的块不可 cite（2026-12-07 判定），记了也没有消费者。
           // 读过是弱信号：看过不等于用上，但完全没被看过的东西更可疑。
           // 审计写入失败不该让"读一条记忆"整个失败——读是弱操作。
           await usage.touch(id, sessionId);

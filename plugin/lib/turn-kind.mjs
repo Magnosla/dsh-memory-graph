@@ -7,8 +7,9 @@
 // 而分类结果是要拿去当训练样本的——一个否定词就翻面。所以：
 //   ① 命中词前一个字是 不/没/别/非/无 → 这条命中作废；
 //   ② 前两个字是 不叫/不是/不算/并非/不再/没有/不想/不愿/不用/不必/无需 → 作废；
-//   ③ 含「A不A」问句（行不行、好不好）→ 不作继续型；
-//   ④ 续做要求命中在开头，或整句 ≤6 字（否则「也许可以再想想」这类判断会被吃掉）。
+//   ③ 含「A不A」问句（行不行、继续不继续）→ 不作继续型；
+//   ④ 续做要求命中在开头，或整句 ≤6 字（否则「也许可以再想想」这类判断会被吃掉）；
+//   ⑤ 验证型与决策型同时强命中（「评估一下，是否应该继续？」）→ 混合型弃权（2026-12-07）。
 
 export const DEFAULT_RULES = {
   kinds: [
@@ -22,7 +23,7 @@ export const DEFAULT_RULES = {
       id: "decision",
       label: "决策型",
       budget: "可逆先做；不可逆比前两名 + 翻转点",
-      keywords: ["选", "选哪个", "选哪", "要不要", "该不该", "取舍", "方案", "决定", "权衡", "可逆", "不可逆", "哪个更好"],
+      keywords: ["选", "选哪个", "选哪", "要不要", "该不该", "取舍", "方案", "决定", "权衡", "可逆", "不可逆", "哪个更好", "是否应该", "应不应该", "值不值得", "请讨论", "需要讨论"],
     },
     {
       id: "production",
@@ -39,7 +40,7 @@ export const DEFAULT_RULES = {
     {
       id: "continuation",
       label: "接着上一回合",
-      budget: "沿用上一回合",
+      budget: "不沿用预算（本回合仍要查一次）",
       keywords: ["继续", "接着", "就按这个", "可以", "好的"],
     },
   ],
@@ -127,6 +128,8 @@ function isNegated(source, index) {
   // 2026-12-04：否定可能隔一到两字（不要继续 / 不需要继续 / 没必要继续）——旧实现只看紧邻一字，
   // 这三种都被判成续做型。窗口取 3 字：多出的两字正好盖住「要/需要/必要」。
   const window = source.slice(Math.max(0, index - 3), index);
+  // 2026-12-07：「别忘检查」「别忘了检查」是指令，不是否定——旧实现把整个验证型请求吞成未判定。
+  if (/(别|不要|不)忘(记)?(了)?$/.test(window)) return false;
   if ([...window].some((ch) => NEGATION_CHARS.has(ch))) return true;
   return NEGATION_PREFIXES.some((prefix) => window.endsWith(prefix));
 }
@@ -166,16 +169,42 @@ export function classifyTurn(text, rules = DEFAULT_RULES) {
     return index === -1 ? 99 : index;
   };
 
-  // 协议明确：审查/诊断/找 bug 不算产出型——验证型有命中就先按验证型。
   const verification = byId("verification");
+  const decision = byId("decision");
+  const production = byId("production");
+  const divergence = byId("divergence");
   const vHits = findHits(verification);
-  if (vHits.length > 0) return result(verification, vHits.map((hit) => hit.keyword));
+  const dHits = findHits(decision);
+  const pHits = findHits(production);
+  const xHits = findHits(divergence);
 
-  // 发散型没有稳定关键词，排在产出型之后：有实质命中就算产出型，全不中才落到发散。
+  // 2026-12-07：混合型弃权。修正样本里 51/153 条被改判成决策型，典型是
+  // 「请您评估一下……是否应该继续？」——验证与决策同时成立，判哪一个都是猜。
+  // 只认「强决策短语」（是否应该/该不该/要不要/请讨论…）；单说「方案」不算，
+  // 否则「检查这个方案」会被误弃权。
+  const strongDecision = dHits.filter((hit) =>
+    ["是否应该", "应不应该", "值不值得", "该不该", "要不要", "请讨论", "需要讨论"].includes(String(hit.keyword)),
+  ).length;
+  if ((vHits.length > 0 && strongDecision > 0) || (vHits.length >= 2 && dHits.length >= 2)) {
+    return {
+      kind: "unknown",
+      label: "混合型",
+      budget: "自行判断",
+      confidence: 0.5,
+      mixed: true,
+      evidence: [`验证型×${vHits.length}`, `决策型×${dHits.length}`],
+    };
+  }
+
+  // 2026-12-07：priority 是主序，命中数只在同类序内比较。
+  // 原先命中数优先，「分析利弊」这类决策请求会被产出型吃掉。
   const candidates = [];
-  for (const id of ["decision", "production", "divergence"]) {
-    const kind = byId(id);
-    const hits = findHits(kind);
+  for (const [kind, hits] of [
+    [verification, vHits],
+    [decision, dHits],
+    [production, pHits],
+    [divergence, xHits],
+  ]) {
     if (kind !== undefined && hits.length > 0) candidates.push({ kind, hits });
   }
   // 继续只在短句里算，且必须「开头就是它」或整句 ≤6 字——避免长句里的「好/可以」误中。
@@ -186,10 +215,24 @@ export function classifyTurn(text, rules = DEFAULT_RULES) {
   // 把「继续，行不行？」开头那个真续做也扔了。
   const allContinuation = findHits(continuation);
   const aNotA = A_NOT_A.exec(source);
-  const cHits =
-    aNotA === null
-      ? allContinuation
-      : allContinuation.filter((hit) => hit.index < aNotA.index || hit.index >= aNotA.index + aNotA[0].length);
+  // 2026-12-07：AB 不 AB（「继续不继续」）单字正则匹配不到，按关键词拼重复问句再剔命中。
+  const repeated = [];
+  for (const keyword of Array.isArray(continuation?.keywords) ? continuation.keywords : []) {
+    const needle = String(keyword).toLowerCase();
+    if (needle.length < 2) continue;
+    const pattern = `${needle}不${needle}`;
+    let at = source.indexOf(pattern);
+    while (at !== -1) {
+      repeated.push([at, at + pattern.length]);
+      at = source.indexOf(pattern, at + 1);
+    }
+  }
+  const inRepeated = (index) => repeated.some(([start, end]) => index >= start && index < end);
+  const cHits = allContinuation.filter(
+    (hit) =>
+      !inRepeated(hit.index) &&
+      (aNotA === null || hit.index < aNotA.index || hit.index >= aNotA.index + aNotA[0].length),
+  );
   const anchored = cHits.some((hit) => hit.index === 0) || source.length <= 6;
   if (continuation !== undefined && cHits.length > 0 && anchored) {
     candidates.push({ kind: continuation, hits: cHits });
@@ -198,6 +241,6 @@ export function classifyTurn(text, rules = DEFAULT_RULES) {
   if (candidates.length === 0) {
     return { kind: "unknown", label: "未判定", budget: "自行判断", confidence: 0, evidence: [] };
   }
-  candidates.sort((a, b) => b.hits.length - a.hits.length || rank(a.kind.id) - rank(b.kind.id));
+  candidates.sort((a, b) => rank(a.kind.id) - rank(b.kind.id) || b.hits.length - a.hits.length);
   return result(candidates[0].kind, candidates[0].hits.map((hit) => hit.keyword));
 }

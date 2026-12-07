@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check, PLUGIN } from "../harness.mjs";
 import { MEMORY_DIR } from "../../lib/paths.mjs";
+import { isUnder } from "../../lib/guard-path.mjs";
+import { mutationInFlight as mutationLockInFlight } from "../../lib/mutation-lock.mjs";
 import { createWriteGuard } from "../../lib/write-guard.mjs";
 
 // 守卫必填工作区根与图路径：本套件的绝对路径用例统一用这个基准（相对路径用例另给 relDir 的根）。
@@ -98,7 +100,7 @@ export async function run() {
   files.set("C:\\ws\\a.md", { text: "第一行\n第二行\n", mtimeMs: 100, size: 20 });
   files.set("C:\\ws\\b.md", { text: "第一行\n第二行\n第三行\n", mtimeMs: 100, size: 30 });
   const relDir = "C:\\ws\\_AI协作区\\记忆系统\\plugin";
-  const relGuard = createWriteGuard({ exists, stat, lines, pluginDir: relDir, workspaceRoot: WS, graphPath: GRAPH });
+  const relGuard = createWriteGuard({ exists, stat, lines, insidePluginTree: (t) => isUnder(relDir, t), workspaceRoot: WS, graphPath: GRAPH });
   check("相对路径的新建放行", relGuard({ name: "write", arguments: { file_path: "new.md" } }) === undefined);
   relGuard({ name: "read", arguments: { file_path: "a.md" } });
   check("相对读 → 相对写放行", relGuard({ name: "write", arguments: { file_path: "a.md" } }) === undefined);
@@ -106,7 +108,7 @@ export async function run() {
     "相对读 → 绝对写放行",
     relGuard({ name: "write", arguments: { file_path: "C:\\ws\\a.md" } }) === undefined,
   );
-  const halfGuard = createWriteGuard({ exists, stat, lines, pluginDir: relDir, workspaceRoot: WS, graphPath: GRAPH });
+  const halfGuard = createWriteGuard({ exists, stat, lines, insidePluginTree: (t) => isUnder(relDir, t), workspaceRoot: WS, graphPath: GRAPH });
   halfGuard({ name: "read", arguments: { file_path: "b.md", limit: 1 } });
   check(
     "相对读半段 → 拒",
@@ -119,7 +121,7 @@ export async function run() {
     exists: () => true,
     stat: anyStat,
     lines: () => 2,
-    pluginDir: relDir,
+    insidePluginTree: (t) => isUnder(relDir, t),
     workspaceRoot: WS, graphPath: GRAPH,
   });
   caseGuard({ name: "read", arguments: { file_path: "C:\\WS\\A.MD" } });
@@ -180,7 +182,7 @@ export async function run() {
   // 变异飞行锁（2026-12-02）：变异在跑时改插件树会让整轮作废，守卫直接拒；插件树外不受影响。
   const lockRoot = mkdtempSync(join(tmpdir(), "memory-guard-lock-"));
   try {
-    const lockedGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 2, pluginDir: lockRoot, workspaceRoot: WS, graphPath: GRAPH });
+    const lockedGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 2, insidePluginTree: (t) => isUnder(lockRoot, t), mutationInFlight: () => mutationLockInFlight(lockRoot), workspaceRoot: WS, graphPath: GRAPH });
     writeFileSync(
       join(lockRoot, ".gate-mutation.lock"),
       `${JSON.stringify({ pid: process.pid, startedAt: Date.now() })}\n`,
@@ -203,6 +205,17 @@ export async function run() {
       "锁清掉后回到普通规则（不再提变异）",
       typeof afterUnlock === "string" && afterUnlock.includes("先 read"),
       afterUnlock ?? "",
+    );
+    // 2026-12-07：坏锁（读不出 pid）要返回话术，不能读 lock.lock.pid 抛 TypeError。
+    writeFileSync(join(lockRoot, ".gate-mutation.lock"), "{ broken", "utf8");
+    const corrupt = lockedGuard({
+      name: "edit",
+      arguments: { file_path: join(lockRoot, "lib", "b.mjs"), old_string: "a", new_string: "b" },
+    });
+    check(
+      "坏锁：返回话术而不是抛异常",
+      typeof corrupt === "string" && corrupt.includes("变异锁文件坏了"),
+      String(corrupt),
     );
   } finally {
     rmSync(lockRoot, { recursive: true, force: true });

@@ -1,19 +1,34 @@
 // contracts-check：把「声明图」与「实际读取」对账的纯函数。
 //
-// 拥有：一条输出 id 的唯一生产者、needs 解析、形状版本、同形同归属的 distinct、原始推导。
+// 拥有：一条输出 id 的唯一生产者、needs 解析、形状版本、白名单、消费者接线、同形同归属、原始推导。
 // 不拥有：数据（lib/contracts.mjs）、消费者声明（各模块 NEEDS）、IO（由调用方读源码/跑 Proxy）。
-// 依赖：无。纯函数。
-// 契约：checkContracts({ outputs, modules }) → problems[]（空数组 = 绿）。
-//   outputs: { id: { shape, authority, producer, forbid?, distinct?, status? } }
+// 依赖：lib/policy-scan.mjs（sanitize：比对前剥注释/字符串，2026-12-06）。
+// 契约：checkContracts({ outputs, modules, sources?, shapes?, authorities?, kinds? }) → problems[]（空数组 = 绿）。
+//   outputs: { id: { shape, authority, producer, export?, refs?, forbid?, distinct? } }
 //   modules: [{ file, source?, provides?, needs?, reads? }]
-//     needs: [{ id, key?, shape }]；reads: 实际读到的键名（测试期 Proxy 记录）。
-export function checkContracts({ outputs = {}, modules = [] } = {}) {
+//   sources: { file: source }，给根 CLI 这类「不在 modules 里」的消费者核接线；
+//   shapes/authorities: 可选白名单（Set）；给了就要求每行的值在集合里。
+import { sanitize } from "../lib/policy-scan.mjs";
+
+/** import 不是「自己推导」：匹配 forbid 前把 import / export-from 语句剥掉（2026-12-06）。 */
+function withoutImports(source) {
+  return String(source)
+    .replace(/^\s*import\b[^\n]*$/gm, "")
+    .replace(/^\s*export\s+\{[^}]*\}\s+from\s+[^\n]*$/gm, "");
+}
+
+function consumerSource(file, modules, sources) {
+  if (Object.prototype.hasOwnProperty.call(sources, file)) return String(sources[file]);
+  const mod = modules.find((item) => String(item?.file ?? "") === file);
+  return mod !== undefined && typeof mod.source === "string" ? String(mod.source) : null;
+}
+
+export function checkContracts({ outputs = {}, modules = [], sources = {}, shapes = null, authorities = null, kinds = null } = {}) {
   const problems = [];
   const entries = Object.entries(outputs ?? {});
   const files = Array.isArray(modules) ? modules : [];
-  const statusOf = (def) => (def?.status === "planned" ? "planned" : "enforced");
 
-  // 1. 表本身完整：缺字段的条目不能参与后面的比较。
+  // 1. 表本身完整：缺字段的条目不能参与后面的比较；词汇必须在白名单里。
   for (const [id, def] of entries) {
     if (def === null || typeof def !== "object") {
       problems.push(`输出 ${id} 不是对象`);
@@ -22,8 +37,18 @@ export function checkContracts({ outputs = {}, modules = [] } = {}) {
     if (typeof def.shape !== "string" || def.shape === "") problems.push(`输出 ${id} 缺 shape`);
     if (typeof def.authority !== "string" || def.authority === "") problems.push(`输出 ${id} 缺 authority`);
     if (typeof def.producer !== "string" || def.producer === "") problems.push(`输出 ${id} 缺 producer`);
-    if (def.status !== undefined && def.status !== "enforced" && def.status !== "planned") {
-      problems.push(`输出 ${id} 的 status 只能是 enforced | planned`);
+    if (shapes !== null && !shapes.has(def.shape)) {
+      problems.push(`输出 ${id} 的 shape「${String(def.shape)}」不在白名单`);
+    }
+    if (authorities !== null && !authorities.has(def.authority)) {
+      problems.push(`输出 ${id} 的 authority「${String(def.authority)}」不在白名单`);
+    }
+    if (kinds !== null) {
+      if (typeof def.kind !== "string" || !kinds.has(def.kind)) {
+        problems.push(`输出 ${id} 的 kind「${String(def.kind)}」不在 KINDS`);
+      } else if (def.kind === "data" && (!Array.isArray(def.refs) || def.refs.length === 0)) {
+        problems.push(`输出 ${id} 是 data，必须写非空 refs（消费者声明）`);
+      }
     }
   }
 
@@ -42,31 +67,21 @@ export function checkContracts({ outputs = {}, modules = [] } = {}) {
     }
   }
 
-  // 3. 第二生产者：provides 的登记生产者必须与表一致；原始推导由 forbid 扫。planned 行不参与。
+  // 3. 第二生产者：原始推导由 forbid 扫。
+  //    import 语句不算推导——宿主常量从生产者 import 是合法读取（2026-12-06）。
+  //    剥注释但保留字符串/正则：forbid 要匹配的正是模板串与正则里的写法。
   for (const mod of files) {
     const file = String(mod?.file ?? "?");
-    for (const item of Array.isArray(mod?.provides) ? mod.provides : []) {
-      const id = item?.id;
-      const def = outputs[id];
-      if (def === undefined) {
-        problems.push(`${file}: provides 了未登记的 ${id}`);
-        continue;
-      }
-      if (statusOf(def) === "planned") continue;
-      if (def.producer !== file) {
-        problems.push(`${file}: 第二生产者（${id} 的登记生产者是 ${def.producer}）`);
-      }
-    }
+    const code = withoutImports(sanitize(String(mod?.source ?? ""), { keepStrings: true, keepRegex: true }));
     for (const [id, def] of entries) {
       if (def === null || typeof def !== "object" || def.producer === file) continue;
-      if (statusOf(def) === "planned") continue;
       if (!(def.forbid instanceof RegExp)) continue;
-      const hit = String(mod?.source ?? "").match(def.forbid);
+      const hit = code.match(def.forbid);
       if (hit !== null) problems.push(`${file}: 自己推导 ${id}（${hit[0]}）——应只从 ${def.producer} 取`);
     }
   }
 
-  // 4. needs 解析 + 实际读取：声明了但没读＝漏接；没生产者/形状不符也红。planned 行不参与。
+  // 4. needs 解析 + 实际读取：声明了但没读＝漏接；没生产者/形状不符也红。
   for (const mod of files) {
     const file = String(mod?.file ?? "?");
     const reads = new Set(Array.isArray(mod?.reads) ? mod.reads.map(String) : []);
@@ -77,7 +92,6 @@ export function checkContracts({ outputs = {}, modules = [] } = {}) {
         problems.push(`${file}: needs ${id} 没有生产者`);
         continue;
       }
-      if (statusOf(def) === "planned") continue;
       if (need.shape !== def.shape) {
         problems.push(`${file}: needs ${id} 形状 ${need.shape} ≠ 生产者 ${def.shape}`);
       }
@@ -86,5 +100,43 @@ export function checkContracts({ outputs = {}, modules = [] } = {}) {
       }
     }
   }
+
+  // 5. 消费者接线（2026-12-06）：data 行登记了 refs，就必须核到「它真的从生产者拿值」。
+  //    export 给了 → 调了那个导出；没给 export → 至少 import 了生产者模块（给根 CLI 用）。
+  //    unique 行的 refs 由调用点投影核（static-guards 的 call-sites），不在这里核接线。
+  for (const [id, def] of entries) {
+    if (def === null || typeof def !== "object" || def.kind !== "data") continue;
+    const list = Array.isArray(def.refs) ? def.refs : null;
+    if (list === null || list.length === 0) continue; // 空 refs 由第 1 条报
+    for (const ref of list) {
+      const file = String(ref?.file ?? "");
+      const raw = consumerSource(file, files, sources);
+      if (raw === null) {
+        problems.push(`输出 ${id} 的消费者 ${file} 不在 sources/modules 里（核不了接线）`);
+        continue;
+      }
+      const code = sanitize(raw, { keepStrings: true });
+      const want =
+        typeof def.export === "string" && def.export !== ""
+          ? `${def.export}(`
+          : String(def.producer ?? "").split("/").pop();
+      if (want === "") continue;
+      if (!code.includes(want)) problems.push(`输出 ${id} 的消费者 ${file} 没接上生产者（缺 ${want}）`);
+    }
+  }
   return problems;
+}
+
+/**
+ * workspaceRootOf 的调用点白名单（2026-12-06）：只有定义处与 organs/guards.mjs 可以调。
+ * 器官直接调它 = 绕过宿主给的工作区根（index 的 workingDirectory），属于自己推导；
+ * 用白名单而不是 forbid——正则分不清「调用正路」与「原始推导」。
+ */
+export function workspaceRootViolations(files, allowed = ["lib/guard-path.mjs", "organs/guards.mjs"]) {
+  const allowedSet = new Set(allowed);
+  return (Array.isArray(files) ? files : [])
+    .filter((item) => typeof item?.source === "string")
+    .filter((item) => /workspaceRootOf\s*\(/.test(sanitize(item.source)))
+    .map((item) => String(item.file ?? "?"))
+    .filter((file) => !allowedSet.has(file));
 }

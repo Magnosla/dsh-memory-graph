@@ -14,12 +14,14 @@ import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { planReload, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
 import { treeHash } from "./lib/change-set.mjs";
 import { readBaseline } from "./lib/state-read.mjs";
-import { MEMORY_DIR, PATCH_FILE } from "./lib/paths.mjs";
-import { activationFailureLine, waitForActivation } from "./lib/load-state.mjs";
+import { MEMORY_DIR, profilePatchPath } from "./lib/paths.mjs";
+import { activationFailureLine, readLoadState, waitForActivation } from "./lib/load-state.mjs";
+import { runtimeFiles } from "./lib/change-set.mjs";
+import { isInstanceFresh, newestCodeMtime } from "./lib/code-freshness.mjs";
+import { createReloadMonitor } from "./organs/reload-monitor.mjs";
 
 const explicit = process.argv[2];
-const profileDir = process.env.DSH_PROFILE_DIR ?? "";
-const patch = explicit ?? (profileDir === "" ? "" : join(profileDir, PATCH_FILE));
+const patch = explicit ?? profilePatchPath();
 
 if (patch === "" || !existsSync(patch)) {
   console.error(`找不到 patch：${patch === "" ? "(没给路径，也没有 DSH_PROFILE_DIR)" : patch}`);
@@ -28,6 +30,7 @@ if (patch === "" || !existsSync(patch)) {
 
 // 与 reload-guard 同一条判据：树没跑过 gate，CLI 也不许把磁盘代码上线。
 const pluginDir = dirname(fileURLToPath(import.meta.url));
+const reloadMonitor = createReloadMonitor({ root: MEMORY_DIR });
 const baselinePath = join(pluginDir, ".gate-baseline.json");
 const baseline = readBaseline(baselinePath);
 // 文件在、却读不出（坏 JSON / 坏形状）= 不知道树是否 gate 过：拒绝，不 fail-open（2026-12-04）。
@@ -46,6 +49,17 @@ if (baseline !== null && baseline.files !== null && typeof baseline.files === "o
   }
 }
 
+// 2026-12-07：实例已是当前代码时写 marker 是空转——dsh-hmr 只替换「已加载模块真的变过」的实例，
+// 没有已加载模块变化就没有新实例。先判，不制造一次假失败（对照实验：碰未加载文件的 mtime 必然空转）。
+{
+  const state = readLoadState(MEMORY_DIR);
+  const newest = newestCodeMtime(pluginDir, runtimeFiles(pluginDir));
+  if (isInstanceFresh({ loadedAt: Date.parse(String(state?.loadedAt ?? "")), newest })) {
+    console.log("运行实例已是当前代码，无需重载。");
+    process.exit(0);
+  }
+}
+
 const patchSha = fileSha(patch);
 const plan = planReload(readText(patch), Date.now());
 if (!plan.ok) {
@@ -59,12 +73,26 @@ if (plan.changed === false) {
 // 2026-12-05（6.2）：marker 的写入时刻就是门槛；写完等新实例写 loaded（≤10s）。
 // 等不到就明确报「插件不在运行」并 exit 2——这正是 2026-12-05 那次整场摘掉时看不见的盲区。
 const markerAt = Date.now();
-writeTextAtomicChecked(patch, plan.after, patchSha);
+try {
+  writeTextAtomicChecked(patch, plan.after, patchSha);
+} catch (error) {
+  // 2026-12-07：STALE_FILE 不再以堆栈示人——那是「文件在你读入之后变过，重跑一次」。
+  console.error(
+    `未重载：${error?.code === "STALE_FILE" ? "patch 在你读入之后变过，重跑一次" : String(error?.message ?? error)}`,
+  );
+  process.exit(1);
+}
 const activated = await waitForActivation({ root: MEMORY_DIR, sinceMs: markerAt });
 if (!activated.ok) {
-  console.error(activationFailureLine(activated.state));
+  const line = activationFailureLine(activated.state);
+  // 2026-12-07：失败留标记（健康行会提醒，跨会话可见）+ 流水，不只打一行字。
+  reloadMonitor.writeFailure({ at: new Date().toISOString(), by: "reload.mjs", marker: plan.afterLine, message: line });
+  reloadMonitor.appendEvent({ event: "reload-failed", by: "reload.mjs", message: line });
+  console.error(line);
   process.exit(2);
 }
+reloadMonitor.clearFailure();
+reloadMonitor.appendEvent({ event: "reload-ok", by: "reload.mjs", version: String(activated.state?.version ?? "") });
 console.log(`已重载：${patch} 第 ${plan.index} 行 ${plan.before} → ${plan.afterLine}；新实例已激活（v${String(activated.state.version ?? "?")}）`);
 // 同一句由 gate 打：重载之后那一步里，本插件的工具调用会以 UNKNOWN_TOOL 失败。
 console.log(RELOAD_WINDOW_NOTE);

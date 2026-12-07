@@ -516,6 +516,23 @@ async function testJsonBodyHidden() {
       error !== null && /散文/.test(String(error.message)),
       String(error?.message ?? "没有报错"),
     );
+    let objectError = null;
+    try {
+      await h.call("memory_write", {
+        kind: "fact",
+        key: "对象正文",
+        summary: "对象 body 不应落成 [object Object]",
+        body: { steps: [1] },
+        provenance: "doc",
+      });
+    } catch (thrown) {
+      objectError = thrown;
+    }
+    check(
+      "对象 body 被拒（不再折成 [object Object]）",
+      objectError !== null && /body 必须是字符串/.test(String(objectError.message)),
+      String(objectError?.message ?? "没有报错"),
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

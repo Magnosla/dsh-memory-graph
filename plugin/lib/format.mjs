@@ -96,12 +96,11 @@ export function formatNode(node, incoming = [], out = null, chainInfo = {}, lega
 export function formatExpand(value) {
   if (value.node == null) return "没有这个 id。";
   const rows = Array.isArray(value.nodes) ? value.nodes : [];
+  // 2026-12-07：死纤维默认完全静默——提示它等于让归档/被取代失去意义（用户判定）。
+  // 默认视角下「归档＝没有别的关联」：这不是信息丢失，是归档的定义。
+  // deadHidden 仍由域层计数；要看得显式给 includeDead:true（那时每行标「死纤维」）。
   if (rows.length === 0) {
-    const deadNote =
-      Number(value.deadHidden ?? 0) > 0
-        ? `；另有 ${value.deadHidden} 条指向已归档/被取代的块（加 includeDead:true 可看）`
-        : "";
-    return `${flat(value.node.key) || value.node.id} 没有可展开的关联（depth=${value.depth}${value.filtered ? "，已按 types 过滤" : ""}${deadNote}）。`;
+    return `${flat(value.node.key) || value.node.id} 没有可展开的关联（depth=${value.depth}${value.filtered ? "，已按 types 过滤" : ""}）。`;
   }
   const lines = rows.map((item, index) => {
     const note = item.note ? `（${flat(item.note)}）` : "";

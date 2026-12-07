@@ -1,8 +1,8 @@
 {
   "env": {
     "CHANGELOG_MANUAL": { "file": "lib/changelog-guard.mjs", "why": "设为 1 时放行对 变更记录.md 的 edit/write（手工重排历史时用，用完就关）" },
-    "DSH_MEMORY_DATA": { "file": "lib/paths.mjs", "why": "数据目录覆盖：改过目录名/搬迁时用；缺省按目录约定算" },
-    "DSH_PROFILE_DIR": { "file": "reload.mjs", "why": "profile 目录：重载时用它定位 cordis.patch.yml；tools/reload.mjs 同样读它" },
+    "DSH_MEMORY_DATA": { "file": "lib/paths.mjs", "single": true, "why": "数据目录覆盖：改过目录名/搬迁时用；缺省按目录约定算" },
+    "DSH_PROFILE_DIR": { "file": "lib/paths.mjs", "single": true, "why": "profile 目录：profilePatchPath 用它定位 cordis.patch.yml；gate/reload 经它推算，不再各自读 env" },
     "DSH_SESSION_ID": { "file": "diary.mjs", "why": "日记 CLI 的作者身份；未设或空串时 add 记 unknown 并警告（rate/comment 命令已下线）" }
   },
   "config": {

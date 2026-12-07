@@ -12,14 +12,14 @@ import { basename, dirname, relative, resolve } from "node:path";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
 import { checkDocs, collectDocs } from "./doc-policy.mjs";
-import { checkRefs, collectCode } from "./doc-refs.mjs";
+import { checkRefs } from "./doc-refs.mjs";
 import { pathKey, posixPath, resolveTarget } from "./guard-path.mjs";
 import { isMemoryDoc } from "./docs-backup.mjs";
 
 /** 消费者声明：根由组合根注入（data 边，见 lib/contracts.mjs）。 */
 export const NEEDS = [{ id: "workspace.root", key: "workspaceRoot", shape: "abs-path/v1" }];
 
-export function createDocGuard({ docsDir, pluginDir = "", workspaceRoot = "", exists = existsSync, read = readText } = {}) {
+export function createDocGuard({ docsDir, docCode = () => [], workspaceRoot = "", exists = existsSync, read = readText } = {}) {
   const dir = resolve(docsDir);
   // 相对路径按工作区根解析（宿主口径）；归一在 lib/guard-path.mjs，五处守卫共用。
   if (workspaceRoot === "") {
@@ -68,7 +68,7 @@ export function createDocGuard({ docsDir, pluginDir = "", workspaceRoot = "", ex
     const entries = docs.some((entry) => entry.rel === rel)
       ? docs.map((entry) => (entry.rel === rel ? { rel, text } : entry))
       : [...docs, { rel, text }];
-    const refProblems = checkRefs([...entries, ...(pluginDir === "" ? [] : collectCode(pluginDir))]);
+    const refProblems = checkRefs([...entries, ...docCode()]);
     const problems = [...errors, ...refProblems];
     return problems.length > 0 ? `文档策略拒绝写入：${problems.join("；")}` : undefined;
   };

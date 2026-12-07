@@ -3,9 +3,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 相对导入合规：这些是文件路径，不是包；零依赖约束只是不许 import "@deepseek-ai/*"。
 // 盘上只有一个 graph.json（节点记录）；节点模型在 lib/model.mjs，读写在 organs/ledger.mjs。
-import { MEMORY_DIR, DIARY_INDEX_PATH } from "./lib/paths.mjs";
+import { MEMORY_DIR, DIARY_INDEX_PATH, profilePatchPath, rootHintPath } from "./lib/paths.mjs";
+import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { formatResults, formatNode, formatExpand } from "./lib/format.mjs";
-import { formatStatus } from "./lib/status-text.mjs";
+import { formatStatus, patchWarnOf } from "./lib/status-text.mjs";
 import { staleCodeLine, pluginVersion } from "./lib/code-freshness.mjs";
 import { runtimeFiles } from "./lib/change-set.mjs";
 import { latestUserText, latestUserTextFromSession, sessionIdOf } from "./lib/host-text.mjs";
@@ -42,6 +43,7 @@ import { createGuards } from "./organs/guards.mjs";
 import { createReviewRequests } from "./organs/review-requests.mjs";
 import { MAP_MAX, evictOldest } from "./lib/limits.mjs";
 import { createLoadState } from "./organs/load-state.mjs";
+import { createReloadMonitor } from "./organs/reload-monitor.mjs";
 
 const name = "memory-graph";
 const inject = ["tools", "systemPrompt", "agents"];
@@ -62,7 +64,9 @@ function utcIso() {
  * 宿主激活失败不回滚、warn 只进宿主 console，所以「新实例到底起没起来」只能由插件自己写下来。
  */
 export function apply(ctx, config) {
-  const root = String(config?.root ?? MEMORY_DIR);
+  // 2026-12-07：root 必须 resolve——相对路径会被宿主按当前 cwd 解释，CLI 又不认非绝对提示，
+  // 两边会各用一棵库。
+  const root = resolve(String(config?.root ?? MEMORY_DIR));
   const loadState = createLoadState({ root });
   // 自检写入是副作用：检查/夹具类的一次性实例可关掉，免把真实库的 load-state 刷成自己。
   const enabled = config?.loadState !== false;
@@ -101,9 +105,21 @@ function applyPlugin(ctx, config) {
   // 本实例真正注册的工具名：加载末尾与 lib/tool-face.mjs 对账（名单是唯一出处）。
   const registered = [];
   // 数据目录只在一处定义（lib/paths.mjs）：宿主可以不配，缺省按约定算出来；
-  // config 里的值仍作 override，方便换库或临时副本。
-  const root = String(config?.root ?? MEMORY_DIR);
+  // config 里的值仍作 override，方便换库或临时副本。2026-12-07：resolve——相对路径会让
+  // 宿主按 cwd 落库，而 CLI 只认绝对提示，两边各用一棵。
+  const root = resolve(String(config?.root ?? MEMORY_DIR));
   const graphPath = join(root, "graph.json");
+  // 重载探针（2026-12-07）：每次实例加载/销毁都留一条流水；失败标记由 gate 写、健康行显示。
+  // 一次性实例（config.loadState=false）不写：它们若用真实数据根，会把流水刷成测试噪声。
+  const reloadMonitor = createReloadMonitor({ root });
+  if (config?.loadState !== false) {
+    try {
+      reloadMonitor.appendEvent({ event: "loaded", version: PLUGIN_VERSION, pid: process.pid });
+      ctx.effect(() => () => reloadMonitor.appendEvent({ event: "disposed", version: PLUGIN_VERSION }));
+    } catch {
+      // 观测不阻断加载。
+    }
+  }
   // 回顾请求与图同目录：它是待办不是缓存，重载插件不能把它清掉。
   const review = createReviewRequests({ path: join(root, "review-requests.json") });
   const injectPath = join(root, "inject.json");
@@ -132,6 +148,25 @@ function applyPlugin(ctx, config) {
     dataRoot: isLiveDoc ? dirname(root) : undefined,
   });
   let docWarn = "";
+  // 2026-12-06：profile patch 有两个来源（宿主 profileContext / CLI 的 DSH_PROFILE_DIR）。
+  // 不拆表；加载时比对一次，分叉就进状态行（写错文件会让重载不触发）。
+  let hostPatchPath = "";
+  try {
+    hostPatchPath = String(ctx.get?.("profileContext")?.patchPath ?? "");
+  } catch {
+    hostPatchPath = "";
+  }
+  const cliPatchPath = profilePatchPath();
+  // 2026-12-06（C）：把解析后的数据根写到 profile 旁；CLI 读同一份，别各自推。
+  // 只认宿主给的 patch 路径——夹具没有它就不写，避免把真实 profile 刷成假根。
+  try {
+    const hintPath = rootHintPath(hostPatchPath);
+    if (hintPath !== "") {
+      writeTextAtomicChecked(hintPath, `${JSON.stringify({ root, plugin: PLUGIN_DIR, at: utcIso() })}\n`, fileSha(hintPath), { backup: false });
+    }
+  } catch {
+    // 写不进提示文件就退回 env/默认；加载不因这个副作用失败。
+  }
   try {
     const docResult = docSync.plan();
     if (docResult.missing !== true) {
@@ -238,11 +273,13 @@ function applyPlugin(ctx, config) {
       dangling,
       diaryError: diaryState.error,
       diaryBad: diaryState.bad,
+      // 上次重载失败：由 gate/reload.mjs 写标记，健康行每回合提醒（下次会话也能看见）。
+      reloadWarn: reloadMonitor.failureLine(),
       usage: sessionId.length === 0 ? null : usage.stats(sessionId),
-      continuation: sessionId.length > 0 && turnkind.isContinuation(sessionId),
       projectionsMissing: !badge.projectionWired,
       reviewBroken: review.health().broken,
       docWarn,
+      patchWarn: patchWarnOf(hostPatchPath, cliPatchPath),
       smoke: smokeLine(),
     });
   }
@@ -325,11 +362,10 @@ function applyPlugin(ctx, config) {
       const stats = sessionId === "" ? null : usage.stats(sessionId);
       const step = sessionId === "" ? "" : usage.stepLine(sessionId);
       const pending = stats?.pendingCount ?? 0;
-      const continuation = sessionId === "" ? false : turnkind.isContinuation(sessionId);
-      // 持久提醒（2026-12-03）：继续型免；没查过 → 未检索；查过但还有命中未 cite → n-m。
-      const warn = continuation
-        ? ""
-        : stats?.hasTurn === true
+      // 持久提醒（2026-12-03；2026-12-07 改）：继续型不再免报——类型不重判，但召回门照拦，
+      // 文案必须与门一致，否则状态行说「接着上一回合」、写操作却被「本回合还没查过」拒掉。
+      const warn =
+        stats?.hasTurn === true
           ? pending > 0
             ? `${pending} 次检索未引用`
             : ""

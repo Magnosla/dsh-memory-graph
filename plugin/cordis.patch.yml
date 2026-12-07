@@ -5,6 +5,6 @@
       # 搬迁或换库时用 DSH_MEMORY_DATA 覆盖。留 root/diaryIndex 也可以（宿主传得进），
       # 但那是 override，不是唯一出处。
       config:
-        # 检修时才改成 true：会多注册 memory_authority、memory_restore、memory_set_area、memory_retitle（每轮 schema 只在这时出现）。
+        # 检修时才改成 true：会多注册 memory_restore、memory_set_area、memory_retitle（memory_authority 已常驻）。
         # 2026-11-29 10:18 临时开启：整理 7 条项目节点归区；整理完立即改回 false 并重载。
         maintenance: false

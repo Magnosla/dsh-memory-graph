@@ -122,5 +122,9 @@
   "lib/verify/timeouts.mjs": "（自动）验证链上子进程的超时（2026-12-02，M-10①）。",
   "lib/load-state.mjs": "（自动）加载自检的只读一半（2026-12-05，6.1/6.2）：load-state 的读、等待激活、失败话术。",
   "organs/load-state.mjs": "（自动）加载自检器官：实例加载成功/失败写一条 load-state（写盘归器官；读与等待在 lib/load-state.mjs）。",
-  "lib/suite-names.mjs": "（自动）套件名单：唯一出处。文档 auto:suites 与 tests/suite-list.mjs 都从这里取，"
+  "lib/suite-names.mjs": "（自动）套件名单：唯一出处。文档 auto:suites 与 tests/suite-list.mjs 都从这里取，",
+  "lib/call-sites.mjs": "（自动）调用点投影：一个值被谁调用。纯函数，输入是 [{ file, source }]，不读盘。",
+  "lib/dup-call-guard.mjs": "（自动）双击确认：写/编辑的提案内容里出现某契约值的生产者调用，但目标文件不在该值的 refs 里时，",
+  "lib/reload-monitor.mjs": "（自动）重载观测的只读面：失败标记读取与健康行话术。",
+  "organs/reload-monitor.mjs": "（自动）重载观测（写端）：失败标记 + 事件流水。gate / reload.mjs 写，插件读（健康行显示）。"
 }

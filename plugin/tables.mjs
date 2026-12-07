@@ -17,7 +17,17 @@ function runSelfCheck() {
   const bytes = readBytes(join(HERE, "tests", "verify", "canaries.mjs"));
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const body = { canaries: CANARIES.length, sha256 };
-  writeTextAtomicChecked(SELF_CHECK_PATH, `${JSON.stringify(body, null, 2)}\n`, fileSha(SELF_CHECK_PATH), { backup: false });
+  try {
+    writeTextAtomicChecked(SELF_CHECK_PATH, `${JSON.stringify(body, null, 2)}\n`, fileSha(SELF_CHECK_PATH), {
+      backup: false,
+    });
+  } catch (error) {
+    // 2026-12-07：STALE_FILE 用一句话说清，不甩堆栈。
+    console.error(
+      `没写 self-check.json：${error?.code === "STALE_FILE" ? "文件在你读入之后变过，重跑一次" : String(error?.message ?? error)}`,
+    );
+    process.exit(1);
+  }
   console.log(`已写 ${SELF_CHECK_PATH}：${body.canaries} 条金丝雀，sha256=${sha256.slice(0, 12)}…`);
   process.exit(0);
 }

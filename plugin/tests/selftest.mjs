@@ -6,6 +6,7 @@ import { setShowOk, tally } from "./harness.mjs";
 import { SUITES } from "./suite-list.mjs";
 import { summarizeSuites } from "../lib/verify/report.mjs";
 import { posixPath } from "../lib/guard-path.mjs";
+import { stableTreeHash } from "../lib/change-set.mjs";
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -128,6 +129,9 @@ if (onlyArg !== undefined) {
 }
 
 const runs = [];
+// 2026-12-07：测试期间有人改运行期文件 → 这次结果作废。以前的表现是子进程撞上临时文件消失
+// 而 CRASH，或者 mtime/文件集断言随机红——两种都读不出「是并发改动，不是代码坏」。
+const treeBefore = stableTreeHash(PLUGIN);
 for (const suite of selected) {
   console.log(`\n== ${suite.name}`);
   const beforePassed = tally.passed;
@@ -146,6 +150,15 @@ for (const suite of selected) {
   if (jsonArg !== undefined) {
     writeFileSync(jsonArg.slice("--json=".length), `${JSON.stringify(summarizeSuites(runs))}\n`, "utf8");
   }
+}
+
+const treeAfter = stableTreeHash(PLUGIN);
+if (treeBefore !== treeAfter) {
+  const message =
+    "运行期文件在测试期间被改（stableTreeHash 变了），本次结果作废——等改动停下后重跑一次";
+  console.log(`\n!! ${message}`);
+  tally.failures.push(message);
+  runs.push({ name: "harness", passed: 0, failures: [message], crashed: false });
 }
 
 const skippedNote = tally.skipped.length > 0 ? `，跳过 ${tally.skipped.length} 项` : "";

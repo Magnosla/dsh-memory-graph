@@ -6,7 +6,7 @@
 // covers: lib/status-text.mjs
 
 import { check, runEach } from "../harness.mjs";
-import { formatStatus } from "../../lib/status-text.mjs";
+import { formatStatus, patchWarnOf } from "../../lib/status-text.mjs";
 
 const base = {
   nodeCount: 0,
@@ -21,6 +21,8 @@ const base = {
   usage: null,
   continuation: false,
   docWarn: "",
+  patchWarn: "",
+  reloadWarn: "",
   smoke: "",
 };
 
@@ -37,6 +39,14 @@ async function testHealthyIsSilent() {
     render({ nodeCount: 5, areaCount: 8, grownAreas: 2 }),
   );
   check("冒烟通过不出现", !render({ smoke: "冒烟：通过" }).includes("冒烟"), render({ smoke: "冒烟：通过" }));
+  // 2026-12-07：上次重载失败是跨会话提醒——进健康行，直到下一次成功重载清掉标记。
+  check(
+    "上次重载失败进健康行",
+    render({ reloadWarn: "，【上次重载未激活（19:01:49，gate）：看 hmr-events.jsonl 与宿主 console】" }).includes(
+      "上次重载未激活",
+    ),
+    render({ reloadWarn: "，【上次重载未激活（19:01:49，gate）：看 hmr-events.jsonl 与宿主 console】" }),
+  );
   check(
     "冒烟失败才出现",
     render({ smoke: "冒烟：失败（key=k 未命中）" }).includes("冒烟：失败"),
@@ -102,11 +112,11 @@ async function testWithSession() {
       "本次运行已落盘 1 条；本轮召回 5 条 / 引用 0 条。",
     render({ usage: { hasTurn: true, recalled: 5, session: 1, pendingCount: 0 } }),
   );
-  // 续做本来就不查：报「未检索」会把合规读成遗漏。
+  // 2026-12-07：继续型不再免报——类型不重判，但召回门照拦，文案与门同口径。
   check(
-    "续做不报未检索",
+    "续做仍报未检索（与召回门同口径）",
     render({ usage: { hasTurn: false, recalled: 0, session: 0 }, continuation: true }) ===
-      "本次运行已落盘 0 条。",
+      "本次运行已落盘 0 条；本轮未检索。",
     render({ usage: { hasTurn: false, recalled: 0, session: 0 }, continuation: true }),
   );
   // 异常与会话同时存在：健康行在前，可操作的那句在后。
@@ -134,6 +144,17 @@ async function testPunctuation() {
   check("不出现连续标点「，。」", samples.every((s) => !s.includes("，。")), samples.join(" | "));
 }
 
+async function testPatchWarn() {
+  // 2026-12-06：profile patch 有两个来源；分叉必须进状态行，缺一侧不报。
+  check("patch 来源一致不报", patchWarnOf("C:\\a\\p.yml", "c:\\a\\p.yml") === "", "");
+  check("patch 缺一侧不报", patchWarnOf("", "C:\\a\\p.yml") === "" && patchWarnOf("C:\\a\\p.yml", "") === "", "");
+  check(
+    "patch 来源不一致要报",
+    render({ patchWarn: patchWarnOf("C:\\a\\p.yml", "D:\\b\\p.yml") }).includes("profile patch 路径不一致"),
+    render({ patchWarn: patchWarnOf("C:\\a\\p.yml", "D:\\b\\p.yml") }),
+  );
+}
+
 export const covers = ["lib/status-text.mjs"];
 
 export async function run() {
@@ -142,5 +163,6 @@ export async function run() {
     ["testAnomaliesShowOneLine", testAnomaliesShowOneLine],
     ["testWithSession", testWithSession],
     ["testPunctuation", testPunctuation],
+    ["testPatchWarn", testPatchWarn],
   ]);
 }

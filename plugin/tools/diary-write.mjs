@@ -25,6 +25,13 @@ export function createDiaryWriteTool({ defineTool, ledger, diary, diaryWrite }) 
     },
     async execute(args, port) {
       return ledger.serial(async () => {
+        // 2026-12-07：非字符串会被 String() 折成 "[object Object]" 写进日记与索引。
+        if (args.hook !== undefined && typeof args.hook !== "string") {
+          throw new Error(`diary_write 的 hook 必须是字符串；收到 ${JSON.stringify(args.hook)}。`);
+        }
+        if (args.body !== undefined && typeof args.body !== "string") {
+          throw new Error(`diary_write 的 body 必须是字符串；收到 ${JSON.stringify(args.body)}。`);
+        }
         const hook = String(args.hook ?? "").trim();
         const body = String(args.body ?? "");
         if (hook.length === 0) throw new Error("diary_write 需要 hook（一句话）。");

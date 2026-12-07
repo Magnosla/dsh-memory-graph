@@ -58,7 +58,7 @@ async function testWiring() {
     check("投影注册到达宿主", h.host.defs.has("memory-turn-kind"));
     const kinds = Object.keys(KIND_LABELS);
     check(
-      "五条判错命令都注册了",
+      "六条判错命令都注册了",
       kinds.every((kind) => h.host.commands.has(`memory-correct-${kind}`)),
       kinds.join(","),
     );
@@ -75,12 +75,23 @@ async function testWiring() {
     );
 
     const result = await h.host.commands.get("memory-correct-decision").handler({ agent });
-    check("判错命令返回已确认", /已确认/.test(String(result?.text ?? "")), JSON.stringify(result));
+    check("判错命令：改判返回已改判", /已改判/.test(String(result?.text ?? "")), JSON.stringify(result));
     const log = await readWhenWritten(join(root, "turn-kinds.jsonl"), '"corrected":"decision"');
     check(
       "correction 落日志（corrected=decision、source=command）",
       log.includes('"corrected":"decision"') && log.includes('"source":"command"'),
       log.slice(-240),
+    );
+    // 2026-12-07：选中的正是机器判的那类 → 记确认，不进 correction 集。
+    const confirmResult = await h.host.commands.get("memory-correct-verification").handler({ agent });
+    check("判错命令：同类再点返回已确认", /已确认/.test(String(confirmResult?.text ?? "")), JSON.stringify(confirmResult));
+    const confirmLog = await readWhenWritten(join(root, "turn-kinds.jsonl"), '"t":"confirmation"');
+    check(
+      "confirmation 落日志且不是 correction",
+      confirmLog.includes('"t":"confirmation"') &&
+        confirmLog.includes('"corrected":"verification"') &&
+        confirmLog.includes('"choice":"verification"'),
+      confirmLog.slice(-240),
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

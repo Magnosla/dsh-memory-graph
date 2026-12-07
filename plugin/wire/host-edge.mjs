@@ -88,18 +88,25 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
       });
       return { kind: "error", text: `确认未记录（${diag.error || "no-turn"}）` };
     }
+    const machine = view?.kind ?? info?.kind ?? "unknown";
+    // mixed 不是协议类型：记成「未判定」+ mixed 标记；其余按所选类。
+    const corrected = kind === "mixed" ? "unknown" : kind;
+    // 选中的正是机器判的：这是确认，不是纠错——分开记，否则修正样本里混着大量确认（2026-12-07）。
+    const confirmed = corrected === machine;
     turnkind.log({
-      t: "correction",
+      t: confirmed ? "confirmation" : "correction",
       ts: utcIso(),
       session: sessionId,
       turn,
-      machine: view?.kind ?? info?.kind ?? "unknown",
-      corrected: kind,
+      machine,
+      corrected,
+      choice: kind,
+      ...(kind === "mixed" ? { mixed: true } : {}),
       text: String(info?.text ?? "").slice(0, 1000),
       source: "command",
       via: view === null ? "map" : "view",
     });
-    return { kind: "success", text: `已确认：${label}（样本已记录）` };
+    return { kind: "success", text: confirmed ? `已确认：${label}` : `已改判：${label}（样本已记录）` };
   }
 
   /** 三条注册：投影 → 命令 → 路由。顺序在这里可见，不靠阅读位置保证。 */

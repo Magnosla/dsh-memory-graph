@@ -29,6 +29,9 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
     async execute(args) {
       return ledger.serial(async () => {
         ledger.requireLoaded();
+        if (args.id !== undefined && typeof args.id !== "string") {
+          throw new Error(`memory_restore 的 id 必须是字符串；收到 ${JSON.stringify(args.id)}。`);
+        }
         const id = String(args.id ?? "").trim();
         const node = ledger.live(id);
         if (node === undefined) {
@@ -108,6 +111,9 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
     async execute(args) {
       return ledger.serial(async () => {
         ledger.requireLoaded();
+        if (args.id !== undefined && typeof args.id !== "string") {
+          throw new Error(`memory_set_area 的 id 必须是字符串；收到 ${JSON.stringify(args.id)}。`);
+        }
         if (!Array.isArray(args.area) || args.area.some((id) => typeof id !== "string")) {
           throw new Error(`memory_set_area 的 area 必须是字符串数组；收到 ${JSON.stringify(args.area)}。`);
         }

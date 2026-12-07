@@ -28,6 +28,13 @@ import { LINK_ORDER, LINK_TYPES, linkEndpointProblem } from "../lib/links.mjs";
 import { STATUSES } from "../lib/node-tables.mjs";
 
 const STATUS_SET = new Set(STATUSES);
+// 三态转移白名单（2026-12-07）：工具面只走得到 archived→active（restore），但 migrate / CLI
+// 能直发 status——在器官这里拒绝非法转移，别让被取代的条目借 status 复活。
+const STATUS_TRANSITIONS = {
+  active: ["superseded", "archived"],
+  archived: ["active"],
+  superseded: ["archived"],
+};
 const COUNTERS = new Set(["cite", "miss", "touch"]);
 
 /** 进程是否还活着：kill(pid, 0) 不投递信号，只探存在（EPERM 也算在）。 */
@@ -63,7 +70,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   let lostWrites = 0;
   // 2026-12-05（M-3）：计数落盘被写权挡下的次数。flush 不许静默丢计数——
   // 「丢失必留痕」对结构写与计数写是同一条承诺。
-  let counterSkips = 0;
+  let counterSkips = 0; // 写权在别的会话（真正的并发写者）挡下的次数 → 进「问题」
   let writeBackFailed = false;
   let badStatus = 0;
   let danglingEdges = 0;
@@ -243,15 +250,17 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       // 折叠后的 snapshot——永远看不见。这里计数并报出去；下一次结构写会把首个副本物理删掉。
       if (nodes.has(node.id)) duplicateIds += 1;
       nodes.set(node.id, node);
-      if (node.status === "active") {
-        const index = keyIndex(node.scope, node.key);
-        // 缺 key 的坏节点不进索引：否则会占住 ""/"undefined" 槽，让查重失真。
-        if (index !== "") {
-          // 同 key 多 active：写端会拒，但 migrate / 手改 / CLI 能造出来。加载时不能静默。
-          if (byKey.has(index) && byKey.get(index) !== node.id) duplicateKeys += 1;
-          byKey.set(index, node.id);
-        }
-      }
+    }
+    // 2026-12-07：同 id 双行时 nodes 被后一行覆盖，但先出现那行的 key 索引还留着——它会让
+    // byKeyOf 返回一条 key 对不上的节点，之后同 key 写入被假冲突拒。按最终 nodes 重建。
+    for (const node of nodes.values()) {
+      if (node.status !== "active") continue;
+      const index = keyIndex(node.scope, node.key);
+      // 缺 key 的坏节点不进索引：否则会占住 ""/"undefined" 槽，让查重失真。
+      if (index === "") continue;
+      // 同 key 多 active：写端会拒，但 migrate / 手改 / CLI 能造出来。加载时不能静默。
+      if (byKey.has(index) && byKey.get(index) !== node.id) duplicateKeys += 1;
+      byKey.set(index, node.id);
     }
     for (const node of nodes.values()) {
       for (const edge of node.edges) {
@@ -288,10 +297,12 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       loadError = error?.code === "ENOENT" ? "GRAPH_MISSING" : String(error?.code ?? error?.message ?? "read error");
       return;
     }
+    // 2026-12-05（M-1）：解析与 loadedSha 必须来自同一份字节。原先 readText 之后再用 fileSha
+    // 读第二遍，两次读之间别的进程写盘时会把「旧内容」配上「新 sha」——下一次写就放过了覆盖。
+    // 2026-12-07：提到 try 外，修复写回也拿它当期望 sha——读到的坏文件字节就是基准；
+    // 别人在这之间把主文件修好，写入会 STALE 而不是拿 .bak 覆盖掉它。
+    const readSha = bytesSha(bytes);
     try {
-      // 2026-12-05（M-1）：解析与 loadedSha 必须来自同一份字节。原先 readText 之后再用 fileSha
-      // 读第二遍，两次读之间别的进程写盘时会把「旧内容」配上「新 sha」——下一次写就放过了覆盖。
-      const readSha = bytesSha(bytes);
       applySnapshot(parseGraph(text));
       loadedSha = readSha;
       recoveredFromBak = false;
@@ -308,7 +319,9 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
         loaded = true;
         let wroteBack = false;
         try {
-          writeTextAtomicChecked(graphPath, serializeGraph(snapshot()), fileSha(graphPath), { backup: false });
+          // 2026-12-07：期望 sha 用读入时的坏文件字节（readSha），不是写前现取——现取会让
+          // 「别人刚修好主文件」被我们拿 .bak 覆盖掉，且那次写对方不会重载。
+          writeTextAtomicChecked(graphPath, serializeGraph(snapshot()), readSha, { backup: false });
           wroteBack = true;
         } catch {
           // 写不回去就保持警告，交给下一次结构写；但要留痕（M-3：失败必留痕）。
@@ -419,6 +432,12 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       if (node === undefined) throw new Error(`status 指向不存在的节点：${String(op.id)}`);
       if (!STATUS_SET.has(op.status)) {
         throw new Error(`status 只能是 active | superseded | archived，收到 ${JSON.stringify(op.status)}`);
+      }
+      // 2026-12-07：转移表在改状态之前判——非法转移不能先 dropKeyPointer 再抛。
+      if (op.status !== node.status && !(STATUS_TRANSITIONS[node.status] ?? []).includes(op.status)) {
+        throw new Error(
+          `非法状态转移：${node.status} → ${op.status}（${node.id}）。被取代的不能还原，只能归档；要改内容就写新版本。`,
+        );
       }
       dropKeyPointer(node);
       node.status = op.status;
@@ -644,10 +663,10 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     try {
       // 2026-12-05（M-3）：计数落盘也是整图重写，与结构写同一个窗口——必须过写权。
       if (ensureOwnership()) {
-        // 刚接管：上一个写者可能刚写过，内存图不能当基准；重载会丢掉这次计数（留痕）。
+        // 刚接管：上一个写者可能刚写过，内存图不能当基准；重载会丢掉这次计数。
+        // 预期行为（重载/死写者接手后的第一次落盘必撞上），不提示：计数是自评，丢一轮不改记忆内容。
         reloadFromDisk();
         countersDirty = false;
-        counterSkips += 1;
         return false;
       }
       persist();
@@ -713,7 +732,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     if (lostWrites > 0) problems.push(`${lostWrites} 次结构写落盘后立刻被别的进程覆盖（毫秒竞态）——那几次写入可能已丢，重试一次`);
     // 2026-12-05（M-3）：计数写被写权挡下也要留痕，不能只写不读。
     if (counterSkips > 0) {
-      problems.push(`${counterSkips} 次计数落盘被跳过（写权在别的会话，或刚接管）——那几次 cite/miss/touch 没有落盘`);
+      problems.push(`${counterSkips} 次计数落盘被跳过（写权在别的会话）——那几次 cite/miss/touch 没有落盘`);
     }
     if (writeBackFailed) problems.push("从 .bak 恢复后写回主文件失败：主文件仍是坏副本，下一次结构写会以磁盘 sha 为基准再试，别在修好前手改");
     if (notifyError.length > 0) problems.push(`落盘通知回调失败（${notifyError}）`);
@@ -732,7 +751,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     if (problems.length > 0) {
       lines.push(
         `⚠ 记忆库自检异常：${problems.join("；")}。`,
-        "**不要绕开**：先读 `_AI协作区\\记忆系统\\手册.md`（症状表在 §5，修改规程在 §6，回滚在 §7），再动 `plugin\\organs\\ledger.mjs`；修完按总则 §四.4 记一条。",
+        "**不要绕开**：先读 `_AI协作区\\记忆系统\\手册.md`（症状表在 §5，修改规程在 §6，回滚在 §7），再动 `plugin\\organs\\ledger.mjs`；修完在 `_AI协作区\\记忆系统\\变更记录.md` 留一行（总则 §一）。",
         "在你修好之前，凡是被这个异常波及的检索结果都不可信。",
       );
     }

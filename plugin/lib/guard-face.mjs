@@ -15,20 +15,21 @@ import { createRecallGate } from "./recall-gate.mjs";
 import { createDocsBackupGuard } from "./docs-backup.mjs";
 import { createDocGuard } from "./doc-guard.mjs";
 import { createChangelogGuard } from "./changelog-guard.mjs";
+import { createDupCallGuard } from "./dup-call-guard.mjs";
 
 export const GUARD_FACE = [
   {
     name: "write-guard",
     file: "lib/write-guard.mjs",
     create: createWriteGuard,
-    needs: ["pluginDir", "backupEdit", "workspaceRoot", "graphPath"],
+    needs: ["insidePluginTree", "mutationInFlight", "backupEdit", "workspaceRoot", "graphPath"],
     purpose: "写前必读；写完未变的文件可再写；记忆图/配置不可手改",
   },
   {
     name: "backup-guard",
     file: "lib/backup-guard.mjs",
     create: createBackupGuard,
-    needs: ["markerPath", "pluginDir", "workspaceRoot", "backupsDir", "snapshotFn"],
+    needs: ["markerPath", "insidePluginTree", "workspaceRoot", "backupsDir", "snapshotFn"],
     purpose: "改插件树前先拍整批快照",
   },
   { name: "pwsh-guard", file: "lib/pwsh-guard.mjs", create: createPwshGuard, needs: [], purpose: "拦 pwsh 文本 I/O 与已知 5.1 陷阱" },
@@ -46,7 +47,7 @@ export const GUARD_FACE = [
     name: "reload-guard",
     file: "lib/reload-guard.mjs",
     create: createReloadGuard,
-    needs: ["pluginDir", "baselinePath", "patchPath"],
+    needs: ["currentTree", "baselinePath", "patchPath"],
     purpose: "树≠gate baseline 时拒绝重载；手改 patch 首回警告",
   },
   {
@@ -67,7 +68,7 @@ export const GUARD_FACE = [
     name: "doc-guard",
     file: "lib/doc-guard.mjs",
     create: createDocGuard,
-    needs: ["docsDir", "pluginDir", "workspaceRoot"],
+    needs: ["docsDir", "workspaceRoot", "docCode"],
     purpose: "写文档前重算标签/日期/勾选/开放标题",
   },
   {
@@ -76,5 +77,12 @@ export const GUARD_FACE = [
     create: createChangelogGuard,
     needs: ["changelogPath", "workspaceRoot"],
     purpose: "变更记录只许 CLI 写",
+  },
+  {
+    name: "dup-call-guard",
+    file: "lib/dup-call-guard.mjs",
+    create: createDupCallGuard,
+    needs: ["workspaceRoot", "relOf"],
+    purpose: "写/编辑新增未声明的生产者调用时，先拒一次（双击确认）",
   },
 ];

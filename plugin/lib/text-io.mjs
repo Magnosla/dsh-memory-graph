@@ -12,13 +12,22 @@ function looksUtf16(bytes) {
   }
   const sample = bytes.subarray(0, Math.min(bytes.length, 64));
   if (sample.length < 8) return false;
-  let odd = 0;
-  let zeros = 0;
-  for (let i = 1; i < sample.length; i += 2) {
-    odd += 1;
-    if (sample[i] === 0) zeros += 1;
+  // 2026-12-07：两侧都看。原来只查奇数位——无 BOM 的 UTF-16BE 永远认不出；
+  // UTF-16LE 的中文短文本（「。」= 02 30）字节恰好合法 UTF-8，靠解码后的控制字符兜底（见 decodeUtf8）。
+  let oddZeros = 0;
+  let oddSlots = 0;
+  let evenZeros = 0;
+  let evenSlots = 0;
+  for (let i = 0; i < sample.length; i += 1) {
+    if (i % 2 === 1) {
+      oddSlots += 1;
+      if (sample[i] === 0) oddZeros += 1;
+    } else {
+      evenSlots += 1;
+      if (sample[i] === 0) evenZeros += 1;
+    }
   }
-  return zeros / odd > 0.5;
+  return oddZeros / oddSlots > 0.5 || (evenSlots > 0 && evenZeros / evenSlots > 0.5);
 }
 
 export function decodeUtf8(buffer, path = "") {
@@ -26,7 +35,7 @@ export function decodeUtf8(buffer, path = "") {
   if (looksUtf16(bytes)) {
     throw new Error(
       `这不是 UTF-8，是 UTF-16（PowerShell 的 > 重定向默认这么写）：${path || "(内存)"}。` +
-        "改用 node 写文件，或 PowerShell 的 Out-File -Encoding utf8。",
+        "改用 node 或 write 工具落盘。",
     );
   }
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
@@ -35,6 +44,11 @@ export function decodeUtf8(buffer, path = "") {
   const text = bytes.toString("utf8");
   if (!Buffer.from(text, "utf8").equals(bytes)) {
     throw new Error(`不是合法 UTF-8（疑似 GBK 或 ANSI）：${path || "(内存)"}`);
+  }
+  // 2026-12-07：UTF-16LE 的中文短文本（如「。」= 02 30）字节恰好是合法 UTF-8，零字节判据与
+  // 往返校验都不响——控制字符是最后一道识别：JSON / 散文里不该出现 C0 控制符。
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)) {
+    throw new Error(`含控制字符（疑似 UTF-16 被当 UTF-8 解码）：${path || "(内存)"}`);
   }
   return text;
 }

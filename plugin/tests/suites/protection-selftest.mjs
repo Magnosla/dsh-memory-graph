@@ -7,6 +7,7 @@ import { diffCount, stableTreeHash, treeHash } from "../../lib/change-set.mjs";
 import { parseArgs } from "../../lib/guard-args.mjs";
 import { createBackupGuard } from "../../lib/backup-guard.mjs";
 import { createReloadGuard } from "../../lib/reload-guard.mjs";
+import { isUnder } from "../../lib/guard-path.mjs";
 import { createPwshGuard } from "../../lib/pwsh-guard.mjs";
 import { createPluginManagerGuard } from "../../lib/plugin-manager-guard.mjs";
 import { mutationInFlight } from "../../lib/mutation-lock.mjs";
@@ -21,7 +22,7 @@ export async function run() {
     writeFileSync(join(dir, "a.mjs"), "export const x = 1;\n", "utf8");
     const baselinePath = join(dir, "baseline.json");
     writeFileSync(baselinePath, JSON.stringify({ version: 1, files: treeHash(dir) }), "utf8");
-    const reload = createReloadGuard({ pluginDir: dir, baselinePath });
+    const reload = createReloadGuard({ currentTree: () => treeHash(dir), baselinePath });
 
     check("重载守卫：无关工具放行", reload({ name: "memory_search", arguments: {} }) === undefined, "");
     check(
@@ -99,6 +100,22 @@ export async function run() {
     check("pwsh 守卫：mv 首次警告", typeof pwshCall("mv a.md b.md") === "string");
     check("pwsh 守卫：mv 第二次放行", pwshCall("mv a.md b.md") === undefined);
     check("pwsh 守卫：改过字样的命令重新警告", typeof pwshCall("Remove-Item x.md -Force") === "string");
+    // 2026-12-07：-WhatIf 只认语句末尾；引号里的文件名与 -WhatIf:$false 都不豁免。
+    check("pwsh 守卫：末尾 -WhatIf 放行", pwshCall("Remove-Item x.md -WhatIf") === undefined);
+    check(
+      "pwsh 守卫：引号内 -WhatIf 不豁免",
+      typeof pwshCall("Remove-Item 'old -WhatIf notes.txt'") === "string",
+    );
+    check("pwsh 守卫：-WhatIf:$false 不豁免", typeof pwshCall("Remove-Item x.md -WhatIf:$false") === "string");
+    // 2026-12-07：双引号里的 $() 会执行；文本 IO 与重定向都要判。
+    check(
+      "pwsh 守卫：双引号内 $() 里的 Get-Content 被拒",
+      typeof pwshCall('Write-Output "$(Get-Content a.md)"') === "string",
+    );
+    check(
+      "pwsh 守卫：双引号内 $() 的重定向被拒",
+      typeof pwshCall('"$(node x.mjs > out.txt)"') === "string",
+    );
     // 2026-12-04 审计：二次确认键带 agent 维度——A 确认过的删除不能替 B 也确认。
     const asAgent = (agentId) => (command) => pwsh({ name: "pwsh", arguments: { command }, agent: { id: agentId } });
     const agentA = asAgent("agent-a");
@@ -223,11 +240,11 @@ export async function run() {
     const snapshots = [];
     const backup = createBackupGuard({
       markerPath,
-      pluginDir,
+      insidePluginTree: (t) => isUnder(pluginDir, t),
       workspaceRoot: ws,
       backupsDir,
-      snapshotFn: ({ pluginDir: p, backupsDir: b }) => {
-        snapshots.push([p, b]);
+      snapshotFn: () => {
+        snapshots.push([0, 0]);
         writeFileSync(markerPath, "ok", "utf8");
       },
     });
@@ -264,7 +281,7 @@ export async function run() {
     rmSync(markerPath, { force: true });
     const failing = createBackupGuard({
       markerPath,
-      pluginDir,
+      insidePluginTree: (t) => isUnder(pluginDir, t),
       workspaceRoot: ws,
       backupsDir,
       snapshotFn: () => {

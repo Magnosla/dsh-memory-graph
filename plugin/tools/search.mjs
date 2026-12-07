@@ -43,13 +43,12 @@ export function createSearchTool({ defineTool, formatResults, ledger, recall, us
       const sessionId = port?.sessionId;
       return ledger.serial(async () => {
         ledger.requireLoaded();
-        // 只收有限数字（2026-12-02）：NaN/字符串以前被兜成默认 10 条，调用方以为参数生效了。
-        // 2.5 仍按既有契约向下取整；越界与非法值直接报错，不再夹取。
+        // 2026-12-07：与 expand/suggest 同口径——非整数硬拒。原先 2.5 被静默取整，调用方以为参数生效了。
         const requested = args.limit === undefined ? DEFAULT_LIMIT : args.limit;
-        if (typeof requested !== "number" || !Number.isFinite(requested) || requested < 1) {
-          throw new Error(`memory_search 的 limit 必须是不小于 1 的数字；收到 ${JSON.stringify(args.limit)}。`);
+        if (!Number.isInteger(requested) || requested < 1) {
+          throw new Error(`memory_search 的 limit 必须是不小于 1 的整数；收到 ${JSON.stringify(args.limit)}。`);
         }
-        const limit = Math.floor(requested);
+        const limit = requested;
         if (limit > MAX_LIMIT) {
           throw new Error(`memory_search 的 limit 不能超过 ${MAX_LIMIT}；收到 ${JSON.stringify(args.limit)}。`);
         }

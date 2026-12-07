@@ -5,8 +5,10 @@
 // 却把 Copy-Item / Get-Date 挡住，两头不讨好。
 // 2026-12-02 二次审计后收窄：剪贴板两个移出名单（不碰文件）；[IO.File] 整族撤销——.NET 默认编码是 UTF-8，
 // 既不按 GBK 解码也不写 UTF-16，那一族的理由是假的（它拦的是正确路径，而 node 这条错误路径是通的）。
-// 写文件这一侧**故意不闭合**（Tee-Object / Export-* / -Redirect* 仍放行）：能写文件的动词是开放集，
-// 补一条就是承认没闭合；靠话术（pwsh 不落盘）+ text-io 的 UTF-16 识别兜底——漏一次是响的，不是静默的。
+// 写文件这一侧**故意不闭合**（Tee-Object、Start-Process -Redirect*、cmd /c 重定向仍放行；
+// Export-Csv / Import-Csv 与 clc / ipcsv / epcsv 已在名单里拦，其余 Export-* 放行）：
+// 能写文件的动词是开放集，补一条就是承认没闭合；靠话术（pwsh 不落盘）+ text-io 的 UTF-16 识别兜底
+// ——漏一次是响的，不是静默的。
 // 命令位置匹配：行首、; | & 换行、`(` 与 `{` 之后、赋值号之后；字符串/参数里出现的词不算（有夹具钉住）。
 // 另有两条独立规则：node -e/-p 等解释器载荷双引号形状、删除/移动的二次确认。
 import { parseArgs } from "./guard-args.mjs";
@@ -35,6 +37,108 @@ const REDIRECT_DENY =
 // 删除/移动：二次确认闸。
 const MUTATION_RE =
   /(?:^|[\s(|&;'"{])\s*(?:remove-item|move-item|rm|ri|rd|rmdir|del|erase|mi|move|mv|ren|rename)\b/i;
+
+/** 从 `open`（指向 `(`）找配对的 `)`；跳过引号内文本与反引号转义。没闭合返回 -1。 */
+function matchParen(text, open) {
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "`") {
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === "`") {
+          i += 2;
+          continue;
+        }
+        if (text[i] === '"') break;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * 双引号里的 `$()` 是命令替换，PowerShell 会执行（单引号不会）。
+ * 2026-12-07：原先把整个引号段当字面量，`"$(Get-Content f)"` / `"$(node x > out)"`
+ * 两道闸都看不见。这里把内容展开成顶层命令段再判，只展开双引号内的。
+ */
+function expandSubexpressions(text) {
+  let out = "";
+  let quote = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "`" && quote !== "'") {
+      out += ch;
+      if (i + 1 < text.length) {
+        out += text[i + 1];
+        i += 1;
+      }
+      continue;
+    }
+    if (quote === "'") {
+      out += ch;
+      if (ch === "'") quote = "";
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = "";
+        out += ch;
+        continue;
+      }
+      if (ch === "$" && text[i + 1] === "(") {
+        const end = matchParen(text, i + 1);
+        if (end > 0) {
+          out += `" ; ${expandSubexpressions(text.slice(i + 2, end))} ; "`;
+          i = end;
+          continue;
+        }
+      }
+      out += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "$" && text[i + 1] === "(") {
+      const end = matchParen(text, i + 1);
+      if (end > 0) {
+        out += ` ; ${expandSubexpressions(text.slice(i + 2, end))} ; `;
+        i = end;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
 
 /**
  * 按「命令位置」切段：; | & 换行以及 `(` `{`（子表达式/脚本块的开始），**引号内不切**（`python -c "a;b"` 是一段）。
@@ -283,17 +387,21 @@ export function createPwshGuard({ now = () => Date.now() } = {}) {
     const args = parseArgs(execution.arguments);
     const command = typeof args?.command === "string" ? args.command : "";
     if (command.trim() === "") return undefined;
-    const evalHint = codeEvalProblem(command);
+    // 2026-12-07：双引号里的 $() 展开成命令段，否则命令替换里的文本 IO / 重定向全被当字符串跳过。
+    const expanded = expandSubexpressions(command);
+    const evalHint = codeEvalProblem(expanded);
     if (evalHint !== null) return evalHint;
     // 文本 IO 两路：cmdlet（含别名）、引号外的写文件重定向（2026-12-02 起不再管 [IO.File]）。
-    if (textIoProblem(command) !== null) return TEXT_IO_DENY;
-    if (redirectionProblem(command)) return REDIRECT_DENY;
+    if (textIoProblem(expanded) !== null) return TEXT_IO_DENY;
+    if (redirectionProblem(expanded)) return REDIRECT_DENY;
     // 删除/移动仍走二次确认；`-WhatIf` 只豁免它自己那一句。
-    const deleting = deletingStatements(command);
+    const deleting = deletingStatements(expanded);
     // 精确到开关形态：`-WhatIf:$false` 是显式关闭，不是 dry run（2026-12-04；`\b` 会放它过去）。
+    // 2026-12-07：只认「语句末尾就是 -WhatIf」。子串匹配会让引号里的文件名、或
+    // `-WhatIf:$false`（显式关闭）也过闸——两条都是真删不确认。
     const dryOnly =
       deleting.length > 0 &&
-      deleting.every((statement) => /-whatif(?=\s|$)/i.test(stripComments(statement)));
+      deleting.every((statement) => /-whatif\s*$/i.test(stripComments(statement).trim()));
     if (deleting.length > 0 && !dryOnly) {
       // 2026-12-04 审计：键补会话/代理维度——A 确认过的删除不能替 B 也确认一次；
       // agent.id 在会话内跨回合稳定（2026-12-03 复核），拿不到就退化成「全体共用一个键」。
