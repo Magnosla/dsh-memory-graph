@@ -11,7 +11,7 @@
 //   - 测试文件 → 套件：只信 import 闭包与「显式归属表」（spawn 边在图里看不见）；
 //   - 判不出影响时回落全量（静默跑 0 套比跑全量糟）。
 
-import { readdirSync } from "node:fs";
+import { readdirSync } from "./fs-kernel.mjs";
 import { join, posix } from "node:path";
 import { readText } from "./text-io.mjs";
 import { downstream, importsOf, walkSource } from "./import-graph.mjs";

@@ -1,6 +1,6 @@
 // 评分参数清单的校验：params.json 说「该参数在哪个文件」，这里核对它还在。
 // 可校验的（有同名标识符）必须出现；docOnly 的概念不校验——那是说明，不是代码锚点。
-import { existsSync } from "node:fs";
+import { existsSync } from "./fs-kernel.mjs";
 import { join } from "node:path";
 import { readJson, readText } from "./text-io.mjs";
 

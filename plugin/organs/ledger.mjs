@@ -14,12 +14,11 @@
 //       结构写入 append(op)（唯一入口，op 仍是内部动词，不落盘）；
 //       计数写入 bump(id, field)；落盘 flush()；生命周期 load/requireLoaded/onAppend/healthLine。
 
-import { existsSync } from "node:fs";
+import { existsSync } from "../lib/fs-kernel.mjs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { bytesSha, fileSha, textSha, writeTextAtomicChecked } from "../lib/atomic.mjs";
+import { bytesSha, fileSha, readChecked, textSha, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import { decodeUtf8, readBytes, readText } from "../lib/text-io.mjs";
-import { LOCK_STALE_MS } from "../lib/mutation-lock.mjs";
 import { KEY_MAX } from "../lib/limits.mjs";
 import { parseGraph, serializeGraph } from "../lib/graph-file.mjs";
 import { successionProblems, validateGraph, validateNode } from "../lib/graph-check.mjs";
@@ -133,14 +132,18 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   }
 
   /** E-7（2026-12-05）：续期写权——每次成功结构写后把 owner 的 startedAt 刷成现在。
-   *  读端用「心跳年龄」判活写者，pid 被复用时旧文件不会一直挡到两小时。 */
+   *  读端用「心跳年龄」判活写者，pid 被复用时旧文件不会一直挡到 10 分钟。 */
   function touchOwner() {
     if (ownerToken === "") return;
     try {
+      // 2026-12-08（2a-3）：续期的基准必须来自**这次读**，并且读到的 token 仍得是自己的——
+      // 否则拿着合法凭据也可能把已经接管的新 owner 改回旧 owner。
+      const checked = readOwnerChecked();
+      if (checked.owner === null || checked.owner.token !== ownerToken || checked.owner.pid !== process.pid) return;
       writeTextAtomicChecked(
         ownerPath,
         `${JSON.stringify({ pid: process.pid, token: ownerToken, startedAt: now() })}\n`,
-        fileSha(ownerPath),
+        checked.sha,
         { backup: false },
       );
     } catch {
@@ -161,7 +164,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   // 「读入后被改过」，挡不住两边都通过校验、再先后 rename 的窗口。写权记在 `<data>/graph.owner`：
   // { pid, token, startedAt }。结构写前校验：活着的是别人 → 显式拒绝（不是静默重试）；死 pid → 接管。
   // 2026-12-05（E-7）：startedAt 是「最近一次写权确认」——每次成功结构写后续期（心跳）。
-  // 活 pid 但心跳超过 OWNER_HEARTBEAT_MS 也接管：pid 被系统复用时，旧文件不会因此占库两小时。
+  // 活 pid 但心跳超过 OWNER_HEARTBEAT_MS 也接管：pid 被系统复用时，旧文件不会因此占库 10 分钟。
   // 它不是 OS 锁——认领与 rename 之间仍有毫秒窗口，兜底仍是 sha 校验 + 写后回读（WRITE_LOST 留痕）。
   const OWNER_HEARTBEAT_MS = 10 * 60 * 1000;
   function readOwner() {
@@ -175,8 +178,27 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     }
   }
 
-  function ownerBusyError(owner) {
-    const error = new Error(
+  /**
+   * 读 owner 并带上「这一次读」的凭据（2026-12-08 / 2a-3）：认领与续期的基准都必须是它。
+   * 写前现取 sha 是和自己比——它挡不住「读到 owner 之后、提交之前」别人接管。
+   */
+  function readOwnerChecked() {
+    const checked = readChecked(ownerPath);
+    if (checked.missing) return { owner: null, sha: "absent" };
+    try {
+      const data = JSON.parse(checked.text);
+      const pid = Number(data?.pid);
+      if (!Number.isInteger(pid) || pid <= 0) return { owner: null, sha: checked.sha };
+      return {
+        owner: { pid, token: String(data?.token ?? ""), startedAt: String(data?.startedAt ?? "") },
+        sha: checked.sha,
+      };
+    } catch {
+      return { owner: null, sha: checked.sha };
+    }
+  }
+
+  function ownerBusyError(owner) {    const error = new Error(
       `另一个 DSH 会话正在写这个记忆库（pid ${owner.pid}，最近一次写于 ${owner.startedAt || "未知"}）：本次写入没有执行。` +
         "同一个库同一时间只允许一个写者——等那个会话结束（或关掉它）再写。读取与检索不受影响。",
     );
@@ -194,12 +216,14 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
 
   /** 结构写前确认写权；发生认领时返回 true（调用方要把内存图重载到磁盘状态）。 */
   function ensureOwnership() {
-    const current = readOwner();
+    const checked = readOwnerChecked();
+    const current = checked.owner;
     if (current !== null && ownerToken !== "" && current.pid === process.pid && current.token === ownerToken) {
       return false;
     }
     // 2026-12-05（M-2）：活 pid 也要有年龄上限——挂起/崩溃边缘的会话会一直占着写权。
-    // 判据与变异飞行锁同一份（LOCK_STALE_MS 两小时）；超龄即按死写者处理，接管后照样重载。
+    // 判据是 OWNER_HEARTBEAT_MS（**10 分钟**，不是变异飞行锁的 2 小时——2026-12-08 / E5 修注释）；
+    // 超龄即按死写者处理，接管后照样重载。
     if (
       current !== null &&
       current.pid !== process.pid &&
@@ -211,7 +235,8 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     // 没有 owner、owner 的进程已死、或本进程的新实例（重载/重新 apply）：接管。
     // 不能信旧内存——上一个写者可能刚写过后就死了，调用方认领后必须重载。
     const token = randomUUID();
-    writeTextAtomicChecked(ownerPath, `${JSON.stringify({ pid: process.pid, token, startedAt: now() })}\n`, fileSha(ownerPath), {
+    // 基准 = 读到 owner 的那次读（当初决定「可以接管」所依据的版本）。
+    writeTextAtomicChecked(ownerPath, `${JSON.stringify({ pid: process.pid, token, startedAt: now() })}\n`, checked.sha, {
       backup: false,
     });
     const back = readOwner();

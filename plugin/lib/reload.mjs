@@ -15,6 +15,9 @@ export const MARKER_LINE = /^\s*#\s*reload-marker:\s*\d+\s*$/;
 export const RELOAD_WINDOW_NOTE =
   '重载已触发：本插件的工具会被重新注册。重新注册落在哪一步，那一步里对它的调用就会报 unknown tool "memory_…"（UNKNOWN_TOOL），不会执行——这不是插件坏了，也不是记忆库坏了。下一步原样重试即可；同一步里重试没用。';
 
+/** 客户端文件（client.js / icon.svg）改了：不重载宿主，但必须刷新页面，否则新代码永远不生效。 */
+export const REFRESH_PAGE_NOTE = "客户端改动：刷新页面（F5）才生效；宿主实例不需要因此重载。";
+
 /**
  * @param {string} text  patch 全文
  * @param {number} nowEpochMs 这次重载的时间戳（由调用方取 Date.now()，不手写）

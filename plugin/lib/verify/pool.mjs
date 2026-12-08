@@ -7,13 +7,14 @@
 //   停止条件抛错 → 当「不停」并记 stopError，池必须照常 resolve（否则整轮挂住）。
 
 /**
- * 默认并行度（2026-11-23）：按核数给，留两个核给系统与套件里 spawn 的子进程，上限 8。
+ * 默认并行度（2026-11-23）：按核数给，留两个核给系统与套件里 spawn 的子进程，上限 **10**
+ * （2026-12-08 用户定：本机 20 逻辑 / 14 物理；同日先由 8 提到 12，再定为 10）。
  * 为什么要按核数：每条变异的大头是「起一个 node 跑它所属的套件」（实测单套件 1.0s，
  * guards 3.8s），整树拷贝只有 240ms；20 核上固定 4 路等于只用五分之一。
  */
 export function defaultJobs(cpus) {
   const n = Number.isFinite(cpus) ? cpus : 4;
-  return Math.max(1, Math.min(8, Math.floor(n) - 2));
+  return Math.max(1, Math.min(10, Math.floor(n) - 2));
 }
 
 export function runPool(tasks, limit, stopOn) {

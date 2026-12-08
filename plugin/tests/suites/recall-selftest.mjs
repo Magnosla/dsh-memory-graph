@@ -7,12 +7,18 @@
 
 import { check, freshRoot, makeHarness, patchGraph, runEach, testId } from "../harness.mjs";
 import { tokenize } from "../../lib/text.mjs";
-import { normKey } from "../../lib/model.mjs";
+import { normKey, normalizeNode } from "../../lib/model.mjs";
 import { fieldMap } from "../../lib/scoring.mjs";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
 async function testQuota() {
+  // 2026-12-08（E3）：载入期就把 scope trim 掉。原先原样入库，而查询侧会 trim——这条永远搜不到，
+  // 自检也不报（形状看着对）。这是纯函数断言：normalizeNode 是载入路径的唯一入口。
+  const trimmedNode = normalizeNode({ scope: " project:x ", key: "k", summary: "s" });
+  check("载入期 scope 被 trim", trimmedNode.scope === "project:x", String(trimmedNode.scope));
+  const blankNode = normalizeNode({ scope: "   ", key: "k", summary: "s" });
+  check("载入期空白 scope 回退 global", blankNode.scope === "global", String(blankNode.scope));
   // 2026-11-21 删掉 tag 配额：同族条目不互相挤占，只受 limit 约束。
   const root = freshRoot("quota");
   try {
@@ -410,6 +416,19 @@ async function testAreaVisibility() {
       "无关查询与点名区都不报被挡条数",
       unrelated.hiddenMatches === 0 && byExplicit.hiddenMatches === 0,
       `无关=${unrelated.hiddenMatches} 点名=${byExplicit.hiddenMatches}`,
+    );
+
+    // 2026-12-08（E2）：点名一个区却查不到、而别的区里有过阈值命中时，不能把 hiddenMatches 清零，
+    // 更不能说「相关度都低于 0.15」——那会让人以为库里没有，然后重写一条重复的记忆。
+    await h.call("memory_area", { id: "另一个区", action: "create", layer: "special", desc: "E2 用" });
+    const blocked = await h.call("memory_search", { query: "只在插件区可见", area: ["另一个区"] });
+    check(
+      "点名区查不到时报告被挡命中",
+      blocked.empty === true &&
+        blocked.hiddenMatches === 1 &&
+        /被区挡住/.test(String(blocked.hint ?? "")) &&
+        !/相关度都低于/.test(String(blocked.hint ?? "")),
+      JSON.stringify({ empty: blocked.empty, hidden: blocked.hiddenMatches, hint: blocked.hint }),
     );
 
     const byAll = await h.call("memory_search", { query: "只在插件区可见", area: ["*"] });

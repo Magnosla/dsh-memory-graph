@@ -1,6 +1,6 @@
 // 文本读写的唯一入口：解码必须能还原，编码必须能还原。
 // 2026-11-18 起因：BOM/GBK 只在日记链剥，graph.json 等读点没剥，坏文件被误诊成「读不到」。
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "./fs-kernel.mjs";
 
 // UTF-16 单独点名（2026-11-22）：UTF-16 的字节几乎都是合法的 UTF-8（ASCII + NUL），
 // 解码不报错、只得到一堆 \0，调用方看到的是「名字对不上」而不是「编码不对」。

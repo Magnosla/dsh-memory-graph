@@ -1,7 +1,8 @@
 // 契约冒烟（2026-12-06）：每个登记输出，生产者必须真的产出那个形状。
 // 与 contracts-check 分工：check 核「声明之间一致」，这里核「声明与实现一致」——调一次生产者。
 // 由 static-guards 逐条跑；新增契约行时必须同时加一条 probe（行数对不上会红）。
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "../lib/fs-kernel.mjs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,5 +134,9 @@ export const SMOKES = [
       inputRuleOf("index.js").level === "D" &&
       inputRuleOf("tests/x.mjs").level === "B" &&
       inputRuleOf("导航.md").level === "A",
+  },
+  {
+    id: "fs.capability",
+    probe: () => readFileSync(new URL(import.meta.url)) instanceof Buffer,
   },
 ];

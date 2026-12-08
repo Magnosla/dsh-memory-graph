@@ -8,7 +8,7 @@
 // 失效：订阅 ledger.append；只有 areaDef/areaUndef 改变区表，其它事件不碰缓存。
 
 import { readJson } from "../lib/text-io.mjs";
-import { composeAreaTable, pickScoredAreas } from "../lib/area-table.mjs";
+import { checkAreaName, composeAreaTable, pickScoredAreas } from "../lib/area-table.mjs";
 import { FILE_CACHE_MS } from "../lib/limits.mjs";
 
 export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
@@ -71,7 +71,9 @@ export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
     const current = table();
     if (Array.isArray(area)) {
       // 显式空数组＝明确不分区：白名单校验对空数组自然通过，不退回关键词自动分拣。
-      const wanted = [...new Set(area.map(String))];
+      // 2026-12-08（T5）：每个名字过 NFKC+trim+长度（空名与超长照拒——种子读不到也照拒：
+      // 「区名是否存在」可以降级，名字本身的形状不行）。
+      const wanted = [...new Set(area.map((entry) => checkAreaName(entry, "memory_write 的 area 区名")))];
       // 种子读不到时区名无从校验：检索侧已降级为「全部可见」，写入侧硬拒就成了读写不对称。
       if (!current.seedReadable) return { areas: wanted, tie: [] };
       const bad = wanted.filter((id) => !current.byId.has(id));
@@ -83,7 +85,9 @@ export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
       return { areas: wanted, tie: [] };
     }
     const project = scope.startsWith("project:") ? scope.slice("project:".length) : "";
-    if (project.length > 0 && current.byId.has(project)) return { areas: [project], tie: [] };
+    // 2026-12-08（E4）：只让**公共区**吃 scope 的项目名。special 区的契约是「必须点名」，
+    // 但原先按 byId 判——与工程同名的 special 区会把所有 project:<名> 的自动分拣吞掉。
+    if (project.length > 0 && current.publicIds.includes(project)) return { areas: [project], tie: [] };
     const hay = `${key} ${summary} ${(tags ?? []).join(" ")}`.toLowerCase();
     const scored = [];
     for (const id of [...new Set(current.publicIds)]) {

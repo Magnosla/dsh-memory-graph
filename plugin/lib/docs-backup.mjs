@@ -10,7 +10,7 @@
 //   - docsRoot：**归属根**，`_AI协作区`。"这份 md 归哪套机制管"= relative(docsRoot, abs) 落在哪。
 //   - workspaceRoot：**解析基准**，工作区根（再往上一层）。宿主的相对 file_path 按它解析。
 // 合成一个变量时，相对路径会被解析到 `_AI协作区\_AI协作区\…` 这种不存在的位置，静默不留旧版。
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "./fs-kernel.mjs";
 import { join, parse, resolve } from "node:path";
 import { localStamp } from "./stamp.mjs";
 import { parseArgs, pathArg } from "./guard-args.mjs";

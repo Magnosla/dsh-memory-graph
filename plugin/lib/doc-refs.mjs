@@ -6,7 +6,7 @@
 // 契约：checkRefs(entries) → 问题串数组；collectCode(pluginDir) → [{ rel, text }]；
 //       sectionLabels(text) / decisionLabels(text) 供调用方与测试复用。
 
-import { readdirSync } from "node:fs";
+import { readdirSync } from "./fs-kernel.mjs";
 import { basename, join } from "node:path";
 import { readText } from "./text-io.mjs";
 

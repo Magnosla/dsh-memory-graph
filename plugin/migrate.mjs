@@ -6,9 +6,14 @@
 //
 // 用法：
 //   node migrate.mjs                 只统计，不写
-//   node migrate.mjs --apply         写 graph.json（已存在则拒绝，除非 --force）
+//   node migrate.mjs --apply         写 graph.json（仅副本；现场库拒绝，见下）
 //   node migrate.mjs --root <目录>   指定记忆目录
-import { copyFileSync, existsSync, statSync } from "node:fs";
+//
+// 已退役（2026-12-08，仿 steer：行为停、代码留；恢复时解块）：「事件日志 → 图」这套输入
+// 在存储改版（graph.json 单写、事件日志下线）时就停了。现场库的 events.jsonl 是旧账，
+// 再跑一次等于拿旧账重建今天的图——所以现场库（DSH_MEMORY_DATA 解析出的根）拒绝 --apply，
+// 只允许 --root 指到副本上重跑历史迁移；干跑照常。保留实现供查考。
+import { copyFileSync, existsSync, statSync } from "./lib/fs-kernel.mjs";
 import { join, resolve } from "node:path";
 import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { serializeGraph } from "./lib/graph-file.mjs";
@@ -52,6 +57,15 @@ const root = resolve(
 );
 const eventsPath = join(root, "events.jsonl");
 const graphPath = join(root, "graph.json");
+
+// 已退役（2026-12-08）：现场库拒绝 --apply——输入 events.jsonl 是旧账，重跑会把历史重建到今天图上。
+// 位置故意放在任何文件访问之前：拒绝时不读、也不写任何东西。
+if (APPLY && root === resolve(MEMORY_DIR)) {
+  console.error(
+    `\n拒绝写：${root} 是现场记忆库。migrate 已退役（events.jsonl 已下线，重跑等于拿旧账重建今天的图）。要重跑历史迁移，先复制一份再用 --root 指过去。`,
+  );
+  process.exit(2);
+}
 
 const nodes = new Map();
 const areaDefs = new Map();

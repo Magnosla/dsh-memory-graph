@@ -627,10 +627,10 @@ export async function run() {
     JSON.stringify(throwingStop),
   );
 
-  // 并行度（2026-11-23）：按核数给、留两个核、封顶 8。
+  // 并行度（2026-11-23）：按核数给、留两个核、封顶 10（2026-12-08 从 12 改回 10）。
   check(
-    "并行度：按核数给、留两个核、封顶 8",
-    defaultJobs(20) === 8 && defaultJobs(6) === 4 && defaultJobs(3) === 1 && defaultJobs(1) === 1 && defaultJobs(NaN) === 2,
+    "并行度：按核数给、留两个核、封顶 10",
+    defaultJobs(20) === 10 && defaultJobs(6) === 4 && defaultJobs(3) === 1 && defaultJobs(1) === 1 && defaultJobs(NaN) === 2,
     JSON.stringify([defaultJobs(20), defaultJobs(6), defaultJobs(3), defaultJobs(1), defaultJobs(NaN)]),
   );
 

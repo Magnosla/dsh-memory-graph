@@ -1,6 +1,7 @@
 // 节点模型：key 归一化、索引键、字段归一化。纯函数，无 IO。
 // 从 lib/replay.mjs 抽出来（2026-11-14，存储改为 graph.json 记录）：重放没有了，
 // 但这些"入口归一"的规则仍然是唯一的，检索、写入、存储三处必须同源。
+import { normalizeAreaName } from "./area-table.mjs";
 
 /**
  * 同 key 归一化：只比「是不是同一个 key」，不改变显示。
@@ -56,6 +57,20 @@ export function coerceStats(stats, ts) {
 }
 
 /**
+ * key 的形状判据（2026-12-08 批 2b-2b / T3 写入侧）：非空、无控制字符。
+ * 换行能伪造结果行（渲染层已经在折叠，但写入端也该拒）；NUL 能撕裂索引行。
+ * intake（写入口）与 graph-check（盘上不变量）共用这一份，别再各写一条。
+ */
+const KEY_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+export function assertKeyShape(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return raw;
+  if (KEY_CONTROL_RE.test(raw)) {
+    throw new Error(`key 不能含控制字符（换行、制表符、NUL 之类）：${JSON.stringify(raw).slice(0, 80)}。`);
+  }
+  return raw;
+}
+
+/**
  * 进入内存图的节点字段归一化。手改过 graph.json 可能把 tags 写成字符串、
  * 把 area/edges 写成对象；下游一旦 .join/.length 就会整次调用失败。
  * 只改结构，不改 key/summary（它们的类型错误由自检行报，别在这里抹掉证据）。
@@ -67,11 +82,17 @@ export function normalizeNode(node) {
     : typeof node.tags === "string" && node.tags.trim().length > 0
       ? [node.tags.trim()]
       : [];
-  node.area = Array.isArray(node.area) ? node.area.map((id) => String(id)) : [];
+  // 2026-12-08（T5）：area 里的区名也归一——区表按 NFKC 判身份，节点这边不归一就会出现
+  // 「表里有 A、节点挂着 Ａ」，检索按 A 查得到表却过滤掉节点。
+  node.area = Array.isArray(node.area) ? node.area.map((id) => normalizeAreaName(String(id))) : [];
   node.edges = Array.isArray(node.edges) ? node.edges : [];
   // scope 缺失会让 byKey 写进 "undefined" 槽、按 global 查不到，却在渲染里显示 global。
   // 在入口归一，让索引、检索、展示三处同源。summary 不补，保留自检的“缺必填字段”。
-  node.scope = typeof node.scope === "string" && node.scope.trim().length > 0 ? node.scope : "global";
+  // 2026-12-08（E3）：载入期 trim。原先只判「非空」，`" project:x "` 原样进索引，而查询侧 scopeKeyOf
+  // 会 trim → 这条永远搜不到，且自检不报（形状看着是对的）。修完仍不合形状的留给 graph-check 报，
+  // 不在这里把证据抹成 global。
+  const rawScope = typeof node.scope === "string" ? node.scope.trim() : "";
+  node.scope = rawScope.length > 0 ? rawScope : "global";
   // 2.0 之前写入的 lesson 没有 tested 字段；检索引擎按「未经检验」处理，行为正确，
   // 但节点模型承诺 lesson 默认 false。在入口补齐，下一次结构写就会带上。
   if (node.kind === "lesson" && typeof node.tested !== "boolean") node.tested = false;

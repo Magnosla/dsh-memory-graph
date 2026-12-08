@@ -27,6 +27,7 @@ export const SHAPES = new Set([
   "page-limit/v1",
   "name-list/v1",
   "input-rules/v1",
+  "fs-capability/v1",
 ]);
 
 export const AUTHORITIES = new Set(["host", "config", "plugin"]);
@@ -176,6 +177,18 @@ export const OUTPUTS = {
     producer: "lib/change-set.mjs",
     // 输入规则表：classify 与 needsReload 都读它（2026-12-06 单源）。
     refs: [{ file: "gate.mjs", what: "按 INPUT_RULES 给改动分级" }, { file: "lib/gate-steps.mjs", what: "gate 步骤读 INPUT_RULES" }],
+    forbid: null,
+    distinct: "",
+  },
+  "fs.capability": {
+    shape: "fs-capability/v1",
+    authority: "plugin",
+    kind: "unique",
+    producer: "lib/fs-kernel.mjs",
+    // 没有 export：kernel 对外是「一组原语」，不指一个可调函数（调用点检查靠 producer/export 派生）。
+    // 2026-12-08（批 2a-2）：`node:fs` 只能从 kernel 进。forbid 故意留空——contracts-check 比对前会
+    // 剥掉 import 语句（import 不是「自己推导」），所以「除 kernel 外不许 import node:fs」这条
+    // 由 guards-selftest 的边界检查管，而不是这里写一条永远匹配不到的正则。
     forbid: null,
     distinct: "",
   },

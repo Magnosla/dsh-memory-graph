@@ -13,7 +13,7 @@
 //
 // 阈值：全文 > 10,000 字符 或 命中 > 100 条，任一满足就摘要；否则原样。
 // 目录：系统临时目录（不进记忆树，避免被下一次根目录 grep 搜回来）；保留最近 20 份。
-import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, statSync } from "../lib/fs-kernel.mjs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

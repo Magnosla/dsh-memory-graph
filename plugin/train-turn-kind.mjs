@@ -2,7 +2,7 @@
 // 第一轮 trainer：seed md + correction 日志 → JSONL → 五类 softmax → LOO/规则对比 → 门禁 → 候选/模型。
 // 纯 JS、零依赖；训练与（未来的）模型推理共用 lib/turn-kind-features.mjs。
 
-import { existsSync } from "node:fs";
+import { existsSync } from "./lib/fs-kernel.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyTurn, DEFAULT_RULES } from "./lib/turn-kind.mjs";

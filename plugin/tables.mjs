@@ -17,6 +17,7 @@ function runSelfCheck() {
   const bytes = readBytes(join(HERE, "tests", "verify", "canaries.mjs"));
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const body = { canaries: CANARIES.length, sha256 };
+  // 2a-3（2026-12-08 已归类）：唯一写者是本 CLI，内容只由 canaries 哈希决定（准 → 整份替换）。
   try {
     writeTextAtomicChecked(SELF_CHECK_PATH, `${JSON.stringify(body, null, 2)}\n`, fileSha(SELF_CHECK_PATH), {
       backup: false,

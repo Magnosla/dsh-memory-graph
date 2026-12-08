@@ -8,11 +8,12 @@
 //                              换一份文档（自检用它造漂移副本）；地图默认写在副本旁边，--file-map 可显式指定
 //
 // 架构的投影不在文档里：要层/文件/导出摘要就跑 `node arch-report.mjs`；全量看 file-map.json。
-import { existsSync } from "node:fs";
+import { existsSync } from "./lib/fs-kernel.mjs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { createDocSync } from "./lib/doc-sync.mjs";
+import { parseParams } from "./lib/cli-params.mjs";
 import { checkDocs, collectDocs } from "./lib/doc-policy.mjs";
 import { checkRefs, collectCode } from "./lib/doc-refs.mjs";
 import { DATA_DIR } from "./lib/paths.mjs";
@@ -23,42 +24,20 @@ const argv = process.argv.slice(2);
 // 参数表闭合（2026-12-02）：未知参数、缺值、重复一律 exit 2。
 // 旧实现用 indexOf 找已知参数、其余静默忽略——`--chek` 拼错一个字就会从「只读闸门」
 // 滑进「重写自动区 + 补地图」的写盘模式，还 exit 0。
+// 2026-12-08（P2）：实现收进 lib/cli-params.mjs，与 release / changelog 共用一份。
 const KNOWN_ARGS = new Set(["--check", "--doc", "--file-map"]);
-function parseParams(args) {
-  const problems = [];
-  const seen = new Set();
-  const values = new Map();
-  for (let i = 0; i < args.length; i += 1) {
-    const token = args[i];
-    if (!KNOWN_ARGS.has(token)) {
-      problems.push(`不认识的参数：${token}（可用：${[...KNOWN_ARGS].join("、")}）`);
-      continue;
-    }
-    if (seen.has(token)) problems.push(`参数重复：${token}`);
-    seen.add(token);
-    if (token === "--check") continue;
-    const value = args[i + 1];
-    if (typeof value !== "string" || value.startsWith("--")) {
-      problems.push(`${token} 缺值`);
-      continue;
-    }
-    values.set(token, value);
-    i += 1;
-  }
-  if (problems.length > 0) {
-    console.error(`${problems.join("\n")}\n\n用法：node sync-docs.mjs [--check] [--doc <手册路径>] [--file-map <地图路径>]`);
-    process.exit(2);
-  }
-  return { check: seen.has("--check"), values };
-}
-const params = parseParams(argv);
-const CHECK = params.check;
+const params = parseParams(argv, {
+  known: KNOWN_ARGS,
+  flags: new Set(["--check"]),
+  usage: "node sync-docs.mjs [--check] [--doc <手册路径>] [--file-map <地图路径>]",
+});
+const CHECK = params.get("--check") === true;
 const LIVE_DOC = resolve(join(HERE, "..", "手册.md"));
-const DOC = resolve(params.values.get("--doc") ?? LIVE_DOC);
+const DOC = resolve(params.get("--doc") ?? LIVE_DOC);
 // 文件地图：--file-map 显式优先；换了文档（副本）就默认写在副本旁边。
 // 2026-12-02 实踩：自检用 --doc 指向副本时，CLI 仍把真 file-map.json 当写入目标——
 // 一次临时文件的自检把探针文件写进了现场地图，`sync-docs --check` 才在下一轮红。
-const FILE_MAP = params.values.get("--file-map") ?? "";
+const FILE_MAP = params.get("--file-map") ?? "";
 const fileMapPath =
   FILE_MAP !== "" ? resolve(FILE_MAP) : DOC !== LIVE_DOC ? join(dirname(DOC), "file-map.json") : undefined;
 const docSync = createDocSync({

@@ -1,8 +1,9 @@
 // 渲染：把工具返回值变成给人看的文本。纯函数，无 IO。
 // 从 index.js 抽出来（2026-11-08）：渲染改动最频繁，单独成文件后改它不必读 2000 行。
 
-/** 折叠所有空白（2026-12-04 审计）：key/summary/note 里的换行能伪造一条结果行。 */
-const flat = (value) => String(value ?? "").replace(/\s+/g, " ");
+/** 折叠所有空白（2026-12-04 审计）：key/summary/note 里的换行能伪造一条结果行。
+ *  2026-12-08（T3）：导出给 write / relations 的适配层共用——三处各写一遍正则会漂。 */
+export const flat = (value) => String(value ?? "").replace(/\s+/g, " ");
 
 export function formatResults(value) {
   const results = value.results ?? [];
@@ -15,8 +16,8 @@ export function formatResults(value) {
   const lines = results.map((item, index) => {
     // 2026-12-02（Q-2）：渲染层零清洗——key/summary 里的换行能伪造一条结果行（下游没有解析器，
     // 但观感面一样会被骗）。折叠所有空白，别让内容自己造行。
-    const key = String(item.key ?? "").replace(/\s+/g, " ");
-    const summary = String(item.summary ?? "").replace(/\s+/g, " ");
+    const key = flat(item.key);
+    const summary = flat(item.summary);
     const bits = [`${index + 1}. [${flat(item.kind)}] ${key}`, `   ${summary}`];
     const flag = item.provenance === "inferred" ? " 〔推断·未核实〕" : "";
     const testFlag = item.kind === "lesson" ? (item.tested === true ? " 〔已检验〕" : " 〔未经检验〕") : "";

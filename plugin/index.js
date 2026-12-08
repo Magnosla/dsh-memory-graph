@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 相对导入合规：这些是文件路径，不是包；零依赖约束只是不许 import "@deepseek-ai/*"。
 // 盘上只有一个 graph.json（节点记录）；节点模型在 lib/model.mjs，读写在 organs/ledger.mjs。
-import { MEMORY_DIR, DIARY_INDEX_PATH, profilePatchPath, rootHintPath } from "./lib/paths.mjs";
+import { MEMORY_DIR, DIARY_INDEX_PATH, profilePatchPath, rootHintPath, dataDirFrom } from "./lib/paths.mjs";
 import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { formatResults, formatNode, formatExpand } from "./lib/format.mjs";
 import { formatStatus, patchWarnOf } from "./lib/status-text.mjs";
@@ -52,7 +52,16 @@ const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
 // 本实例的版本：加载时取一次，与磁盘 package.json 对照（6.3：mtime 判据会被回滚重跑 apply 抹掉）。
 const PLUGIN_VERSION = pluginVersion(PLUGIN_DIR);
 // 运行期文件只在加载时算一次：状态行每步都问「代码是否比实例新」，不能每步读全树源文件。
-const RUNTIME_FILES = runtimeFiles(PLUGIN_DIR);
+// 2026-12-08（H2）：读不出来就退化成 null（code-freshness 回退到按目录扫），**不让插件 import 整个失败**——
+// 运行期目录里出现一个非 UTF-8 的 .mjs 或被独占，原先会连 load-state 的 failed 都写不了。
+function runtimeFilesSafely(pluginDir) {
+  try {
+    return runtimeFiles(pluginDir);
+  } catch {
+    return null;
+  }
+}
+const RUNTIME_FILES = runtimeFilesSafely(PLUGIN_DIR);
 
 /** UTC 的 ISO 时间（节点 ts 与计数 lastUsed 用）。日记的 localIso 是本地偏移，勿合并。 */
 function utcIso() {
@@ -66,7 +75,7 @@ function utcIso() {
 export function apply(ctx, config) {
   // 2026-12-07：root 必须 resolve——相对路径会被宿主按当前 cwd 解释，CLI 又不认非绝对提示，
   // 两边会各用一棵库。
-  const root = resolve(String(config?.root ?? MEMORY_DIR));
+  const root = dataDirFrom(config?.root, MEMORY_DIR);
   const loadState = createLoadState({ root });
   // 自检写入是副作用：检查/夹具类的一次性实例可关掉，免把真实库的 load-state 刷成自己。
   const enabled = config?.loadState !== false;
@@ -107,7 +116,9 @@ function applyPlugin(ctx, config) {
   // 数据目录只在一处定义（lib/paths.mjs）：宿主可以不配，缺省按约定算出来；
   // config 里的值仍作 override，方便换库或临时副本。2026-12-07：resolve——相对路径会让
   // 宿主按 cwd 落库，而 CLI 只认绝对提示，两边各用一棵。
-  const root = resolve(String(config?.root ?? MEMORY_DIR));
+  // 2026-12-08（H5）：空串/纯空白回退 MEMORY_DIR，口径与 lib/paths.mjs 的 dataDirFrom 一致——
+  // 原先 `config?.root ?? MEMORY_DIR` 放行空串，resolve("") = 宿主 cwd，整棵库落错位。
+  const root = dataDirFrom(config?.root, MEMORY_DIR);
   const graphPath = join(root, "graph.json");
   // 重载探针（2026-12-07）：每次实例加载/销毁都留一条流水；失败标记由 gate 写、健康行显示。
   // 一次性实例（config.loadState=false）不写：它们若用真实数据根，会把流水刷成测试噪声。
@@ -125,7 +136,8 @@ function applyPlugin(ctx, config) {
   const injectPath = join(root, "inject.json");
   const turnKindRulesPath = join(root, "turn-kind.json");
   const turnKindsLogPath = join(root, "turn-kinds.jsonl");
-  const diaryIndexPath = String(config?.diaryIndex ?? DIARY_INDEX_PATH);
+  // 2026-12-08（H4）：相对路径按宿主 cwd 解释会与 CLI 各用一棵库——与 root 同一条口径，包 resolve。
+  const diaryIndexPath = config?.diaryIndex ? resolve(String(config.diaryIndex)) : DIARY_INDEX_PATH;
   // 日记正文与索引同目录；工具与注入共用这一处，测试用 config.diaryIndex 指到临时目录。
   const diaryDir = dirname(diaryIndexPath);
   // 写日记的唯一实现绑到这份数据目录（器官；2026-11-25 从 lib 搬入，待办 19）。
@@ -159,6 +171,7 @@ function applyPlugin(ctx, config) {
   const cliPatchPath = profilePatchPath();
   // 2026-12-06（C）：把解析后的数据根写到 profile 旁；CLI 读同一份，别各自推。
   // 只认宿主给的 patch 路径——夹具没有它就不写，避免把真实 profile 刷成假根。
+  // 2a-3（2026-12-08 已归类）：加载期写提示；并发加载只会互相覆盖等价内容（准 → 整份替换）。
   try {
     const hintPath = rootHintPath(hostPatchPath);
     if (hintPath !== "") {
@@ -310,13 +323,20 @@ function applyPlugin(ctx, config) {
     name: "memory-protocol",
     order: 950,
     text: () => {
-      const staticText = injection.text();
-      return protocolAuthority({
-        protocol: staticText.protocol,
-        authorityTitle: staticText.authorityTitle,
-        authority: staticText.authority,
-        budget: staticText.budget,
-      });
+      // 2026-12-08（H3）：inject.json 的上限非法时 capOf 会抛。抛在渲染回调里等于每次系统提示
+      // 组装都炸，而注释还宣称「加载时抛」——那不是加载期。这里兜底成一条可见的降级提示：
+      // 渲染不崩、原因照说、修法照给。加载期仍会读一次并缓存，坏配置在状态行之外也能被看见。
+      try {
+        const staticText = injection.text();
+        return protocolAuthority({
+          protocol: staticText.protocol,
+          authorityTitle: staticText.authorityTitle,
+          authority: staticText.authority,
+          budget: staticText.budget,
+        });
+      } catch (error) {
+        return `【记忆插件：静态注入读失败】${String(error?.message ?? error).slice(0, 200)}。修好 inject.json 的单文件上限再重载；在此期间记忆工具照常可用。`;
+      }
     },
   });
 
@@ -443,6 +463,9 @@ function applyPlugin(ctx, config) {
     if (exec?.name === "write" && decision?.kind === "accept" && result?.isError !== true && guards !== null) {
       guards.noteWritten(exec);
     }
+    // 2026-12-08（G4）：动作有结果才给票据结算——成功删票，明确未执行/可重试的失败退回 pending；
+    // 没走到这里（崩了/结果不明）票留在 armed，同键后续调用被拒到超窗，不当未执行放行。
+    if (guards !== null) guards.settleExec(exec, decision?.kind === "accept" && result?.isError !== true);
     return pwshPostExecute({ exec, result, decision });
   });
 

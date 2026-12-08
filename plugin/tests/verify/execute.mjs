@@ -16,10 +16,20 @@ export function runSelftest({ selftestPath, cwd, jsonPath, extraArgs = [], node 
     timeout: SELFTEST_TIMEOUT_MS,
   });
   if (timedOut(result)) {
+    // 2026-12-08（A6）：spawnSync 的 timeout 只杀**直接子进程**，selftest 再起的孙进程会变孤儿继续跑
+    // （而它们的输出目录已经被删）。Windows 上按进程树补一刀；拿不到 pid 就明说没处理干净，不假装。
+    let note = "只掐掉了直接子进程：可能有孤儿继续跑";
+    if (Number.isInteger(result.pid) && result.pid > 0) {
+      const kill = spawnSync("taskkill", ["/PID", String(result.pid), "/T", "/F"], { stdio: "ignore", timeout: 10_000 });
+      note =
+        kill.status === 0
+          ? "已按进程树杀掉（taskkill /T /F）"
+          : `按进程树杀失败（taskkill exit ${String(kill.status)}）：可能有孤儿继续跑`;
+    }
     return {
       status: null,
       json: null,
-      jsonError: `selftest 超时（> ${SELFTEST_TIMEOUT_MS} ms）：子进程已掐掉，父进程不再挂死`,
+      jsonError: `selftest 超时（> ${SELFTEST_TIMEOUT_MS} ms）：${note}`,
     };
   }
   let json = null;

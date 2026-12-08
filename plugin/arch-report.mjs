@@ -4,7 +4,7 @@
 //
 // --calls [--value=<id>]：打印每个契约值的调用点（值 → n 文件 / m 调用点；未声明的打 ??）。
 // 用途来自 lib/contracts.mjs 的 refs；调用点由 lib/call-sites.mjs 从源码算。
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "./lib/fs-kernel.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { archRegionBody } from "./lib/arch-projection.mjs";

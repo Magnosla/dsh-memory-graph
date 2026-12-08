@@ -1,6 +1,6 @@
 // 日记索引的解析与读取（唯一实现）；写入在 organs/diary-write.mjs（2026-11-25 搬走，待办 19）。
 // 「一行算不算存在」与「坏行之后怎么办」仍只有一份：CLI 与插件都调 parseDiaryIndex。
-import { existsSync } from "node:fs";
+import { existsSync } from "./fs-kernel.mjs";
 import { readText } from "./text-io.mjs";
 
 const ID_RE = /^d-[0-9a-zA-Z-]{1,64}$/;

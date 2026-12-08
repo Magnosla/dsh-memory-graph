@@ -5,19 +5,24 @@
 // 逻辑在 lib/changelog.mjs——guards 用的是同一份，所以规则不会两边各写一遍。
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
-import { readText } from "./lib/text-io.mjs";
+import { readChecked, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { checkLog, insertRow } from "./lib/changelog.mjs";
+import { parseParams } from "./lib/cli-params.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PATH = join(HERE, "..", "变更记录.md");
 const argv = process.argv.slice(2);
-const value = (name) => {
-  const at = argv.indexOf(name);
-  return at >= 0 ? argv[at + 1] : undefined;
-};
-const raw = readText(PATH);
-const rawSha = fileSha(PATH); // 读入前的 sha：写之前比一次（另一个会话可能刚追加过）
+// 2026-12-08（P2）：原先的 value() 不查缺值——`--notes --date 2026-12-09` 会把 `--date` 写进正文、
+// 真正的说明静默丢失。参数表收进 lib/cli-params.mjs，与 release / sync-docs 同一份。
+const USAGE = 'node changelog.mjs --version X.Y.Z --notes "一句话" [--date 2026-12-01]';
+// 2026-12-08（P1）：sha 与文本来自同一次读；读不到就明确报错，不拿空串往下写。
+const checked = readChecked(PATH);
+if (checked.missing) {
+  console.error(`没写：变更记录不存在（${PATH}）。`);
+  process.exit(2);
+}
+const raw = checked.text;
+const rawSha = checked.sha;
 
 if (argv.includes("--check")) {
   const state = checkLog(raw);
@@ -35,13 +40,13 @@ if (argv.includes("--check")) {
   process.exit(0);
 }
 
-const version = value("--version");
-const notes = value("--notes");
-const date = value("--date") ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-if (!version || !notes) {
-  console.error('用法：node changelog.mjs --version 2.5.0 --notes "一句话" [--date 2026-11-21]');
-  process.exit(2);
-}
+const params = parseParams(argv, {
+  known: new Set(["--version", "--notes", "--date"]),
+  usage: USAGE,
+});
+const version = params.get("--version");
+const notes = params.get("--notes");
+const date = params.get("--date") ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 
 try {
   const next = insertRow(raw, { date, version, notes });

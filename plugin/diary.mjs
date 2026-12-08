@@ -24,7 +24,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
-} from "node:fs";
+} from "./lib/fs-kernel.mjs";
 import { basename, join, resolve, sep } from "node:path";
 
 // 数据与代码分离：脚本在 记忆系统\plugin\，数据在 记忆系统\data\diary\。
@@ -280,6 +280,12 @@ if (command === "add") {
 } else if (command === "mark") {
   const idx = readIndex();
   warnIfPartial(idx);
+  // 2026-12-08（P4）：索引读不到时，后面 findRow 必然空 → 报「没有这个 id」，把人引去查 id。
+  // 这里先拦住：读不到就说读不到，与 show 等命令同一口径。
+  if (idx.status === "error") {
+    console.error(`日记索引读不到：${idx.error}；拒绝按 id 定位（这不是「没有这个 id」）。`);
+    process.exit(1);
+  }
   const row = findRow(idx.rows, args[0]);
   if (row === undefined) {
     console.error(`没有这个 id：${args[0] || "(空)"}`);

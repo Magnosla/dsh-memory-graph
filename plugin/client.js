@@ -48,19 +48,30 @@ window.__ModuleLoader__.load({
     }
 
     // 命令通道返回 CommandExecution = { commandId, result: CommandResult }（Host Inspect 实证）；
-    // result.kind 是 success | error，undefined 表示没到宿主（admission miss）。
+    // undefined 表示没到宿主（admission miss，这一条是契约里明确的，可以判）。
     // 2026-12-07：旧代码判 execution.error / execution.ok 两个不存在的字段，失败会被当成功显示。
+    // 2026-12-08：那次改成「认两种形状」后又踩了第三种——按钮实际执行成功（command/done 已
+    // success、回顾请求已登记），客户端却判失败、报「命令未执行」。客户端的 remote 层封装没有
+    // 可读契约，形状只能实测；所以判据改成**只有显式失败才算失败**，其余形状一律放行
+    // （未知形状打到 console，下次能拿到真形状，而不是再猜一次）。
     function commandOutcome(execution) {
-      if (!execution || typeof execution !== 'object') {
+      if (execution === undefined || execution === null) {
         return { ok: false, text: '命令未到达宿主' };
       }
-      // 宿主契约是 { commandId, result }，但客户端 remote 层可能已把 result 解包到顶层。
-      // 两种形状都认（2026-12-07 实测：按钮实际登记成功，界面却报「未登记：命令未执行」）。
       const result = execution.result ?? execution;
-      if (!result || result.kind !== 'success') {
-        return { ok: false, text: String((result && result.text) || '命令未执行') };
+      const kind = result && typeof result === 'object' ? result.kind : undefined;
+      if (kind === 'error') {
+        return { ok: false, text: String(result.text || '命令返回失败') };
       }
-      return { ok: true, text: String(result.text ?? '') };
+      if (kind !== 'success') {
+        // 不判失败：报红会把「已执行」说成「没执行」，那正是 12-07 与今天两次事故的样子。
+        try {
+          console.warn('[memory] 命令返回值形状不认识（按成功处理）', execution);
+        } catch {
+          // 控制台不可用就算了，不影响按钮。
+        }
+      }
+      return { ok: true, text: String((result && result.text) || '') };
     }
 
     // 「回顾」按钮：只登记一条请求，不起回合；下一回合开头由回顾子代理处理。
@@ -169,7 +180,9 @@ window.__ModuleLoader__.load({
             // 2026-12-07：按宿主契约判 result.kind；undefined 是「没到宿主」（admission miss）。
             const outcome = commandOutcome(execution);
             if (!outcome.ok) {
-              setFailure(`请改用 ${command} 提交；${outcome.text}`);
+              // 走到这里只剩两种真失败：没到宿主、宿主显式失败。不再挂「请改用 X 提交」——
+              // 命令是被接收了才跑到这一步的，那句话会把人引去重发一条已经成功的命令。
+              setFailure(outcome.text);
               return;
             }
             // 不写本地状态：徽标只认宿主回传的 manual；写完强制刷新投影让它出现。

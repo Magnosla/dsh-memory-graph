@@ -6,7 +6,7 @@
 // 2026-12-06（C）：宿主把解析后的根写到 <profile>/memory-root.json，CLI 读同一份——
 // 「config.root（宿主）」与「DSH_MEMORY_DATA/默认（CLI）」不再各推一次。
 // 优先级：DSH_MEMORY_DATA > profile 的 root 提示 > 默认（实现见 resolveDataRoot，2026-12-07 校正此注释）。
-import { existsSync } from "node:fs";
+import { existsSync } from "./fs-kernel.mjs";
 import { readText } from "./text-io.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

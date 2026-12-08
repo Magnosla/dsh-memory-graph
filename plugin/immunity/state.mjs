@@ -2,7 +2,7 @@
 // 只读面在 lib/state-read.mjs——运行时守卫从那里读，本文件只管两个转移：
 //   markSnapshot：备份侧（immunity/snapshot.mjs 子进程）置「这一轮已备份」
 //   clearBatch：gate 成功后清，下一轮改前重新快照
-import { rmSync } from "node:fs";
+import { rmSync } from "../lib/fs-kernel.mjs";
 import { join } from "node:path";
 import { fileSha, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import {
@@ -24,6 +24,9 @@ export const BASELINE_VERSION = 1;
 /** 插件根下的状态点文件：新增一个就必须登记（否则 guards 报红）。 */
 export const STATE_FILES = [BASELINE_FILE, MARKER_FILE, LOCK_FILE];
 
+// 2a-3（2026-12-08 已归类）：本文件三处覆盖写各只有一个写者——lock=mutate-check、
+// marker=immunity/snapshot、baseline=gate；写的内容与目标旧值无关，属于「准 → 整份替换」，
+// 所以 sha 现取即可。要防的是半写（走 checked 入口），不是并发按内容合并。
 /** 置变异飞行锁：唯一写者 tests/mutate-check.mjs（开跑时置、退出时清）。
  *  D-4（2026-12-05）：走原子写——半写的锁会被读端判成「坏锁」，而坏锁的语义是「可能在跑」。 */
 export function setMutationLock(pluginDir, { pid = process.pid, startedAt = Date.now() } = {}) {

@@ -201,6 +201,49 @@ export async function run() {
         versionOnly.reload === false && versionOnly.reason.includes("非运行期"),
         versionOnly.reason,
       );
+      // 2026-12-08：客户端文件是浏览器侧运行期代码——不重载宿主，但理由必须给出「刷新页面」。
+      const clientOnly = reloadDecision({
+        changed: ["client.js"],
+        baseline: { pkgRuntime: pkgRuntimeFingerprint({ version: "1.0.0" }) },
+        pkgNow: pkgRuntimeFingerprint({ version: "1.0.0" }),
+        runtime: new Set(["index.js"]),
+      });
+      check(
+        "只改客户端文件：不重载但要求刷新页面",
+        clientOnly.reload === false && clientOnly.refreshPage === true && clientOnly.reason.includes("刷新页面"),
+        clientOnly.reason,
+      );
+      check(
+        "只改客户端文件不再说「运行期代码未变」",
+        !clientOnly.reason.includes("运行期代码未变"),
+        clientOnly.reason,
+      );
+      const clientWithPkg = reloadDecision({
+        changed: ["client.js", "package.json"],
+        baseline: { pkgRuntime: pkgRuntimeFingerprint({ version: "1.0.0" }) },
+        pkgNow: pkgRuntimeFingerprint({ version: "1.0.1" }),
+        runtime: new Set(["index.js"]),
+      });
+      check(
+        "客户端改动与只改版本同时出现：两条理由都在",
+        clientWithPkg.reload === false &&
+          clientWithPkg.refreshPage === true &&
+          clientWithPkg.reason.includes("刷新页面") &&
+          clientWithPkg.reason.includes("非运行期"),
+        clientWithPkg.reason,
+      );
+      const iconOnly = reloadDecision({ changed: ["icon.svg"], baseline: null, pkgNow: null, runtime: new Set() });
+      check(
+        "只改图标也要刷新页面",
+        iconOnly.refreshPage === true && iconOnly.reason.includes("刷新页面"),
+        iconOnly.reason,
+      );
+      const cliOnly = reloadDecision({ changed: ["gate.mjs"], baseline: null, pkgNow: null, runtime: new Set() });
+      check(
+        "只改 CLI：不重载也不刷新",
+        cliOnly.reload === false && cliOnly.refreshPage === false && cliOnly.reason.includes("不需要刷新页面"),
+        cliOnly.reason,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

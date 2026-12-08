@@ -11,14 +11,14 @@
 // 可注入 runner：测试用假命令，不真跑 selftest/变异。
 
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync } from "./lib/fs-kernel.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { readBytes, readText, writeText } from "./lib/text-io.mjs";
-import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
-import { planReload, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
+import { fileSha, textSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { planReload, REFRESH_PAGE_NOTE, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
 import { MEMORY_DIR, PATCH_FILE, profilePatchPath } from "./lib/paths.mjs";
 import { activationFailureLine, readLoadState, waitForActivation } from "./lib/load-state.mjs";
 import { isInstanceFresh, newestCodeMtime } from "./lib/code-freshness.mjs";
@@ -35,7 +35,7 @@ import { catalog } from "./lib/verify/catalog.mjs";
 import { expectProblems } from "./lib/verify/expects.mjs";
 
 // 代码树清单、整树哈希与 A/B/C/D 分级只有一份：lib/change-set.mjs（gate 与重载守卫共用）。
-import { classify, diffCount, gatedFiles, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles, treeHash } from "./lib/change-set.mjs";
+import { classify, diffCount, gatedFiles, jsonInputProblems, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles, treeHash } from "./lib/change-set.mjs";
 export { classify, gatedFiles, treeHash };
 import { canaryMismatch, changedFiles, logicChanged, mutationArgs, pkgFingerprintOf, reloadDecision } from "./lib/gate-steps.mjs";
 import { upgradePlan } from "./lib/upgrade.mjs";
@@ -148,6 +148,25 @@ export function createGate({
     };
     // 文档不在代码树里：纯文档批次 changed=0，但 doc-check 必须照跑。
     const docOk = runStep("doc-check", [join(pluginDir, "sync-docs.mjs"), "--check"]) === 0;
+    // 2026-12-08（A2）：A 级改动只碰输入文件（locale/params/switches/图标）时，其余步骤都不读它们——
+    // 坏 JSON 能直接绿进 baseline，等到重启才炸。先做一次可解析性检查。
+    if (docOk && level === "A") {
+      const badInputs = jsonInputProblems(pluginDir, changed);
+      if (badInputs.length > 0) {
+        console.log(`!! 输入 JSON 解析失败：\n- ${badInputs.join("\n- ")}`);
+        return {
+          ok: false,
+          level,
+          changed,
+          ran,
+          reload: false,
+          refreshPage: false,
+          reloadReason: "",
+          mutation: null,
+          note: "输入 JSON 坏了（A 级改动）",
+        };
+      }
+    }
     if (changed.length === 0 && baseline !== null) {
       return {
         ok: docOk,
@@ -325,11 +344,12 @@ export function createGate({
           snapshot({ pluginDir, backupsDir: join(pluginDir, "backups") });
         } catch (error) {
           const message = String(error?.message ?? error);
-          // 2026-12-02（C-2）：只吞「同一秒内重复快照」——那表示这一轮的备份已经存在。
+          // 2026-12-02（C-2）：只吞「同一秒内重复快照且同树」——那表示这一轮的备份已经存在。
           // 其余失败要报出来，而且**不清 marker**：marker 留着，下一轮改前就不会重新拍，
           // 「接受态备份缺失」因此成为可见的后果，而不是被一个无范围 catch 吞成绿。
-          if (message.includes("批次已存在")) {
-            // 同秒重复：备份已在，按成功处理。
+          // 2026-12-08（A5）：同名批次可能是**改动前**的树——那种情况不算备份成功（消息里没有「同树」）。
+          if (message.includes("批次已存在且同树")) {
+            // 同秒重复且内容一致：备份已在，按成功处理。
           } else {
             snapshotOk = false;
             console.error(`!! 接受态快照失败（marker 保留，下一轮改前会重拍）：${message}`);
@@ -364,23 +384,41 @@ async function autoReloadNote(pluginDir, changed = []) {
   }
   const patchPath = profilePatchPath();
   if (patchPath === "" || !existsSync(patchPath)) {
-    return { note: "；运行时已改，需要重载（没有 DSH_PROFILE_DIR 或 patch）", reloaded: false, failed: false };
+    // 2026-12-08（A1）：没有 patch 时原先返回 failed:false——gate 绿、baseline 已写、下一轮「无改动」
+    // 早退，这次重载永远不会再试。按失败处理：回写旧 baseline，让下一轮重来，并在健康行留痕。
+    const reloadMonitor = createReloadMonitor({ root: MEMORY_DIR });
+    const line = "运行时已改但没有可用的 patch（DSH_PROFILE_DIR 未设或 patch 不在）：这次改动没有上线。";
+    try {
+      reloadMonitor.writeFailure({ at: new Date().toISOString(), by: "gate", message: line });
+    } catch {
+      // 留痕失败不改变判定。
+    }
+    return { note: `；${line}`, reloaded: false, failed: true };
   }
   const reloadMonitor = createReloadMonitor({ root: MEMORY_DIR });
   let before = "";
   let plan = null;
   let lastFailure = "";
+  // 2026-12-08（2a-3）：凭据跟着「作决定的那次读」与「那次提交」走。写前现取 sha 只能发现
+  // 「两次取 sha 之间」的变化，发现不了「作决定之后、第一次取 sha 之前」别人写的变化——
+  // 那种变化会被当成「基准就是新内容」而整份覆盖掉。
+  let beforeSha = "";
+  let writtenSha = "";
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
       before = readText(patchPath);
+      beforeSha = fileSha(patchPath);
       // marker 每次都必须不同：dsh-hmr 只比较 patch 文本，相同就是空转。
       plan = planReload(before, Date.now() + attempt);
       if (!plan.ok) throw new Error(plan.error);
       if (!plan.changed) return { note: "；marker 未变，未触发重载", reloaded: false, failed: false };
       // 2026-12-05（6.2）：marker 的写入时刻就是「新实例的 loadedAt 必须晚于」的门槛。
       const markerAt = Date.now();
-      const patchSha = fileSha(patchPath);
-      writeTextAtomicChecked(patchPath, plan.after, patchSha);
+      // 基准 = 读到 before 的那次读；不是写前现取。
+      writeTextAtomicChecked(patchPath, plan.after, beforeSha);
+      // 这次提交产出的凭据：后面「还原 marker」「回滚 patch」都以它为基准——
+      // 若有人在我们提交之后改过目标，就报冲突、保留对方的版本，而不是拿 before 覆盖他。
+      writtenSha = textSha(plan.after);
       reloadMonitor.appendEvent({ event: "reload-attempt", by: "gate", attempt, marker: plan.afterLine, changed });
       // 重载后自检：插件自己写 loaded；等不到就是「插件不在运行」，不能当成功报。
       const activated = await waitForActivation({ root: MEMORY_DIR, sinceMs: markerAt });
@@ -407,7 +445,7 @@ async function autoReloadNote(pluginDir, changed = []) {
       if (isInstanceFresh({ loadedAt, newest })) {
         try {
           // 没有真正重载：把 marker 还原，patch 保持原样（也避免留下假的加载期变动）。
-          writeTextAtomicChecked(patchPath, before, fileSha(patchPath));
+          writeTextAtomicChecked(patchPath, before, writtenSha);
         } catch (error) {
           console.error(`!! 运行实例已是当前代码，但 marker 还原失败：${String(error?.message ?? error)}`);
         }
@@ -423,7 +461,7 @@ async function autoReloadNote(pluginDir, changed = []) {
   if (Array.isArray(changed) && changed.includes(PATCH_FILE)) {
     const restoreAt = Date.now();
     try {
-      const restoreSha = fileSha(patchPath);
+      const restoreSha = writtenSha;
       writeTextAtomicChecked(patchPath, before, restoreSha);
       const restored = await waitForActivation({ root: MEMORY_DIR, sinceMs: restoreAt });
       if (restored.ok) {
@@ -514,7 +552,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     } catch {
       baselineBefore = "";
     }
-    const result = await createGate({ pluginDir, allowFull, mutation }).execute();
+    // 2026-12-08（A8）：gated 文件被锁/不可解码时，treeHash/readText 会裸抛穿 execute，顶层 await 未捕获
+    // → 崩栈收场：没有 verdict、没有失败摘要。这里折成 exit 2（工具坏），与 params 的 W-4 同一口径。
+    let result;
+    try {
+      result = await createGate({ pluginDir, allowFull, mutation }).execute();
+    } catch (error) {
+      console.error(`!! gate 崩了（多半是某个 gated 文件被锁/不可解码）：${String(error?.message ?? error)}`);
+      console.log("VERDICT=red（工具坏，exit 2；这不是断言红）");
+      process.exit(2);
+    }
     const coverage = coverageLine(result);
     let pkgVersion = "?";
     try {
@@ -537,6 +584,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
     // 重载窗口单独一行：它是给下一步的预测，混在「通过」后面会被当成装饰。
     if (reloadInfo !== null && reloadInfo.reloaded) console.log(RELOAD_WINDOW_NOTE);
+    // 2026-12-08：客户端文件改动不重载宿主，但必须给出动作——否则「不重载」被读成「不用管」。
+    if (result.ok && result.refreshPage === true) console.log(REFRESH_PAGE_NOTE);
     if (reloadFailed) {
       try {
         if (baselineBefore !== "") writeTextAtomicChecked(baselinePath, baselineBefore, fileSha(baselinePath));

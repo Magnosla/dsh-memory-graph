@@ -8,7 +8,7 @@
 // 闭包贵在读全部源文件：index.js 在加载时算一次、经 runtime 传进来；
 // 省略时现算（测试与小目录用），别在每步都调。
 
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "./fs-kernel.mjs";
 import { join } from "node:path";
 import { RUNTIME_DIRS } from "./layers.mjs";
 import { runtimeFiles } from "./change-set.mjs";

@@ -7,7 +7,7 @@
 // 依赖：../harness.mjs（check/runEach）+ 三个模块。
 // covers: lib/inject-read.mjs, organs/grep-summary.mjs, domains/intake.mjs
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ import { DEFAULT_CAP, capOf } from "../../lib/inject-read.mjs";
 import { createGrepSummary } from "../../organs/grep-summary.mjs";
 import { createIntake } from "../../domains/intake.mjs";
 import { createRetryGate } from "../../lib/retry-gate.mjs";
+import { readChecked, textSha, writeTextAtomic, writeTextAtomicChecked } from "../../lib/atomic.mjs";
 import { pathKey } from "../../lib/guard-path.mjs";
 import { assertCanon, assertIn, assertShape } from "../../lib/validate.mjs";
 import { importersOf } from "../../lib/set-registry.mjs";
@@ -88,10 +89,22 @@ async function testBodyGuard() {
 async function testRetryGate() {
   let clock = 1_000;
   const gate = createRetryGate({ now: () => clock });
+  // 2026-12-08（G4，按 Astra 复核补「执行中」）：票有两个相位，验收就按这四步打。
   check("首次要确认", gate.confirmed("k") === false);
   clock += 1_000;
-  check("窗口内第二次放行", gate.confirmed("k") === true);
-  check("放行后要重新确认", gate.confirmed("k") === false);
+  check("原样重发获准", gate.confirmed("k") === true);
+  check("结算前同键再来不放", gate.confirmed("k") === false);
+  // 连发第二次才分得开「armed（一直不放）」与「票被删了（这次拒、下次就放）」——
+  // 第一次拒两种状态长得一样，只测一次等于没测（M709 就是在这里被抓出来的）。
+  check("结算前连发两次仍不放", gate.confirmed("k") === false);
+  gate.settle("k", true);
+  check("成功结算后再来按首次算", gate.confirmed("k") === false);
+  clock += 1_000;
+  check("再确认一次放行", gate.confirmed("k") === true);
+  // 明确未执行/可重试的失败：退回 pending，原窗口内重发直接放行（不再重复告警）。
+  gate.settle("k", false);
+  check("可重试的失败：原窗口内重发直接放行", gate.confirmed("k") === true);
+  gate.settle("k", true);
   clock += 6 * 60 * 1000;
   check("超窗重新确认", gate.confirmed("k") === false);
   check("不同键不共享窗口", gate.confirmed("other") === false);
@@ -132,6 +145,38 @@ async function testRegistryReaderScan() {
   check("读者清单不含测试", !readers.some((rel) => rel.startsWith("tests/")), readers.join("、"));
 }
 
+/**
+ * 2026-12-08（2a-3，按 Astra 的验收句）：回滚必须拿「那次提交产出的凭据」，不是回滚前现读的。
+ * 场景：写出 B → 另一写者改成 C → 仍用 B 的凭据回滚到 A。预期报冲突，盘上仍是 C。
+ * 这条比「代码里搜不到裸 sha」更能证明修对了：它直接测旧内容不会盖掉别人的新内容。
+ */
+async function testRollbackConflict() {
+  const dir = mkdtempSync(join(tmpdir(), "memory-rollback-"));
+  const path = join(dir, "target.txt");
+  try {
+    writeTextAtomic(path, "A\n", { backup: false });
+    const checkedA = readChecked(path);
+    writeTextAtomicChecked(path, "B\n", checkedA.sha, { backup: false });
+    const shaB = textSha("B\n");
+    // 另一写者（别的会话/CLI）在提交之后改了目标。
+    writeTextAtomic(path, "C\n", { backup: false });
+    let conflict = null;
+    try {
+      writeTextAtomicChecked(path, "A\n", shaB, { backup: false });
+    } catch (error) {
+      conflict = error;
+    }
+    check(
+      "回滚撞上别人改过：报冲突",
+      conflict !== null && conflict.code === "STALE_FILE",
+      String(conflict?.message ?? "没有报错"),
+    );
+    check("冲突时盘上仍是对方的版本", readFileSync(path, "utf8") === "C\n", readFileSync(path, "utf8"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export const covers = [
   "lib/inject-read.mjs",
   "organs/grep-summary.mjs",
@@ -148,6 +193,7 @@ export async function run() {
     ["testGrepSentinel", testGrepSentinel],
     ["testBodyGuard", testBodyGuard],
     ["testRetryGate", testRetryGate],
+    ["testRollbackConflict", testRollbackConflict],
     ["testPathKey", testPathKey],
     ["testValidate", testValidate],
     ["testRegistryReaderScan", testRegistryReaderScan],

@@ -89,7 +89,8 @@ async function testClientModule() {
       })(),
       JSON.stringify(api.reviewArgs("session-x")),
     );
-    // 2026-12-07：命令结果按宿主契约 result.kind 判，不再看 execution.error/ok。
+    // 2026-12-08：判据从「认两种形状」改成「只有显式失败才算失败」。
+    // 为什么：12-07 那次按形状判，第三次实测又出现第三种形状（命令已执行、界面报「未执行」）。
     check(
       "命令失败：result.kind=error 视为失败",
       api.commandOutcome({ commandId: "c1", result: { kind: "error", text: "确认未记录（no-turn）" } }).ok === false,
@@ -101,6 +102,18 @@ async function testClientModule() {
       "",
     );
     check("命令未到达：undefined 视为失败", api.commandOutcome(undefined).ok === false, "");
+    // 2026-12-08 实测的第三种形状：只有 commandId，没有 result——命令其实执行成功
+    // （command/done 为 success），旧代码在这里报「命令未执行」。未知形状必须放行。
+    check(
+      "未知形状（只有 commandId）不判失败",
+      api.commandOutcome({ commandId: "c3" }).ok === true,
+      JSON.stringify(api.commandOutcome({ commandId: "c3" })),
+    );
+    check(
+      "未知形状（result 不是对象）不判失败",
+      api.commandOutcome({ commandId: "c4", result: "ok" }).ok === true,
+      JSON.stringify(api.commandOutcome({ commandId: "c4", result: "ok" })),
+    );
     // 2026-12-07：客户端 remote 层可能已把 result 解包到顶层——两形状都要认（按钮实测踩到）。
     check(
       "命令结果被解包到顶层也认成功",

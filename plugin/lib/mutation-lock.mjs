@@ -7,7 +7,7 @@
 //
 // 陈旧锁不是永久坑：先探 pid 活没活，再看年龄上限。作废时**只忽略、不删除**——
 // 守卫不写状态（B 案），清理归下一次 mutate-check 自己去覆盖。
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync } from "./fs-kernel.mjs";
 import { lockPathOf, readLock } from "./state-read.mjs";
 
 export const LOCK_STALE_MS = 2 * 60 * 60 * 1000;

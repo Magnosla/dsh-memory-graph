@@ -6,6 +6,7 @@
 // 手工 invalidate 正是"第二份状态"最容易长出来的地方。
 
 import { normKey } from "../lib/model.mjs";
+import { checkAreaName } from "../lib/area-table.mjs";
 import { KEY_MAX } from "../lib/limits.mjs";
 import { assertIn, assertShape } from "../lib/validate.mjs";
 
@@ -33,9 +34,11 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
           throw new Error(`memory_restore 的 id 必须是字符串；收到 ${JSON.stringify(args.id)}。`);
         }
         const id = String(args.id ?? "").trim();
+        // 2026-12-08（T4）：空 id 与「id 不存在」要分开说——前者是缺参，后者才该去查库。
+        if (id === "") throw new Error("memory_restore 需要 id：先用 memory_search 取准确 id。");
         const node = ledger.live(id);
         if (node === undefined) {
-          throw new Error(`没有这个 id：${id || "(空)"}`);
+          throw new Error(`没有这个 id：${id}`);
         }
         if (node.status !== "archived") {
           throw new Error(
@@ -118,11 +121,15 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
           throw new Error(`memory_set_area 的 area 必须是字符串数组；收到 ${JSON.stringify(args.area)}。`);
         }
         const id = String(args.id ?? "").trim();
+        // 2026-12-08（T4）：缺参与查无此条分开报（与 memory_restore 同口径）。
+        if (id === "") throw new Error("memory_set_area 需要 id：先用 memory_search 取准确 id。");
         const node = ledger.live(id);
         if (node === undefined) {
-          throw new Error(`没有这个 id：${id || "(空)"}`);
+          throw new Error(`没有这个 id：${id}`);
         }
-        const wanted = [...new Set(args.area.map(String))];
+        // 2026-12-08（T1+T5）：空白区名与 write 同口径拒；每个名字过 NFKC+trim 归一，
+        // 否则 `Ａ` 与 `A` 会写成两个区，而检索侧只认其中一个。
+        const wanted = [...new Set(args.area.map((entry) => checkAreaName(entry, "memory_set_area 的区名")))];
         const table = areas.table();
         // 种子读不到时区名无从校验（与 classify 同一条降级），状态行已有告警。
         if (table.seedReadable) {
@@ -217,8 +224,9 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
     async execute(args) {
       return ledger.serial(async () => {
         ledger.requireLoaded();
-        const id = String(args.id ?? "").trim();
-        if (id.length === 0) throw new Error("memory_area 需要非空的区名。");
+        // 2026-12-08（T5）：区名走唯一归一（NFKC + trim + 长度）。create/update/remove 共用这一行——
+        // 归一化之后「Ａ」与「A」是同一个 id，所以删的也是同一个区（不能只统一建区那一侧）。
+        const id = checkAreaName(args.id, "memory_area 的区名");
         // layer 是闭合两值：落在集合外就拒，别让它一路滑到 ledger 里被当成 special（2026-12-02）。
         if (args.layer !== undefined) assertIn(["public", "special"], args.layer, "memory_area 的 layer");
         // 旧形状（remove:true）必须显式拒绝，不能只删参数：删掉之后多余参数会被忽略，

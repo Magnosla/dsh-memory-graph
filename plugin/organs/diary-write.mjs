@@ -3,7 +3,7 @@
 // 契约：createDiaryWrite({ dir, indexPath }) → { add({ hook, body, author, requireBody, now, index }) }。
 // 为什么仍要唯一实现：CLI 与对话工具若各写一份，迟早一个带正文、一个不带；测试也只能覆盖其中一条路径。
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "../lib/fs-kernel.mjs";
 import { resolve, sep } from "node:path";
 import { fileSha, writeTextAtomic, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import { localIso, readDiaryIndex } from "../lib/diary-write.mjs";

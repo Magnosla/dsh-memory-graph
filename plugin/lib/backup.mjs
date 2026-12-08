@@ -6,7 +6,7 @@
 // 为什么按批：一次改动常同时碰 index.js 与 lib/；按文件各自保留，回滚时两者会停在
 // 不同时间点，等于回滚出一个从未存在过的组合。整批保留才有"回到某一刻"的语义。
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "./fs-kernel.mjs";
 import { dirname, basename, join } from "node:path";
 import { localStamp } from "./stamp.mjs";
 import { readBytes, readText, writeText } from "./text-io.mjs";
@@ -190,7 +190,14 @@ export function snapshot({ pluginDir, backupsDir, now = new Date() }) {
   const stamp = localStamp(now);
   const target = join(backupsDir, stamp);
   if (existsSync(target)) {
-    throw new Error(`批次已存在：${target}（同一秒内重复快照；等一秒再试）`);
+    // 2026-12-08（A5）：同名批次存在不等于「这次的状态已备份」——它可能是**改动前**的树。
+    // 同树才算成功（gate 按这个错过的原因判成功）；树不同必须说出来，别让接受态备份缺失静默。
+    const same = sameTree(fullHash(target), current);
+    throw new Error(
+      same
+        ? `批次已存在且同树：${target}（同一秒内重复快照，内容一致，视为已备份）`
+        : `批次已存在但树不同：${target} 是改动前的树，这次接受态没有备份；等一秒再重跑 gate`,
+    );
   }
   const tmp = join(backupsDir, `${TEMP_PREFIX}${stamp}-${process.pid}-${Math.random().toString(16).slice(2, 8)}`);
   mkdirSync(tmp, { recursive: true });

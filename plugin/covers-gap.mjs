@@ -2,7 +2,7 @@
 // 用法：node 记忆系统\plugin\covers-gap.mjs [--strict]
 // 非 strict 只列清单；strict 下未分类缺口 exit 1，过期豁免也警告。
 // 2026-11-20 从 tests/ 挪到插件根：命令行脚本归根；它也是变异目标，不能留在 tests/。
-import { readdirSync } from "node:fs";
+import { readdirSync } from "./lib/fs-kernel.mjs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SUITES } from "./tests/suite-list.mjs";
@@ -31,6 +31,8 @@ const EXEMPT = new Map([
   ["lib/stamp.mjs", "时间戳工具；由 diary-selftest 间接覆盖"],
   ["lib/turn-kind-features.mjs", "训练特征；由 train-turn-kind 使用，无契约断言"],
   ["immunity/snapshot.mjs", "快照 CLI 胶水；由备份/重载守卫的行为间接覆盖"],
+  ["lib/fs-kernel.mjs", "node:fs 唯一进口层（批 2a）；不承载决定，由 text-io/atomic 的使用方间接覆盖"],
+  ["lib/cli-params.mjs", "CLI 参数表唯一实现；由 release/changelog/sync-docs 的 CLI 断言经调用方覆盖"],
 ]);
 
 function walk(dir, out = []) {

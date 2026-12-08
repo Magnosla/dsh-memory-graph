@@ -920,20 +920,9 @@ async function testCoversGap() {
 }
 
 async function testTextIoBoundary() {
-  // node:fs 是白名单：只允许不动文本的目录/文件操作；读、写、追加文本都必须走 text-io。
-  // 新 fs API 默认禁止（不在白名单里就红），所以不必记得“还有哪个动词”。
-  const FS_ALLOWED = new Set([
-    "existsSync",
-    "mkdirSync",
-    "mkdtempSync",
-    "copyFileSync",
-    "renameSync",
-    "rmSync",
-    "readdirSync",
-    "statSync",
-    "openSync",
-    "closeSync",
-  ]);
+  // 2026-12-08（批 2a-2）：`node:fs` 的唯一进口是 lib/fs-kernel.mjs，其余活树源码一律不许直接 import。
+  // 理由：读/写/取 sha/失败口径原本散在十几个文件里各写一遍——P1（sha 取在读之后）就是这种重复的产物。
+  // 这条检查现在管的是「门是否唯一」；文本往返本身由 kernel 上面的 text-io/atomic 管。
   const offenders = [];
   const walk = (dir, prefix) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -945,15 +934,10 @@ async function testTextIoBoundary() {
         continue;
       }
       if (!/\.(mjs|js)$/.test(entry.name)) continue;
-      if (rel === "lib/text-io.mjs") continue;
+      if (rel === "lib/fs-kernel.mjs") continue;
       const code = readFileSync(full, "utf8");
-      for (const match of code.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']node:fs["']/g)) {
-        for (const part of match[1].split(",")) {
-          const name = part.trim().split(/\s+as\s+/)[0].trim();
-          if (name !== "" && !FS_ALLOWED.has(name)) offenders.push(`${rel}:${name}`);
-        }
-      }
-      if (/import\s+\w+\s+from\s*["']node:fs["']/.test(code)) offenders.push(`${rel}:default`);
+      if (/from\s*["']node:fs["']/.test(code)) offenders.push(rel);
+      if (/import\s*\(\s*["']node:fs["']\s*\)/.test(code)) offenders.push(`${rel}:dynamic`);
       if (/["']node:fs\/promises["']/.test(code)) offenders.push(`${rel}:promises`);
     }
   };
@@ -1663,6 +1647,33 @@ async function testMigrateOrder() {
       rmSync(conflictDir, { recursive: true, force: true });
     }
 
+    // 2026-12-08：migrate 已退役——现场库（DSH_MEMORY_DATA 解析出的根）拒绝 --apply，
+    // 只允许对副本跑；拒绝那行被删掉时这条必红。
+    const liveDir = mkdtempSync(join(tmpdir(), "memory-migrate-live-"));
+    try {
+      const liveData = join(liveDir, "data");
+      mkdirSync(join(liveData, "memory"), { recursive: true });
+      const log4 = join(liveDir, "migrate-out.txt");
+      const fd4 = openSync(log4, "w");
+      let status4 = null;
+      try {
+        status4 = spawnSync(process.execPath, [join(PLUGIN, "migrate.mjs"), "--apply"], {
+          stdio: ["ignore", fd4, fd4],
+          cwd: PLUGIN,
+          env: { ...process.env, DSH_MEMORY_DATA: liveData },
+          timeout: VERIFY_TIMEOUT_MS,
+        }).status;
+      } finally {
+        closeSync(fd4);
+      }
+      const text4 = readFileSync(log4, "utf8");
+      check("migrate：现场库拒绝 --apply", status4 === 2, text4.slice(-300));
+      check("migrate：拒绝时点明已退役", text4.includes("已退役"), text4.slice(-300));
+      check("migrate：拒绝时没写图", !existsSync(join(liveData, "memory", "graph.json")));
+    } finally {
+      rmSync(liveDir, { recursive: true, force: true });
+    }
+
     // 2026-12-05（N-5）：dry-run 也要跑 validateGraph——悬空边在 apply 前就该点出来（exit 1）。
     const dryDir = mkdtempSync(join(tmpdir(), "memory-migrate-dry-"));
     try {
@@ -1817,6 +1828,18 @@ async function testDupCallGuard() {
   now = 1000 + 6 * 60 * 1000;
   const third = guard(exec);
   check("dup-call：超窗后重新拒", typeof third === "string", third ?? "");
+  // 2026-12-08（G5）：票键是全文——**同一文件、不同内容**必须各自确认。
+  // 旧实现用 32 位 djb2 指纹做键，改这段文本能撞出同一个键，于是第二段内容未经告警就放行。
+  const otherBody = {
+    name: "write",
+    arguments: { file_path: "C:\\ws\\plugin\\lib\\other.mjs", content: "const ok = isMemoryDoc(root, target);\n" },
+  };
+  // 每次只调一次 guard：它是有状态的（第二次调用会消耗掉确认票），把调用写进 check 的
+  // 说明参数里会悄悄改变被测状态。
+  const otherFirst = guard(otherBody);
+  check("dup-call：同文件不同内容要重新确认", typeof otherFirst === "string", String(otherFirst));
+  const otherSecond = guard(otherBody);
+  check("dup-call：那段内容再发一次才放行", otherSecond === undefined, String(otherSecond));
   const declared = guard({
     name: "write",
     arguments: { file_path: "C:\\ws\\plugin\\index.js", content: "const id = sessionIdOf(agent);\n" },

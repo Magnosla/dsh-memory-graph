@@ -250,7 +250,7 @@ export async function run() {
       allModules.length === productionFiles().length - 1,
       `${allModules.length} vs ${productionFiles().length - 1}`,
     );
-    check("契约图：13 行已登记", Object.keys(OUTPUTS).length === 13, String(Object.keys(OUTPUTS).length));
+    check("契约图：14 行已登记", Object.keys(OUTPUTS).length === 14, String(Object.keys(OUTPUTS).length));
     // 2026-12-07：调用点投影与 refs 对账——漏声明、过期声明都红。
     const callProblems = callSiteProblems(OUTPUTS, allSources);
     check("契约图：调用点都已声明", callProblems.length === 0, callProblems.join("；"));

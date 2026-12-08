@@ -9,43 +9,18 @@
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
-import { readText } from "./lib/text-io.mjs";
+import { readChecked, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { insertRow } from "./lib/changelog.mjs";
+import { parseParams } from "./lib/cli-params.mjs";
 import { bumpLocaleVersion, bumpPackageVersion, compareVersions, validDate, validVersion } from "./lib/release.mjs";
 import { timedOut, UPGRADE_TIMEOUT_MS } from "./lib/verify/timeouts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 // 参数表闭合（2026-12-04 审计）：未知参数、重复、缺值一律 exit 2；--date 拼错不再静默用默认日期。
+// 2026-12-08（P2）：实现收进 lib/cli-params.mjs，与 changelog / sync-docs 共用一份。
 const KNOWN_ARGS = new Set(["--version", "--notes", "--date"]);
-function parseParams(args) {
-  const problems = [];
-  const seen = new Set();
-  const values = new Map();
-  for (let i = 0; i < args.length; i += 1) {
-    const token = args[i];
-    if (!KNOWN_ARGS.has(token)) {
-      problems.push(`不认识的参数：${token}（可用：${[...KNOWN_ARGS].join("、")}）`);
-      continue;
-    }
-    if (seen.has(token)) problems.push(`参数重复：${token}`);
-    seen.add(token);
-    const value = args[i + 1];
-    if (typeof value !== "string" || value.startsWith("--")) {
-      problems.push(`${token} 缺值`);
-      continue;
-    }
-    values.set(token, value);
-    i += 1;
-  }
-  if (problems.length > 0) {
-    console.error(`${problems.join("\n")}\n\n用法：node release.mjs --version X.Y.Z --notes "一句话" [--date 2026-12-01]`);
-    process.exit(2);
-  }
-  return values;
-}
-const params = parseParams(argv);
+const params = parseParams(argv, { known: KNOWN_ARGS, usage: 'node release.mjs --version X.Y.Z --notes "一句话" [--date 2026-12-01]' });
 const version = params.get("--version") ?? "";
 const notes = params.get("--notes") ?? "";
 const date = params.get("--date") ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
@@ -64,9 +39,11 @@ if (!validDate(date)) {
 }
 
 const pkgPath = join(HERE, "package.json");
-const pkgText = readText(pkgPath);
-// 2026-12-02（C-1）：sha 必须在读入时取。原先 writeChecked 在写前一刻现取，等于和自己比，恒真。
-const pkgSha = fileSha(pkgPath);
+// 2026-12-08（P1）：sha 与文本来自**同一次读**。原先 readText 之后才 fileSha，两次读之间的窗口里
+// 别人写一次，代际校验就恒过——旧文本覆盖新内容。readChecked 把两次读并成一次。
+const pkgChecked = readChecked(pkgPath);
+const pkgText = pkgChecked.text;
+const pkgSha = pkgChecked.sha;
 let current = "0.0.0";
 try {
   current = JSON.parse(pkgText).version;
@@ -93,8 +70,9 @@ if (!pkg.ok) {
 const locales = [];
 for (const locale of ["zh.json", "en.json"]) {
   const path = join(HERE, "locale", locale);
-  const localeText = readText(path);
-  const localeSha = fileSha(path);
+  const localeChecked = readChecked(path);
+  const localeText = localeChecked.text;
+  const localeSha = localeChecked.sha;
   const bumped = bumpLocaleVersion(localeText, version);
   if (!bumped.ok) {
     console.error(`没写 locale/${locale}：${bumped.error}`);
@@ -104,8 +82,9 @@ for (const locale of ["zh.json", "en.json"]) {
 }
 
 const logPath = join(HERE, "..", "变更记录.md");
-const logText = readText(logPath);
-const logSha = fileSha(logPath);
+const logChecked = readChecked(logPath);
+const logText = logChecked.text;
+const logSha = logChecked.sha;
 let nextLog;
 try {
   nextLog = insertRow(logText, { date, version, notes });

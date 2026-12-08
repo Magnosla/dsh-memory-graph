@@ -99,9 +99,11 @@ export function createRelations({ ledger, recall }) {
     return ledger.serial(async () => {
       ledger.requireLoaded();
       const id = String(args.id ?? "").trim();
+      // 2026-12-08（T4）：空 id 是缺参，别报成「没有这个 id」把人引去查库。
+      if (id === "") throw new Error("memory_suggest 需要 id：先用 memory_search 取准确 id。");
       const root = ledger.live(id);
       if (root === undefined) {
-        throw new Error(`没有这个 id：${id || "(空)"}`);
+        throw new Error(`没有这个 id：${id}`);
       }
       if (root.status !== "active") {
         throw new Error(`${id} 当前是 ${root.status}：候选只给活结论找（维护模式下先 memory_restore，或重写）。`);

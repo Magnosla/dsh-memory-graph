@@ -56,7 +56,7 @@
   "lib/plugin-manager-guard.mjs": "（自动）插件管理守卫（2026-11-25）：agent 一律不许发起会重写 profile patch / 清单的 plugin_manager 操作。",
   "lib/policy-scan.mjs": "（自动）网络导入检测：只看 import 语句的模块名，不看文件里出现的字符串——",
   "lib/post-execute.mjs": "（自动）后置处理：pwsh 输出被截断时，在原结果后追加一句「上限提醒」。",
-  "lib/pwsh-guard.mjs": "（自动）pwsh 守卫：不拿 PowerShell 读写文本文件。",
+  "lib/pwsh-guard.mjs": "（自动）pwsh 守卫：一个词法器 + 三条规则（编码载荷、解释器引号形状、删除/移动二次确认）。",
   "lib/recall-gate.mjs": "（自动）召回门：本回合没检索过，不许动**会改状态**的工具——",
   "lib/release.mjs": "（自动）发版的纯函数：版本号格式、比较、两处文本改写（package.json 的 version、locale 描述里的 vX.Y.Z）。",
   "lib/reload-guard.mjs": "（自动）重载守卫：树与最近一次 gate 的 baseline 不一致时，拒绝一切“会让磁盘代码上线”的动作。",
@@ -126,5 +126,7 @@
   "lib/call-sites.mjs": "（自动）调用点投影：一个值被谁调用。纯函数，输入是 [{ file, source }]，不读盘。",
   "lib/dup-call-guard.mjs": "（自动）双击确认：写/编辑的提案内容里出现某契约值的生产者调用，但目标文件不在该值的 refs 里时，",
   "lib/reload-monitor.mjs": "（自动）重载观测的只读面：失败标记读取与健康行话术。",
-  "organs/reload-monitor.mjs": "（自动）重载观测（写端）：失败标记 + 事件流水。gate / reload.mjs 写，插件读（健康行显示）。"
+  "organs/reload-monitor.mjs": "（自动）重载观测（写端）：失败标记 + 事件流水。gate / reload.mjs 写，插件读（健康行显示）。",
+  "lib/cli-params.mjs": "（自动）CLI 参数表解析的唯一实现（2026-12-08 批 2a）。",
+  "lib/fs-kernel.mjs": "（自动）node:fs 的唯一进口层（2026-12-08 批 2a）。"
 }

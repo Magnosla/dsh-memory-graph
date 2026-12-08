@@ -1,6 +1,6 @@
 // 图的数字：节点数、状态分布、区、关系、教训检验。派生视图，只读 graph.json。
 // 盘上只有一份记录；这里直接读它，不再经过重放。
-import { statSync } from "node:fs";
+import { statSync } from "./lib/fs-kernel.mjs";
 import { join } from "node:path";
 import { parseGraph } from "./lib/graph-file.mjs";
 import { MEMORY_DIR } from "./lib/paths.mjs";

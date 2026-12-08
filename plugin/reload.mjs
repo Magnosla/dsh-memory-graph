@@ -6,7 +6,7 @@
 //
 // 为什么要有它：宿主只在 patch 变动时重组合，而 plugin_manager 的写操作被禁；
 // 手改注释既能误删配置、又会写出假时间戳。这里把"改"收窄成一行、时间戳由 Date.now() 生成。
-import { existsSync } from "node:fs";
+import { existsSync } from "./lib/fs-kernel.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readText } from "./lib/text-io.mjs";
@@ -60,6 +60,8 @@ if (baseline !== null && baseline.files !== null && typeof baseline.files === "o
   }
 }
 
+// 2a-3（2026-12-08 已归类）：sha 在决策读之前取——期间文件被改，checked 写会判 STALE 拒绝
+// （fail-closed）；不会拿旧内容静默覆盖别人。
 const patchSha = fileSha(patch);
 const plan = planReload(readText(patch), Date.now());
 if (!plan.ok) {

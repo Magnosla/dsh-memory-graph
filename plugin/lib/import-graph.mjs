@@ -13,7 +13,7 @@
 // 选择逻辑本身是纯函数（不读盘）；建图的两处（buildGraph、buildTestGraph）例外。
 // 2026-11-20 从 tests/ 搬进 lib：变异只准针对生产文件（评审 §八）。
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join, posix } from "node:path";
 import { readText } from "./text-io.mjs";
 import { GATED_DIRS } from "./layers.mjs";

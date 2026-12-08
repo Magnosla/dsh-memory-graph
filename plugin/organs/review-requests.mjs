@@ -1,6 +1,6 @@
 // 审阅请求器官：用户点一次「回顾」按钮 = 登记一条待处理请求；启动子代理即清账。
 // 2026-11-25 从 lib 搬入（待办 19）：状态与写盘归器官，lib 只准读。
-import { copyFileSync, existsSync } from "node:fs";
+import { copyFileSync, existsSync } from "../lib/fs-kernel.mjs";
 import { fileSha, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import { readText } from "../lib/text-io.mjs";
 import { localStamp } from "../lib/stamp.mjs";
@@ -39,7 +39,9 @@ export function createReviewRequests({ path, now = () => new Date().toISOString(
       const at = Date.parse(now());
       return requests.filter((item) => {
         const ts = Date.parse(String(item?.ts ?? ""));
-        return !Number.isFinite(ts) || !Number.isFinite(at) || at - ts <= REQUEST_TTL_MS;
+        // 2026-12-08（H6）：ts 不可解析原先被当「永不过期」，一条坏请求能永久占住该会话的回顾闸。
+        // 读不出时间就当过期——它已经挡不住下一次写，留着只会挡更久。
+        return Number.isFinite(ts) && Number.isFinite(at) && at - ts <= REQUEST_TTL_MS;
       });
     } catch {
       broken = true;

@@ -7,7 +7,7 @@
 // 契约：createDocGuard({ docsDir, pluginDir?, workspaceRoot? }) → guard(execution) → 拒绝话术或 undefined。
 // 相对 file_path 按 workspaceRoot（缺省由 pluginDir 推出工作区根）解析——与宿主的 edit/write 同基准。
 
-import { existsSync } from "node:fs";
+import { existsSync } from "./fs-kernel.mjs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
@@ -46,8 +46,10 @@ export function createDocGuard({ docsDir, docCode = () => [], workspaceRoot = ""
       let current;
       try {
         current = read(target);
-      } catch {
-        return undefined;
+      } catch (error) {
+        // 2026-12-08（P6）：读不到当前内容时**不再静默放行**。其余守卫同类失败都是拒绝；
+        // 这里 fail-open 等于「读不了就随便改」，而读不了最常见的原因正是编码坏/被占用。
+        return `读不到当前内容（${String(error?.message ?? error).slice(0, 120)}），不替你改：${target}。先确认可读，或改用 node 脚本改。`;
       }
       const oldString = typeof args.old_string === "string" ? args.old_string : "";
       const newString = typeof args.new_string === "string" ? args.new_string : "";

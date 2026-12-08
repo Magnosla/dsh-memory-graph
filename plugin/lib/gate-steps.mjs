@@ -67,20 +67,31 @@ export function reloadDecision({ changed, baseline, pkgNow, runtime }) {
   const pkgReload = changed.includes("package.json") && (pkgNow === null || pkgBefore !== pkgNow);
   // 2026-12-04：把「要不要重载、为什么」一次算出来——gate 打印它，省得人从「没重载」猜原因。
   const runtimeChanged = changed.filter((file) => file !== "package.json" && needsReload(file, runtime));
+  // 2026-12-08：客户端文件也是运行期代码（只是跑在浏览器里）。原先 refreshPage 算了却没打印，
+  // 理由还会退化成「运行期代码未变」——用户以为改动已生效，实际不刷新页面就用不到新代码。
+  const refreshFiles = changed.filter((file) => needsPageRefresh(file));
+  const nonRuntimePkgOnly =
+    changed.includes("package.json") && pkgBefore !== null && pkgNow !== null && pkgBefore === pkgNow;
   const reasons = [];
   if (runtimeChanged.length > 0) reasons.push(`运行时文件改动：${runtimeChanged.join("、")}`);
   if (pkgReload) reasons.push("package.json 的运行期字段变了");
-  const nonRuntimePkgOnly =
-    changed.includes("package.json") && pkgBefore !== null && pkgNow !== null && pkgBefore === pkgNow;
+  if (refreshFiles.length > 0) {
+    reasons.push(`客户端文件改动：${refreshFiles.join("、")}（刷新页面 F5 才生效；宿主实例不需要重载）`);
+  }
+  let reason;
+  if (reasons.length === 0) {
+    reason = nonRuntimePkgOnly
+      ? "package.json 只有非运行期字段变了（version/files/description）；宿主运行期代码未变，重启后显示新版本"
+      : "改动不在宿主运行期闭包里（CLI / 测试专用），也不需要刷新页面";
+  } else {
+    // 客户端改动与「只改版本」可以同时出现：两条都说完，别让 package 的说明盖掉刷新提醒。
+    if (nonRuntimePkgOnly) reasons.push("package.json 只有非运行期字段变了（version/files/description），不需要重载");
+    reason = reasons.join("；");
+  }
   return {
-    reload: reasons.length > 0,
-    refreshPage: changed.some(needsPageRefresh),
-    reason:
-      reasons.length > 0
-        ? reasons.join("；")
-        : nonRuntimePkgOnly
-          ? "package.json 只有非运行期字段变了（version/files/description）；运行期代码未变，旧实例行为相同，重启后显示新版本"
-          : "改动不在插件运行期闭包里（CLI / 测试专用）",
+    reload: runtimeChanged.length > 0 || pkgReload,
+    refreshPage: refreshFiles.length > 0,
+    reason,
   };
 }
 

@@ -1,7 +1,7 @@
 // 验证状态的只读面（R3 允许的「读文件」）。
 // 运行时守卫（backup-guard / reload-guard）只许从这里读；写端归 immunity/state.mjs，
 // 运行时不得 import 它——这是 B 案（运行时既不 import immunity、也不写状态）的边界。
-import { existsSync } from "node:fs";
+import { existsSync } from "./fs-kernel.mjs";
 import { join } from "node:path";
 import { readText } from "./text-io.mjs";
 

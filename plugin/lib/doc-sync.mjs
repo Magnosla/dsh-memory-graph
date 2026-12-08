@@ -16,7 +16,7 @@
 //     missing=true 表示文档不存在或没有自动区标记：这是副本里的正常情形，静默跳过。
 //   autofillPlan() → { filled:[], refreshed:[], text }：纯计算，不写盘；写由 CLI 做。
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { dirname, join } from "node:path";
 import { readJson, readText } from "./text-io.mjs";
 import { composeAreaTable } from "./area-table.mjs";
@@ -107,7 +107,13 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
     const pkgPath = join(pluginDir, "package.json");
     const toolsDir = join(pluginDir, "tools");
     if (!existsSync(pkgPath) || !existsSync(toolsDir)) return { ok: false, reason: "缺 package.json 或 tools/" };
-    const pkg = readJson(pkgPath);
+    // 2026-12-08（P7）：存在但坏了的 JSON 原先裸抛穿到 CLI（栈 + 退出码 1），而不是 ok:false 的失败话术。
+    let pkg;
+    try {
+      pkg = readJson(pkgPath);
+    } catch (error) {
+      return { ok: false, reason: `package.json 解析失败：${String(error?.message ?? error).slice(0, 120)}` };
+    }
 
     const toolNames = [];
     for (const file of readdirSync(toolsDir).filter((n) => n.endsWith(".mjs")).sort()) {
@@ -142,7 +148,15 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
     ].sort();
     // 文件地图是数据，不是手册里的表格；缺文件时按"全漏"报，不静默。
     const mapPath = fileMapPath ?? join(pluginDir, "file-map.json");
-    const fileMap = existsSync(mapPath) ? readJson(mapPath) : null;
+    // 2026-12-08（P7）：同样包 try——坏地图要变成 ok:false 的失败话术，不是裸栈。
+    let fileMap = null;
+    if (existsSync(mapPath)) {
+      try {
+        fileMap = readJson(mapPath);
+      } catch (error) {
+        return { ok: false, reason: `file-map.json 解析失败：${String(error?.message ?? error).slice(0, 120)}` };
+      }
+    }
 
     const regions = {
       version: region(

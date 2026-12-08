@@ -8,7 +8,7 @@
 //   4. 声明 single 的 env，除登记文件外还有读者（第二读口；2026-12-07 起数据根 env 用这条）。
 // 注释不算读者：否则注释里的 config.x 能替死开关作证。
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join, relative } from "node:path";
 import { readJson, readText } from "./text-io.mjs";
 import { sanitize } from "./policy-scan.mjs";

@@ -5,6 +5,7 @@
 import { NODE_KINDS, REVISION_KINDS, STATUSES } from "./node-tables.mjs";
 import { LINK_TYPES } from "./links.mjs";
 import { keyIndex } from "./model.mjs";
+import { SCOPE_RE } from "./scope.mjs";
 // id 只有一种格式（2026-11-24 迁移后）：m_ + uuid。旧的 m_+8 位十六进制已全部换掉。
 export const ID_FORMAT = /^m_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -54,6 +55,10 @@ export function validateGraph(graph) {
       ids.add(node.id);
     }
     if (!isText(node.key)) problems.push(`${at}（${node.id ?? "?"}）的 key 为空`);
+    // 2026-12-08（E3 后半）：载入期 trim 之后仍不合形状的 scope 要报出来——否则它只会「安静地搜不到」。
+    if (!SCOPE_RE.test(String(node.scope ?? ""))) {
+      problems.push(`${at}（${node.id ?? "?"}）的 scope 形状不对：${JSON.stringify(node.scope ?? null)}`);
+    }
     if (node.status === "active" && isText(node.key)) {
       // 同 scope 同 canon key 只能有一个 active：写端会拒，盘上没人验过（2026-12-02）。
       // 槽位走 lib/model.mjs 的唯一 keyIndex（2026-12-05：原先在这里手拼 scope\0normKey，与写端口径分家）。

@@ -7,7 +7,7 @@
 //
 // 分工不变：控制台 = 哪红；失败摘要文件 = 为什么红。
 
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync } from "./fs-kernel.mjs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { readText } from "./text-io.mjs";

@@ -1,8 +1,8 @@
 // 改动集：哪些文件算“代码树”、整树哈希、按路径分级。gate 与重载守卫共用。
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join, posix } from "node:path";
-import { readBytes } from "./text-io.mjs";
+import { readBytes, readText } from "./text-io.mjs";
 import { GATED_DIRS as RUNTIME_DIRS } from "./layers.mjs";
 import { posixPath } from "./guard-path.mjs";
 import { buildGraph, forwardClosure } from "./affected.mjs";
@@ -38,7 +38,26 @@ const HASH_INPUT_FILES = [
   // 2026-12-05（低19）：补丁文件也是 gate 的输入。漏了它，改 patch 后 gate 报「0 改动」，
   // 下一次重载也不触发——2026-12-05 那次重载事故就是这么被放大的。
   PATCH_FILE,
+  // 2026-12-08（A3）：图标不在门内时改图标报「无改动」，needsPageRefresh("icon.svg") 永远不可达。
+  "icon.svg",
 ];
+
+/** A 级改动里的 JSON 输入也要能解析（2026-12-08 / A2）：只改 locale/*.json 时 doc-check、params、
+ *  version-log 都不读它，坏 JSON 会直接绿进 baseline，等到重启才炸。 */
+export function jsonInputProblems(pluginDir, changed) {
+  const problems = [];
+  for (const rel of changed) {
+    if (!HASH_INPUT_FILES.includes(rel) || !rel.endsWith(".json")) continue;
+    const path = join(pluginDir, rel);
+    if (!existsSync(path)) continue;
+    try {
+      JSON.parse(readText(path));
+    } catch (error) {
+      problems.push(`${rel} 解析失败：${String(error?.message ?? error).slice(0, 120)}`);
+    }
+  }
+  return problems;
+}
 
 export function gatedFiles(pluginDir) {
   const root = readdirSync(pluginDir).filter((name) => /\.(mjs|js)$/.test(name) || name === "package.json");

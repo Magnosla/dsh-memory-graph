@@ -3,7 +3,7 @@
 //
 // 命名：<文件名>.bak-edit-<epochms>，与宿主自己的 <文件名>.bak-<epochms> 分开，回滚时知道该挑哪个。
 // 保留：每天最多 2 份（留首尾），总量最多 6 份，超出按时间删最老。
-import { copyFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, readdirSync, rmSync, statSync } from "./lib/fs-kernel.mjs";
 import { dirname, resolve } from "node:path";
 
 const BAK_RE = /\.bak-edit-\d+$/;

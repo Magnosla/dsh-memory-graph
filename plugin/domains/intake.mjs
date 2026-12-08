@@ -9,7 +9,7 @@
 // 写入是唯一会改图的域；校验失败一律抛错，不返回半成品。
 
 import { randomUUID } from "node:crypto";
-import { normKey } from "../lib/model.mjs";
+import { assertKeyShape, normKey } from "../lib/model.mjs";
 
 import { NODE_KINDS as KINDS, PROVENANCES } from "../lib/node-tables.mjs";
 import { KEY_MAX, SUMMARY_MAX } from "../lib/limits.mjs";
@@ -41,6 +41,9 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
       message: `memory_write 的 scope 只能是 global 或 project:<名>；收到 ${JSON.stringify(args.scope)}。项目内容用 project:<项目名>。`,
     });
     const key = String(args.key).trim();
+    // 2026-12-08（T3 写入侧）：key 不许含控制字符——换行能伪造结果行，NUL 能撕裂索引行。
+    // 判据在 lib/model.mjs（graph-check 用的是同一份）。
+    assertKeyShape(key);
     // 参数说明里承诺的上限必须在入口执行：key 会进状态行与候选列表，超长会把它们撑爆。
     if ([...key].length > KEY_MAX) {
       throw new Error(`memory_write 的 key 不能超过 ${KEY_MAX} 字；收到 ${[...key].length} 字。`);
@@ -214,6 +217,7 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
   async function retitle(args) {
     const id = String(args.id ?? "").trim();
     const key = String(args.key ?? "").trim();
+    assertKeyShape(key);
     if (id.length === 0) throw new Error("memory_retitle 需要 id。");
     if (key.length === 0) throw new Error("memory_retitle 需要非空的 key。");
     const node = ledger.live(id);

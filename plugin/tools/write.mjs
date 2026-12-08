@@ -6,6 +6,7 @@
 // 契约：createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write, usage, nearOf }) → 工具定义。
 // 依赖：无（不 import index）。
 import { KEY_MAX, SUMMARY_MAX } from "../lib/limits.mjs";
+import { flat } from "../lib/format.mjs";
 export function createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write, usage, nearOf }) {
   return defineTool({
     name: "memory_write",
@@ -63,7 +64,7 @@ export function createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write,
             : `\n相近未连：\n${near
                 .map(
                   (item) =>
-                    `- [${item.kind}${item.kind === "lesson" && item.tested !== true ? "·未检验" : ""}] ${item.key} (id=${item.id})`,
+                    `- [${flat(item.kind)}${item.kind === "lesson" && item.tested !== true ? "·未检验" : ""}] ${flat(item.key)} (id=${flat(item.id)})`,
                 )
                 .join("\n")}\n${
                 near.some((item) => item.kind === "lesson" && item.tested !== true)
@@ -73,7 +74,7 @@ export function createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write,
         return [
           {
             type: "text",
-            text: `已落盘：${value.id}「${value.key}」 scope=${value.scope}${note}${nearText}${
+            text: `已落盘：${value.id}「${flat(value.key)}」 scope=${flat(value.scope)}${note}${nearText}${
               value.hiddenByDefault === true
                 ? `\n（只属于专项区 ${(value.area ?? []).join("、")}：默认检索看不到，要查得带 area 参数。）`
                 : ""

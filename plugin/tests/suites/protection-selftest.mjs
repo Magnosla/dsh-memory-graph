@@ -59,14 +59,10 @@ export async function run() {
     // pwsh 守卫：命令位置才拦；字符串/参数里出现不算。
     const pwsh = createPwshGuard();
     const pwshCall = (command) => pwsh({ name: "pwsh", arguments: { command } });
-    check("pwsh 守卫：Get-Content 被拒", typeof pwshCall("Get-Content a.md") === "string");
-    check(
-      "pwsh 拒绝话术给出替代",
-      (pwshCall("Get-Content a.md") ?? "").includes("node -p") &&
-        (pwshCall("Get-Content a.md") ?? "").includes("Get-Item"),
-      pwshCall("Get-Content a.md") ?? "",
-    );
-    check("pwsh 守卫：管道里的 Set-Content 被拒", typeof pwshCall("echo x | Set-Content b.txt") === "string");
+    // 2026-12-08：通道切到 PS7（Default=UTF-8），文本 IO 与 `>` 重定向两族退役。
+    // 这些断言从「必拦」翻成「必放」——它们仍是语料：守卫若把闸请回来，这里会红。
+    check("pwsh 守卫：Get-Content 放行（PS7 后无理由拦）", pwshCall("Get-Content a.md") === undefined, String(pwshCall("Get-Content a.md")));
+    check("pwsh 守卫：管道里的 Set-Content 放行", pwshCall("echo x | Set-Content b.txt") === undefined, String(pwshCall("echo x | Set-Content b.txt")));
     check(
       "pwsh 守卫：字符串里出现不算调用",
       pwshCall(`node -e "console.log('Get-Content')"`) === undefined,
@@ -75,13 +71,13 @@ export async function run() {
     // 2026-12-02 退回文本 IO 黑名单：无害命令不再被允许集挡住。
     check("pwsh 守卫：Copy-Item 放行", pwshCall("Copy-Item a.md b.md") === undefined);
     check("pwsh 守卫：Get-Date 放行", pwshCall("Get-Date") === undefined);
-    check("pwsh 守卫：> 重定向被拒", typeof pwshCall("node x.mjs > out.txt") === "string");
+    check("pwsh 守卫：> 重定向放行（PS7 写 UTF-8）", pwshCall("node x.mjs > out.txt") === undefined, String(pwshCall("node x.mjs > out.txt")));
     // 2026-12-02：`=>` 是 JS 箭头，曾被当成重定向（node -e 统计脚本被误拒）。
     check("pwsh 守卫：箭头函数不算重定向", pwshCall('node -p "(x)=>x"') === undefined);
     // 2026-12-02：`2>&1` 是流合并（fd 到 fd），不落盘、不涉及编码，曾被当成重定向拒了。
     check("pwsh 守卫：2>&1 流合并不算重定向", pwshCall("node x.mjs 2>&1") === undefined);
     check("pwsh 守卫：2>&1 后接管道仍放行", pwshCall("node x.mjs 2>&1 | Select-Object -First 5") === undefined);
-    check("pwsh 守卫：写文件的 2> 仍被拒", typeof pwshCall("node x.mjs 2> out.txt") === "string");
+    check("pwsh 守卫：2> 写文件也放行", pwshCall("node x.mjs 2> out.txt") === undefined, String(pwshCall("node x.mjs 2> out.txt")));
     // 2026-12-02 审计：`[IO.File]` 整族撤销——.NET 默认 UTF-8，不按 GBK 解码也不写 UTF-16。
     check("pwsh 守卫：[IO.File] 不再拦（.NET 默认 UTF-8）", pwshCall("[IO.File]::WriteAllText('a','b')") === undefined);
     check("pwsh 守卫：[IO.File]::Exists 放行", pwshCall("[IO.File]::Exists('a.txt')") === undefined);
@@ -107,14 +103,17 @@ export async function run() {
       typeof pwshCall("Remove-Item 'old -WhatIf notes.txt'") === "string",
     );
     check("pwsh 守卫：-WhatIf:$false 不豁免", typeof pwshCall("Remove-Item x.md -WhatIf:$false") === "string");
-    // 2026-12-07：双引号里的 $() 会执行；文本 IO 与重定向都要判。
+    // 2026-12-07：双引号里的 $() 会执行。2026-12-08 起它的用途只剩「删除动词要能被看见」；
+    // 文本 IO / 重定向已退役，这两条改为必放（钉住「别再请回来」）。
     check(
-      "pwsh 守卫：双引号内 $() 里的 Get-Content 被拒",
-      typeof pwshCall('Write-Output "$(Get-Content a.md)"') === "string",
+      "pwsh 守卫：双引号内 $() 里的 Get-Content 放行",
+      pwshCall('Write-Output "$(Get-Content a.md)"') === undefined,
+      String(pwshCall('Write-Output "$(Get-Content a.md)"')),
     );
     check(
-      "pwsh 守卫：双引号内 $() 的重定向被拒",
-      typeof pwshCall('"$(node x.mjs > out.txt)"') === "string",
+      "pwsh 守卫：双引号内 $() 的重定向放行",
+      pwshCall('"$(node x.mjs > out.txt)"') === undefined,
+      String(pwshCall('"$(node x.mjs > out.txt)"')),
     );
     // 2026-12-04 审计：二次确认键带 agent 维度——A 确认过的删除不能替 B 也确认。
     const asAgent = (agentId) => (command) => pwsh({ name: "pwsh", arguments: { command }, agent: { id: agentId } });
@@ -124,30 +123,31 @@ export async function run() {
     check("删除确认：A 二次放行", agentA("Remove-Item y.md") === undefined);
     check("删除确认：B 的同一条仍要警告", typeof agentB("Remove-Item y.md") === "string");
     // 2026-12-02：命令位置补「赋值号」；硬规则先于删除确认（混合命令不再有逃生口）。
-    check("pwsh 守卫：赋值位置也拦 Get-Content", typeof pwshCall("$c = Get-Content a.md") === "string");
+    // 2026-12-08：文本 IO 退役后，赋值位置的两条改为必放。
+    check("pwsh 守卫：赋值位置也放行 Get-Content", pwshCall("$c = Get-Content a.md") === undefined, String(pwshCall("$c = Get-Content a.md")));
     check(
-      "pwsh 守卫：赋值位置也拦 Set-Content",
-      typeof pwshCall("$null = Set-Content -Path b.txt -Value 'x'") === "string",
+      "pwsh 守卫：赋值位置也放行 Set-Content",
+      pwshCall("$null = Set-Content -Path b.txt -Value 'x'") === undefined,
+      String(pwshCall("$null = Set-Content -Path b.txt -Value 'x'")),
     );
     check("pwsh 守卫：字符串赋值不误判", pwshCall(`$x = "Get-Content"`) === undefined);
     const mixed = "Remove-Item .\\a.txt; Set-Content .\\b.txt 'x'";
     // 2026-12-02（G-4）：5.1 的别名漏登记 = 名单自述「能列完」是假的。
-    check("pwsh 守卫：clc（Clear-Content 别名）被拒", typeof pwshCall("clc a.md") === "string");
-    check("pwsh 守卫：ipcsv 被拒", typeof pwshCall("ipcsv a.csv") === "string");
+    check("pwsh 守卫：clc（Clear-Content 别名）放行", pwshCall("clc a.md") === undefined, String(pwshCall("clc a.md")));
+    check("pwsh 守卫：ipcsv 放行", pwshCall("ipcsv a.csv") === undefined, String(pwshCall("ipcsv a.csv")));
     // 2026-12-04 审计：`fc` 在 5.1 是 Format-Custom 的别名（格式化输出，不是文件 IO），撤出 TEXT_IO。
     check("pwsh 守卫：fc（Format-Custom 别名）放行", pwshCall("fc a.md") === undefined);
     // 2026-12-02（G-5）：`& '命令名'` 带引号时，两道闸都不要漏。
-    check("pwsh 守卫：引号名 Get-Content 被拒", typeof pwshCall("& 'Get-Content' a.md") === "string");
+    check("pwsh 守卫：引号名 Get-Content 放行", pwshCall("& 'Get-Content' a.md") === undefined, String(pwshCall("& 'Get-Content' a.md")));
     check("pwsh 守卫：引号名 Remove-Item 首次警告", typeof pwshCall("& 'Remove-Item' a.md") === "string");
     // D-1（2026-12-05）：`%{Remove-Item x}` —— 前缀集漏了 `{`，删除确认闸被绕过。
     check("pwsh 守卫：%{Remove-Item} 首次警告", typeof pwshCall("%{Remove-Item q.md}") === "string");
     // D-5（2026-12-05）：解释器路径不带引号（.\node.exe）也要拦。
     check("pwsh 守卫：未加引号的 node 路径也拦", typeof pwshCall(`.\\node.exe -e 'a("b")'`) === "string");
-    check("pwsh 守卫：删除+写文件的混合命令被硬拒", typeof pwshCall(mixed) === "string");
-    check(
-      "pwsh 守卫：混合命令同一条再发仍拒（没有被删除确认放过去）",
-      typeof pwshCall(mixed) === "string",
-    );
+    check("pwsh 守卫：删除+写文件的混合命令首次警告", typeof pwshCall(mixed) === "string");
+    // 2026-12-08：文本 IO 退役后，混合命令只剩删除确认这一道——第二次原样再发就放行。
+    // （旧断言「同一条再发仍拒」靠的是硬规则先于删除确认，那道规则已经不存在了。）
+    check("pwsh 守卫：混合命令同一条再发放行（只剩删除确认）", pwshCall(mixed) === undefined, String(pwshCall(mixed)));
     check(
       "pwsh 守卫：解释器路径带引号也拦",
       typeof pwshCall(`& "C:\\Program Files\\nodejs\\node.exe" -e 'a("b")'`) === "string",
@@ -168,17 +168,57 @@ export async function run() {
 
     // 2026-12-05（H-1）：反引号转义下一个字符且不改引号态——被转义的引号不结束字符串，
     // 否则 `"a`"b"` 之后的 `>` 会被当成字符串内容而放行。
+    // 2026-12-08：`>` 退役后这条只剩「不误报」的意义——两句都放行。
     check(
-      "pwsh 守卫：反引号转义的双引号不结束字符串",
-      typeof pwshCall('Write-Output "a`"b"; Get-Date > out.txt') === "string",
+      "pwsh 守卫：反引号转义的双引号不结束字符串（也不再拦 >）",
+      pwshCall('Write-Output "a`"b"; Get-Date > out.txt') === undefined,
       String(pwshCall('Write-Output "a`"b"; Get-Date > out.txt')),
     );
     check("pwsh 守卫：反引号转义本身不误报", pwshCall('Write-Output "a`"b"') === undefined);
     // 2026-12-05（M-4）：命令名/动词里可以插反引号，折回后必须仍被认出。
-    check("pwsh 守卫：反引号拆写的 Set-Content 被拒", typeof pwshCall("S`et-Content b.txt -Value 'x'") === "string");
+    check("pwsh 守卫：反引号拆写的 Set-Content 放行", pwshCall("S`et-Content b.txt -Value 'x'") === undefined, String(pwshCall("S`et-Content b.txt -Value 'x'")));
     check("pwsh 守卫：反引号拆写的 Remove-Item 首次警告", typeof pwshCall("R`emove-Item z.md") === "string");
     // 2026-12-05（低1）：注释里的删除动词不是命令，不该触发确认闸。
     check("pwsh 守卫：注释里的 Remove-Item 不触发确认闸", pwshCall("Get-Date # Remove-Item x.md") === undefined);
+
+    // 2026-12-08（批 0 / G2）：模块限定名删除——动词前是反斜杠，旧正则前缀类看不见。
+    check(
+      "pwsh 守卫：模块限定名 Remove-Item 首次警告",
+      typeof pwshCall("Microsoft.PowerShell.Management\\Remove-Item x.md") === "string",
+      String(pwshCall("Microsoft.PowerShell.Management\\Remove-Item x.md")),
+    );
+    check(
+      "pwsh 守卫：模块限定名的非删除命令放行",
+      pwshCall("Microsoft.PowerShell.Management\\Copy-Item a.md b.md") === undefined,
+    );
+    // G2 的反面：折末段只能发生在命令词上，含动词字样的**文件名参数**必须放行。
+    check(
+      "pwsh 守卫：含动词字样的文件名参数放行",
+      pwshCall("Copy-Item D:\\a\\remove-item-notes.md D:\\b\\") === undefined,
+      String(pwshCall("Copy-Item D:\\a\\remove-item-notes.md D:\\b\\")),
+    );
+    // 2026-12-08（批 0 / G3）：here-string 正文含奇数撇号，其后的删除仍必须可见。
+    check(
+      "pwsh 守卫：here-string 后的删除仍警告",
+      typeof pwshCall("$x = @'\nit's fine\n'@\nRemove-Item z.md") === "string",
+      String(pwshCall("$x = @'\nit's fine\n'@\nRemove-Item z.md")),
+    );
+    check(
+      "pwsh 守卫：here-string 正文里的动词不算命令",
+      pwshCall("$x = @'\nRemove-Item z.md\n'@\nGet-Date") === undefined,
+      String(pwshCall("$x = @'\nRemove-Item z.md\n'@\nGet-Date")),
+    );
+    // 2026-12-08（批 0）：编码载荷不可见——新建的拒收规则（旧清单把它误记成既有闸）。
+    check(
+      "pwsh 守卫：-EncodedCommand 被拒",
+      typeof pwshCall("pwsh -NoProfile -EncodedCommand ZQBjAGgAbwA=") === "string",
+      String(pwshCall("pwsh -NoProfile -EncodedCommand ZQBjAGgAbwA=")),
+    );
+    check(
+      "pwsh 守卫：嵌套 shell 不带编码放行",
+      pwshCall("pwsh -NoProfile -Command Get-Date") === undefined,
+      String(pwshCall("pwsh -NoProfile -Command Get-Date")),
+    );
 
     // 变异飞行锁（2026-12-02）：活 pid 的锁算「在跑」；pid 死了 / 超过 2 小时 / 坏 JSON 都不挡。
     // 它挡的是「变异跑到一半改源码」——那次全表作废重跑，就是靠记性没守住。

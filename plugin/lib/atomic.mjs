@@ -4,10 +4,31 @@
 // 为什么单独成模块：日记索引（lib/diary-write.mjs）与 diary.mjs 的索引/分数都要写盘；
 // 两份各写一遍时，错误话术与「临时文件保留」的约定会先分叉——这正是 diary-write.mjs
 // 顶部反对的那种重复。
-import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "./fs-kernel.mjs";
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
-import { readBytes, writeText } from "./text-io.mjs";
+import { decodeUtf8, readBytes, writeText } from "./text-io.mjs";
+
+/** 读校验指纹的品牌（2026-12-08 批 2a）：区分「读出来的一份」与随手拼的 sha 字符串。 */
+export const CHECKED = Symbol("fs.checked");
+
+/**
+ * 读一次文件，同时给出 sha 与解码文本（2026-12-08 批 2a / P1）。
+ * 为什么必须一次读：先 readText 再 fileSha 是两次读，中间的窗口里别人写一次，
+ * 代际校验就会拿「旧文本」对「新 sha」比——恒过，然后把别人的行整份覆盖掉。
+ * `missing: true` 表示 ENOENT（读不到 ≠ 没有内容）；其余错误照抛，别静默当空。
+ */
+export function readChecked(path) {
+  let bytes;
+  try {
+    bytes = readBytes(path);
+  } catch (error) {
+    if (error?.code === "ENOENT") return { [CHECKED]: true, sha: "absent", text: "", missing: true };
+    throw error;
+  }
+  const sha = bytesSha(bytes);
+  return { [CHECKED]: true, sha, text: decodeUtf8(bytes, path), missing: false };
+}
 
 /** 一段字节的 sha256：fileSha 与「读入那一份」的唯一可比口径（2026-12-05）。 */
 export function bytesSha(bytes) {
@@ -51,6 +72,13 @@ export function writeTextAtomicChecked(path, text, expectedSha, { backup = true,
     error.code = "STALE_FILE";
     throw error;
   }
+  // 2026-12-08（E6）：两个哨兵值都不能当 sha 打印。目标不存在时「基准 = absent」是合法组合
+  // （只在不存在时创建），但把它显示成「读到时 absent」会让人以为文件内容真是这个词。
+  if (now === "absent" && expectedSha !== "absent") {
+    const error = new Error(`目标不存在（${path}）：要创建请显式给 absent 基准，要覆盖先确认文件在。`);
+    error.code = "STALE_FILE";
+    throw error;
+  }
   if (now !== expectedSha) {
     const error = new Error(
       `文件在你读入之后变过（读到时 ${expectedSha.slice(0, 12)}，现在 ${now.slice(0, 12)}）：${path}。重跑一次，别用旧内容覆盖。`,
@@ -59,6 +87,16 @@ export function writeTextAtomicChecked(path, text, expectedSha, { backup = true,
     error.code = "STALE_FILE";
     throw error;
   }
+  writeTextAtomic(path, text, { backup, bakPath });
+}
+
+/**
+ * 整份替换（2026-12-08 / 2a-3）：新内容**不依赖旧内容**时用它（例：「显示最后一次」的状态上报，
+ * 覆盖谁都无所谓）。**不要拿它替代带代际校验的写**——那类必须带凭据走 `writeTextAtomicChecked`。
+ * 单独成函数的原因：`writeTextAtomic` 被契约与静态守卫双重禁止在 atomic 之外调用（覆盖写唯一入口），
+ * 而这两类是不同决定——「不依赖旧内容」与「允许整份覆盖」不是一回事。
+ */
+export function replaceText(path, text, { backup = true, bakPath = "" } = {}) {
   writeTextAtomic(path, text, { backup, bakPath });
 }
 

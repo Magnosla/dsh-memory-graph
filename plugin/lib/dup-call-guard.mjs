@@ -12,12 +12,9 @@ import { readText } from "./text-io.mjs";
 
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** 内容指纹：只用来做「同内容」的键，不做安全用途。 */
-function textHash(text) {
-  let hash = 5381;
-  for (let index = 0; index < text.length; index += 1) hash = ((hash * 33) ^ text.charCodeAt(index)) >>> 0;
-  return hash.toString(16);
-}
+/** 2026-12-08（G5）：票的键用**全文**，不再用 djb2 指纹——32 位哈希相撞时第二次未告警就放行。
+ *  代价是这条内容在窗口内留 5 分钟，比放行一次「第二生产者」便宜。 */
+const ticketOf = (rel, text) => `${rel}\u0000${text}`;
 
 /** 某个导出名在文本里的调用次数（文本只用于「新增了没有」的比较）。 */
 function countCalls(text, exportName) {
@@ -30,19 +27,27 @@ export function createDupCallGuard({ workspaceRoot = "", relOf = () => "", now =
     ([, def]) => typeof def?.export === "string" && def.export !== "",
   );
 
-  return function dupCallGuard(execution) {
-    if (execution?.name !== "edit" && execution?.name !== "write") return undefined;
+  /** 从一次执行里取出参数/绝对路径/插件相对路径/本次写入文本；不归本守卫管返回 null。 */
+  function targetOf(execution) {
+    if (execution?.name !== "edit" && execution?.name !== "write") return null;
     const args = parseArgs(execution.arguments);
-    if (args === undefined) return undefined;
+    if (args === undefined) return null;
     const raw = pathArg(args);
-    if (raw.trim() === "") return undefined;
+    if (raw.trim() === "") return null;
     const abs = resolveTarget(raw, { workspaceRoot });
-    if (abs === null) return undefined;
-    const rel = relOf(abs);
+    if (abs === null) return null;
     // 只管插件里的生产代码，不管测试/备份/插件树外。
-    if (rel === "" || rel.startsWith("tests/") || rel.startsWith("backups/")) return undefined;
+    const rel = relOf(abs);
+    if (rel === "" || rel.startsWith("tests/") || rel.startsWith("backups/")) return null;
     const text = execution.name === "write" ? String(args.content ?? "") : String(args.new_string ?? "");
-    if (text.trim() === "") return undefined;
+    if (text.trim() === "") return null;
+    return { args, abs, rel, text };
+  }
+
+  const guard = function dupCallGuard(execution) {
+    const target = targetOf(execution);
+    if (target === null) return undefined;
+    const { args, abs, rel, text } = target;
     // 2026-12-07：只拦「新增」。write 对比旧文件全文，edit 对比被替换的片段；
     // 旧内容里本来就有的调用不重复告警（避免日常编辑被误拒）。
     const before =
@@ -63,10 +68,17 @@ export function createDupCallGuard({ workspaceRoot = "", relOf = () => "", now =
     });
     if (hit === undefined) return undefined;
     const [id, def] = hit;
-    if (gate.confirmed(`${rel}\u0000${textHash(text)}`)) return undefined;
+    if (gate.confirmed(ticketOf(rel, text))) return undefined;
     return (
       `等价用途警告：${rel} 写入了 ${id} 的生产者 ${def.export}()，但该文件不在 lib/contracts.mjs 的 refs 里。` +
       "若确认要新增，请原样再发一次（5 分钟内）；否则复用现有调用，或把这段收成一个函数。"
     );
   };
+  /** 动作有结果后结算这张票（post-execute 调）：成功删；可重试失败退回 pending。 */
+  guard.settle = (execution, ok = true) => {
+    const target = targetOf(execution);
+    if (target === null) return;
+    gate.settle(ticketOf(target.rel, target.text), ok);
+  };
+  return guard;
 }

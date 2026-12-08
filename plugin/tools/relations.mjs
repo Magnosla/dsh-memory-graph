@@ -4,6 +4,7 @@
 // 不拥有：关系语义、扇出收集、死纤维遍历（域）、节点表（ledger，由 index 注入域）。
 // 依赖：lib/links 的类型枚举、注入的 relations 端口。
 import { LINK_TYPES } from "../lib/links.mjs";
+import { flat } from "../lib/format.mjs";
 import {
   EXPAND_DEPTH_DEFAULT,
   EXPAND_DEPTH_MAX,
@@ -84,18 +85,18 @@ export function createRelationTools({ defineTool, formatExpand, relations }) {
           return [
             {
               type: "text",
-              text: `「${value.node.key}」没有未连的相似节点（扫描了 ${value.scanned} 条 active）。要么这一带还空，要么它和别处确实没关系。`,
+              text: `「${flat(value.node.key)}」没有未连的相似节点（扫描了 ${value.scanned} 条 active）。要么这一带还空，要么它和别处确实没关系。`,
             },
           ];
         }
         const lines = rows.map(
           (item, index) =>
-            `${index + 1}. [${item.kind}] ${item.key}  (id=${item.id} 相似度=${Number(item.score).toFixed(3)})\n   ${item.summary}`,
+            `${index + 1}. [${flat(item.kind)}] ${flat(item.key)}  (id=${flat(item.id)} 相似度=${Number(item.score).toFixed(3)})\n   ${flat(item.summary)}`,
         );
         return [
           {
             type: "text",
-            text: `「${value.node.key}」(id=${value.node.id}) 的未连候选，扫描 ${value.scanned} 条 active：\n${lines.join("\n")}\n\n要连就用 memory_link（targets 传数组）。`,
+            text: `「${flat(value.node.key)}」(id=${flat(value.node.id)}) 的未连候选，扫描 ${value.scanned} 条 active：\n${lines.join("\n")}\n\n要连就用 memory_link（targets 传数组）。`,
           },
         ];
       },

@@ -82,17 +82,32 @@ async function testAreas() {
       `实得 ${JSON.stringify(specialBack.node?.area ?? null)}`,
     );
 
+    // 2026-12-08（E4）：special 区的契约是「必须点名」——与工程同名的 special 区不该被 scope 自动分拣吃掉。
+    const specialScoped = await h.call("memory_write", {
+      kind: "fact",
+      key: "项目名与 special 区同名",
+      summary: "scope 指向 special 区时不该自动归区",
+      scope: "project:插件",
+      provenance: "doc",
+    });
+    const specialScopedBack = await h.call("memory_read", { id: specialScoped.id });
+    check(
+      "scope 指向 special 区时不自组织",
+      Array.isArray(specialScopedBack.node?.area) && specialScopedBack.node.area.length === 0,
+      `实得 ${JSON.stringify(specialScopedBack.node?.area ?? null)}`,
+    );
+
     const projectScoped = await h.call("memory_write", {
       kind: "fact",
       key: "项目名即区名",
-      summary: "scope 带项目名时自动归区",
-      scope: "project:插件",
+      summary: "scope 带公共区名时自动归区",
+      scope: "project:系统",
       provenance: "doc",
     });
     const projectBack = await h.call("memory_read", { id: projectScoped.id });
     check(
-      "scope 的项目名自动变成区",
-      Array.isArray(projectBack.node?.area) && projectBack.node.area.includes("插件"),
+      "scope 的项目名自动变成区（公共区）",
+      Array.isArray(projectBack.node?.area) && projectBack.node.area.includes("系统"),
       `实得 ${JSON.stringify(projectBack.node?.area ?? null)}`,
     );
 
@@ -210,6 +225,47 @@ async function testAreaGuards() {
       unknown = String(error?.message ?? error);
     }
     check("补区也拒绝未知的区", unknown.includes("未知的区"), unknown);
+    // 2026-12-08（T1）：area 事件与 write 同口径——空白区名不许落盘。原先零校验，
+    // 落进去之后 validateGraph 每回合拒这份图，状态行一直挂告警。
+    let blankArea = "";
+    try {
+      await hm.call("memory_set_area", { id: loose.id, area: [""] });
+    } catch (error) {
+      blankArea = String(error?.message ?? error);
+    }
+    check("补区拒空白区名", /不能为空|空白/.test(blankArea), blankArea || "没有报错");
+    // 2026-12-08（T5）：NFKC 后相等就是同一个区——全角/空格拼法不许造出第二个「Alpha」。
+    const made = await hm.call("memory_area", { action: "create", id: "Alpha", layer: "special", desc: "T5 用" });
+    const dup = await hm.call("memory_area", { action: "create", id: "Ａlpha", layer: "special", force: true });
+    check(
+      "全角同名建区回已存在（force 也不行）",
+      made.status === "created" && dup.status === "exists",
+      JSON.stringify({ made: made.status, dup: dup.status }),
+    );
+    const inArea = await hm.call("memory_write", {
+      kind: "fact",
+      key: "T5 写入",
+      summary: "全角区名",
+      area: ["Ａlpha"],
+      provenance: "doc",
+    });
+    const inAreaBack = await hm.call("memory_read", { id: inArea.id });
+    check(
+      "写入时区名被归一",
+      JSON.stringify(inAreaBack.node?.area ?? []) === JSON.stringify(["Alpha"]),
+      JSON.stringify(inAreaBack.node?.area ?? null),
+    );
+    let longArea = "";
+    try {
+      await hm.call("memory_area", { action: "create", id: "长".repeat(41), layer: "special" });
+    } catch (error) {
+      longArea = String(error?.message ?? error);
+    }
+    check(
+      "超长区名被拒且不回显整串",
+      /上限 40/.test(longArea) && !longArea.includes("长".repeat(20)),
+      longArea || "没有报错",
+    );
     const detached = await hm.call("memory_set_area", { id: loose.id, area: [] });
     const detachedBack = await hm.call("memory_read", { id: loose.id });
     check(

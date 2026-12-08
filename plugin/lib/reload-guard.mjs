@@ -9,7 +9,7 @@
 // 2026-12-02：窗口判定抽到 lib/retry-gate.mjs，与 pwsh-guard / intake 改名共用一份。
 // 2026-12-07：树哈希由组合根注入（currentTree 谓词），守卫不拿 pluginDir——自己推树的原料没有了。
 // 覆盖：plugin_manager 的 set_plugin（旧路径）；edit / write 改 profile 的 cordis.patch.yml。
-import { existsSync } from "node:fs";
+import { existsSync } from "./fs-kernel.mjs";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readBaseline } from "./state-read.mjs";
 import { isProfilePatch } from "./paths.mjs";

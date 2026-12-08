@@ -6,7 +6,7 @@
 // 说明：实现留在 lib 是因为它们是无模块级状态的工厂；这里只按 face 的 needs 裁剪 sources，
 // 再调用 face 的 create。加守卫＝加一行 face，不再手写第二张 creators 表（D21 的“拿什么依赖”）。
 import { spawnSync } from "node:child_process";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { GUARD_FACE } from "../lib/guard-face.mjs";
 import { isUnder, posixPath, workspaceRootOf } from "../lib/guard-path.mjs";
 import { treeHash } from "../lib/change-set.mjs";
@@ -48,8 +48,12 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
     docCode: () => collectCode(pluginDir),
     // 插件内相对路径：契约 refs 用的是这种形态；树外返回空串（守卫据此跳过）。
     relOf: (abs) => {
-      const rel = posixPath(relative(pluginDir, String(abs ?? "")));
-      return rel === "" || rel.startsWith("..") ? "" : rel;
+      const target = String(abs ?? "");
+      const rel = relative(pluginDir, target);
+      // 2026-12-08（T2）：跨盘时 relative 返回的是**目标绝对路径**（C:\…），不以 `..` 开头——
+      // 于是 C 盘临时文件被当成插件相对路径，dup-call-guard 误拦要求双确认。
+      if (isAbsolute(rel) || rel === "" || rel.startsWith("..")) return "";
+      return posixPath(rel);
     },
     workspaceRoot: root,
     graphPath,
@@ -92,6 +96,19 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
         byName("write-guard")?.dropRead(exec);
       } catch {
         // 撤不掉就留着：下一次 write 会按「没读过」拒——多拒一次，不放行没读过的覆写。
+      }
+    },
+    /**
+     * 动作成功后结算票据（2026-12-08 / G4）：放行不再顺手清票，只有这里清——这样「同一次调用
+     * 随后被下游守卫拒掉」时确认不会被白白消耗。没有 settle 的守卫直接跳过。
+     */
+    settleExec: (exec, ok = true) => {
+      for (const name of ["pwsh-guard", "dup-call-guard"]) {
+        try {
+          byName(name)?.settle?.(exec, ok);
+        } catch {
+          // 结算失败只影响「下次要不要再确认一次」，不影响本次结果。
+        }
       }
     },
   };

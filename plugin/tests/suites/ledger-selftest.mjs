@@ -126,6 +126,14 @@ async function testStoreCore() {
     const ledger = freshLedger(root);
     ledger.load();
     await appendWrite(ledger, node(testId("m_a"), { key: "同一个标题" }));
+    // 2026-12-08（M2 根因）：这条必须在**没有重载**的时刻读 —— byKey 的重建有两条路：
+    // 写路径（applyOperation）与载入/重载路径（applySnapshot）。原先只有「取代后」那条端到端断言，
+    // 它之前已经发生过重载，于是写路径那份索引维护删掉也不红（M2 因此一直「不命中」）。
+    check(
+      "写入后立刻能按 key 查到（不靠重载）",
+      ledger.byKeyOf("global", "同一个标题")?.id === testId("m_a"),
+      String(ledger.byKeyOf("global", "同一个标题")?.id ?? "undefined"),
+    );
     await appendWrite(ledger, node(testId("m_b"), { key: "同一个标题", replaces: testId("m_a"), replacesKind: "compact", edges: [{ to: testId("m_a"), type: "supersedes", kind: "compact" }] }));
     await appendWrite(ledger, node(testId("m_lesson"), { kind: "lesson", key: "站住的教训" }));
     await ledger.append({ t: "test", id: testId("m_lesson"), verdict: "held", note: "反驳过" });

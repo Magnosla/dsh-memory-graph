@@ -83,6 +83,13 @@ export async function run() {
     // 用户 2026-11-22 定的条件：只有 hidden>0 且「本次没传 area」时才提示。
     const withArea = formatResults({ empty: false, hiddenMatches: 2, hiddenMatchAreas: ["文学史"], areaRequested: true, results: [oneResult] });
     check("传了 area 就不出尾注", !withArea.includes("另有"), withArea);
+    // 2026-12-08（T3）：渲染层折叠 key/summary 里的换行，否则内容能伪造一条结果行。
+    const tricky = formatResults({
+      empty: false,
+      hiddenMatches: 0,
+      results: [{ ...oneResult, key: "a\nb", summary: "c\nd" }],
+    });
+    check("渲染把 key 里的换行折叠成空格", tricky.includes("a b") && !tricky.includes("a\nb"), tricky);
     // 数据也要穿透到工具层：适配层重建返回对象时丢过字段（write 的 hiddenByDefault 同样丢过）。
     await h.call("memory_area", { action: "create", id: "专项检索", desc: "被挡住" });
     await h.call("memory_write", { kind: "fact", key: "被挡住的条目", summary: "检索测试", area: ["专项检索"] });

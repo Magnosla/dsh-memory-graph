@@ -429,6 +429,19 @@ async function testWriteLimits() {
     }
     check("key 超过 40 字被拒", longKey !== null && String(longKey.message).includes("40"), longKey?.message ?? "");
 
+    // 2026-12-08（T3 写入侧）：控制字符进 key 能伪造结果行/撕裂索引行，写入端与 graph-check 同一条判据。
+    let controlKey = null;
+    try {
+      await h.call("memory_write", { kind: "fact", key: "a\nb", summary: "x", provenance: "doc" });
+    } catch (error) {
+      controlKey = error;
+    }
+    check(
+      "key 含控制字符被拒",
+      controlKey !== null && /控制字符/.test(String(controlKey.message)),
+      String(controlKey?.message ?? "没有报错"),
+    );
+
     let longSummary = null;
     try {
       await h.call("memory_write", { kind: "fact", key: "摘要超长", summary: "长".repeat(121), provenance: "doc" });

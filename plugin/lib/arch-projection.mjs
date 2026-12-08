@@ -4,7 +4,7 @@
 //
 // 粒度：lib/ 与根脚本只报数量（它们不是角色，读 file-map.json 看全量）；
 // organs/ domains/ tools/ wire/ 逐文件列导出，因为「谁有什么职责」正是读者要查的。
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join } from "node:path";
 import { readText } from "./text-io.mjs";
 import { LAYERS } from "./layers.mjs";

@@ -14,7 +14,7 @@
 // 若磁盘与写记录一致就直接放行——内容就是我刚发出去的那份，再读一遍是纯摩擦（建了 tmp 脚本
 // 想立刻改，却被逼着先读全文或换文件名）。写后文件又被改过，记录失效，回到读校验。
 // 只认 write，不认 edit：edit 成功只证明改的那段与磁盘一致，不能推知全文（改第 999 行不代表知道第 1 行）。
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync } from "./fs-kernel.mjs";
 import { isAbsolute } from "node:path";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";

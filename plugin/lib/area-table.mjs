@@ -1,6 +1,25 @@
 // 区域可见性的唯一实现：种子 ∪ areaDef − areaUndef，公共性三个来源，同名以种子为准。
 // 为什么抽出来：organs/areas.mjs 用实时状态、lib/doc-sync.mjs 用文件快照，两处曾各写一遍；
 // 规则改一次要记得改两处，靠注释「口径一致」不是机制。
+/** 区名身份的唯一归一（2026-12-08 / T5）：NFKC + trim。
+ *  判据：**NFKC 后相等就是同一个区**——`Ａ` 与 `A`、` Ａ ` 与 `A` 都指向同一个区，
+ *  否则会「用这种拼法写得进、用另一种拼法搜不回」。存量已核对：无既有碰撞（2026-12-08）。 */
+export const AREA_NAME_MAX = 40;
+export function normalizeAreaName(raw) {
+  return String(raw ?? "").normalize("NFKC").trim();
+}
+
+/** 长度在 NFKC+trim **之后**判，超一位就拒、不截断（截断会悄悄改身份），报错不回显整串。 */
+export function checkAreaName(raw, where = "区名") {
+  const name = normalizeAreaName(raw);
+  if (name === "") throw new Error(`${where}不能为空。`);
+  const length = [...name].length;
+  if (length > AREA_NAME_MAX) {
+    throw new Error(`${where}太长：上限 ${AREA_NAME_MAX} 字，收到 ${length} 字。`);
+  }
+  return name;
+}
+
 /** 形状守卫：非可迭代值给明确错误，而不是在 for..of 深处抛 TypeError（2026-12-04 审计·批 5）。
  *  Set 是合法输入（areas.mjs 的 removed 就是 Set）；字符串可迭代但按字符遍历，必须拒。 */
 function asList(value, name) {
@@ -25,32 +44,36 @@ export function composeAreaTable({ seedAreas = [], defaultPublic = [], defs = []
       rejected.push({ id: String(entry?.id ?? ""), why: "id 为空" });
       continue;
     }
+    // 2026-12-08（T5）：种子 id 也归一——不然「种子是 A、生长区写成 Ａ」会并存成两个区。
+    const seedId = normalizeAreaName(entry.id);
     // layer 是闭合两值：拼错（"Public"、带空格）不再是「默认 public」——那会把错的一侧落到可见上（2026-12-02）。
     if (entry.layer !== "public" && entry.layer !== "special") {
-      rejected.push({ id: entry.id, why: `layer=${JSON.stringify(entry.layer)} 不在 public|special` });
+      rejected.push({ id: seedId, why: `layer=${JSON.stringify(entry.layer)} 不在 public|special` });
       continue;
     }
-    byId.set(entry.id, {
-      id: entry.id,
+    byId.set(seedId, {
+      id: seedId,
       layer: entry.layer,
       desc: String(entry.desc ?? ""),
       keywords: Array.isArray(entry.keywords) ? entry.keywords.map(String) : [],
     });
-    seedById.set(entry.id, byId.get(entry.id));
-    seedIds.add(entry.id);
+    seedById.set(seedId, byId.get(seedId));
+    seedIds.add(seedId);
   }
   // 运行期建的区接在种子上：同名的以种子为准（种子是人定的，事件是长出来的）。
   for (const def of defList) {
     if (typeof def?.id !== "string" || def.id.length === 0) continue;
-    if (!byId.has(def.id)) {
-      byId.set(def.id, {
+    const defId = normalizeAreaName(def.id);
+    if (!byId.has(defId)) {
+      byId.set(defId, {
         ...def,
+        id: defId,
         keywords: Array.isArray(def.keywords) ? def.keywords.map(String) : [],
       });
     }
   }
   // 移除是最后说的话：它压过种子与 areaDef。
-  for (const id of removedList) byId.delete(String(id));
+  for (const id of removedList) byId.delete(normalizeAreaName(String(id)));
   // 公共性：① defaultPublic 点名的；② 种子自带 public；③ 非种子的 areaDef public。
   // ③ 必须排除种子已有的 id：否则把区写进 areas.json 定成 special 是空操作。
   const publicIds = [

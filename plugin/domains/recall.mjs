@@ -12,6 +12,7 @@
 import { tokenize, hitCount, FIELD_WEIGHTS, BM25_K1, BM25_B } from "../lib/text.mjs";
 import { fieldMap, priorOf } from "../lib/scoring.mjs";
 import { scopeKeyOf } from "../lib/scope.mjs";
+import { normalizeAreaName } from "../lib/area-table.mjs";
 import { SEARCH_DEFAULT_LIMIT } from "../lib/limits.mjs";
 
 export function createRecall({ ledger, areas, incoming = () => [] }) {
@@ -19,7 +20,8 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
   // 这里只是留给直接调 recall 的内部调用方，两个默认值不能分家。
   function search({ query, terms = [], scope, area, limit = SEARCH_DEFAULT_LIMIT }) {
     const table = areas.table();
-    const requested = Array.isArray(area) ? area.map(String) : [];
+    // 2026-12-08（T5）：点名的区名过同一套归一（NFKC + trim），否则 `Ａ` 写得进、`A` 搜不回。
+    const requested = Array.isArray(area) ? area.map((entry) => normalizeAreaName(String(entry))) : [];
     const everything = requested.includes("*");
     // 点名的区必须在区表里：拼错的区名会静默变成「没有相关记忆」，方向正好反（2026-12-02）。
     if (table.ok && table.byId.size > 0) {
@@ -35,7 +37,10 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     const allowed = new Set([...table.publicIds, ...requested.filter((id) => id !== "*")]);
     const visible = (node) => {
       // 区表读不到时一律可见：宁可多搜，不可让记忆凭空消失。
-      if (!table.ok) return true;
+      // 2026-12-08（E1）：降级窗口里 areas.json 读不到、但图里有运行期 areaDef 时，byId 非空会让
+      // ok=true，于是过滤照常生效、状态行却同时说「已全部可见」——两条信息互相矛盾。
+      // 判据用 seedReadable（种子那份读不读得到），不是 ok（运行期区也算 ok）。
+      if (!table.ok || !table.seedReadable) return true;
       // 只让还在区表里的区参与判断：悬空的区 id 当作"没有区"。
       // 不这样兜底，整模块移除后的残留块会被静默藏起来——删模块反倒让记忆消失，是最坏的反向结果。
       const list = areas.of(node).filter((id) => table.byId.has(id));
@@ -188,6 +193,19 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
           // 2026-12-02（L-4）：阈值保持不动（用户定：保持 0.15）。所以话术不能再暗示
           // 「加 area 就能查到」——area 只放宽可见性，不放宽相关度门槛。
           hint: `默认区里没有命中；另有 ${hiddenMatches} 条在被挡住的区（${hiddenMatchAreas.join("、")}）。加 area 只放宽可见性，它们仍要过 0.15 阈值；换更具体的词更稳（可用：${[...table.byId.keys()].join(" | ")}）。`,
+        };
+      }
+      // 2026-12-08（E2）：兜底分支不再把 hiddenMatches 清零。带 area 检索时「被区挡住」
+      // 与「相关度不够」是两件事——混成一句会让人误判「库里没有」，然后重写一条重复的记忆。
+      if (hiddenMatches > 0) {
+        return {
+          results: [],
+          empty: true,
+          hiddenMatches,
+          hiddenMatchAreas,
+          areaRequested,
+          searched: true,
+          hint: `你点名的区里没有命中；另有 ${hiddenMatches} 条过阈值的候选被区挡住（${hiddenMatchAreas.join("、")}）。去掉 area 或换点名那个区再查。`,
         };
       }
       return {

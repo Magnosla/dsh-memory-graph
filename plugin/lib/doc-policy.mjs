@@ -6,7 +6,7 @@
 // 契约：collectDocs(dir) → [{ rel, text }]（只顶层 .md；目录不存在返回 []）；
 //       checkDocs(entries) → { errors, warnings }，串里带文件名与行号。
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join } from "node:path";
 import { readText } from "./text-io.mjs";
 

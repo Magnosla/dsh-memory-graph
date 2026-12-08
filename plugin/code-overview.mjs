@@ -9,7 +9,7 @@
 //
 // 只取代码：index → organs → tools → lib → domains → client → wire → 根脚本 → package/cordis → tests（递归，含 suites 与 verify）。
 // 不含 backups/、locale/、icon.svg；数据与文档不在这里。
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "./lib/fs-kernel.mjs";
 import { dirname, join, resolve } from "node:path";
 import { PATCH_FILE } from "./lib/paths.mjs";
 import { fileURLToPath } from "node:url";
