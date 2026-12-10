@@ -3,8 +3,8 @@
 > **English** — A cross-session memory graph for [DeepSeek Harness](https://deepseek.com) (DSH) agents.
 > Judgments are written down as nodes, overturned ones are superseded but kept, and unused ones sink
 > into the old pages — like marginalia in a book. Recall is lexical (Chinese bigrams, English words),
-> fully local, zero dependencies, no embeddings. Thirteen resident tools plus three maintenance tools,
-> 29 test suites. MIT licensed.
+> fully local, zero dependencies, no embeddings. Ten resident tools (nine memory tools plus a shell
+> tool), three maintenance tools, 31 test suites. MIT licensed.
 
 给 AI 智能体用的**跨会话记忆图**：不是聊天记录的向量库，而是一张「结论 + 理由 + 出处」的图。
 写下的判断留在页边，被推翻的退成注脚，用不到的，就沉在旧页里——像一部书的眉批。
@@ -27,27 +27,26 @@
 - **取代链**：判断被推翻时不覆写，用 `supersedes` 连到旧节点，旧节点降为 `superseded`，
   默认不再召回，但还在图上可追溯。
 - **三态**：`active` / `superseded` / `archived`。节点从不物理删除；归档可以放回，被取代的不能。
-- **区**（area）只决定检索可见性：`public` 区默认参与召回，`special` 区要显式点名。
+- **区**（area）只决定检索可见性：`recallable: true` 的区默认参与召回，其余要显式点名。
+  区定义本身就是图上的 `kind=area` 节点，不是另一份种子文件。
 
 召回来自调用方主动检索，而不是自动注入：写工具只在「本回合检索过记忆」之后才放行（其余工具不设这道门）。
 
 ## 工具
 
-常驻 13 个（每轮进 schema），维护 3 个（`maintenance: true` 时才注册）：
+常驻 10 个（9 个记忆工具 + 1 个 shell 工具；每轮进 schema），维护 3 个（`maintenance: true` 时才注册）：
 
 | 工具 | 作用 |
 | --- | --- |
 | `memory_search` | 词法检索（中文二字组、英文分词），`terms` 由调用方扩同义词/别名/出处名 |
-| `memory_read` | 读一条的全文、标签、出入边 |
+| `memory_read` | 读一条的全文、标签、出入边；附「相近未连」候选——只提示，不替你做决定 |
 | `memory_write` | 写一条；同 key 重复会拒并回显已有条目，要改就带 `supersedes` |
 | `memory_test` | 检验一条 lesson：`held` 站住 / `broken` 被推翻 / `merged` 合并 / `retired` 关闭 |
 | `memory_link` / `memory_unlink` | 建有向关系（必带 `note`）/ 撤掉连错的边 |
-| `memory_suggest` | 按共享词与标签给「像它但还没连」的候选，不替你做决定 |
-| `memory_expand` | 沿关系扩展 1–2 层，同层内按「反证 > 支持 > 推导 > 相关」排 |
 | `memory_area` | 建区 / 改区 / 移除区（移除只归档属于该区的块） |
-| `memory_cite` / `memory_review` | 申报本回合真正用到的记忆 / 登记一次回顾请求 |
-| `memory_authority` | 读权威区（分层/边界/裁决规则） |
+| `memory_cite` | 申报本回合真正用到的记忆 |
 | `diary_write` | 日记：私记层，不进检索、不进注入、不向用户报告 |
+| `ps` | 自建 shell 工具（建在宿主 shell 服务上）：UTF-8、按作业跑、缺省后台 |
 | `memory_restore`〔维护〕 | 把归档块放回 |
 | `memory_set_area` / `memory_retitle`〔维护〕 | 改分区 / 改标题 |
 
@@ -60,7 +59,7 @@
 # 1) 取回仓库（任意目录）
 git clone https://github.com/Magnosla/dsh-memory-graph.git
 
-# 2) 初始化数据目录：空图、区种子、注入清单、日记索引
+# 2) 初始化数据目录：空图、注入清单、日记索引
 cd dsh-memory-graph
 node setup.mjs
 ```
@@ -97,18 +96,21 @@ config:
   maintenance: true
 ```
 
-改完重载（见下）。`memory_authority` 等只在整理/修复时用，用完改回 `false` 省每轮 schema。
+改完重载（见下）。`memory_restore`、`memory_set_area`、`memory_retitle` 只在整理/修复时用，
+用完改回 `false` 省每轮 schema。
 
 ## 配置
 
 | 位置 | 作用 |
 | --- | --- |
 | `data/memory/graph.json` | 记忆图：单个 JSON 文件，节点一行一个，**整份原子替换**；上一版为 `graph.json.bak` |
-| `data/memory/areas.json` | 区种子（`defaultPublic` + `areas`），区表 = 种子 ∪ 图里的 `areaDef` − `areaUndef` |
-| `data/memory/inject.json` | 注入清单：协议文件路径、单文件上限、总预算。路径必须是绝对路径 |
+| `data/memory/inject.json` | 注入清单：协议文件路径、单文件上限、总字符预算。路径必须是绝对路径 |
 | `data/diary/index.jsonl` | 日记索引（插件只读索引，按行追加） |
 | `docs/protocol.md` | 注入到系统提示的协议正文——改它即改 agent 的行为 |
 | `DSH_MEMORY_DATA` | 环境变量：把整个数据根指到别处（多库、临时副本） |
+
+区定义不是单独的文件：它们是 `graph.json` 里 `kind=area` 的节点（`desc` / `recallable` / `keywords`），
+用 `memory_area` 增删改。
 
 `data/` 默认被 `.gitignore` 忽略。**不要提交它**：里面是你的记忆、日记与事故样本。
 
@@ -120,8 +122,8 @@ config:
   并告诉你去备份和修哪份文件。首装空图必须由 `setup.mjs` 显式创建。
 - **单写者假设。** 插件是 `graph.json` 的唯一写者；多进程同写没有锁。写入前比对文件 sha，
   撞上另一个写者时重载并重放，绝不拿旧图覆盖别人。
-- **注入分两面。** 静态面（协议 + 权威区）只随文件变，整份系统提示保持稳定；动态面（状态行、
-  步数、自检）每步重算。这样前缀缓存不会被状态行打穿。
+- **注入分两面。** 静态面（协议）只随文件变，整份系统提示保持稳定；动态面（状态行、步数、自检）
+  每步重算。这样前缀缓存不会被状态行打穿。
 - **取代不删除。** 被推翻的判断保留为 `superseded`，取代链可追溯；归档块可 `memory_restore` 放回。
 - **日记与记忆分开。** 日记是私记，不进检索、不进注入、不向用户报告；能写成「断言＋验证方式」
   的才进图。
@@ -130,7 +132,7 @@ config:
 
 ```powershell
 node --check plugin/index.js          # 语法
-node plugin/tests/selftest.mjs        # 全量：29 个套件、1000 余条断言
+node plugin/tests/selftest.mjs        # 全量：31 个套件、1700 余条断言
 npm test                              # 同上（在 plugin/ 下）
 node plugin/code-overview.mjs         # 代码全览
 ```

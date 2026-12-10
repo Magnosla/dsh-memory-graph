@@ -19,5 +19,5 @@
 
 ## 分区
 
-- 区只决定检索可见性，不决定存哪：public 区默认参与召回，special 区要显式点名。
+- 区只决定检索可见性，不决定存哪：`recallable: true` 的区默认参与召回，其余要显式点名。
 - 新建区用 `memory_area action=create`；区名通常与项目目录同名。新建关系必须写 `note`。

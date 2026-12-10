@@ -1,4 +1,4 @@
-// 一次性初始化：建 data/ 下的空图、区种子与注入清单。
+// 一次性初始化：建 data/ 下的空图、注入清单与日记索引。
 // 已存在的文件一律跳过——重复跑不会覆盖你的记忆。
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -23,30 +23,8 @@ function writeIfMissing(file, content) {
 }
 
 // 空图：fail-closed——缺图是故障，插件不会把空目录当空库顺手创建。
-writeIfMissing(
-  join(MEMORY, "graph.json"),
-  JSON.stringify({ version: 1, nodes: [], areas: { defs: {}, removed: [] } }) + "\n",
-);
-
-// 区种子：只有一个默认公共区。按需在 data/memory/areas.json 里增删。
-writeIfMissing(
-  join(MEMORY, "areas.json"),
-  JSON.stringify(
-    {
-      defaultPublic: ["通用"],
-      areas: [
-        {
-          id: "通用",
-          layer: "public",
-          desc: "默认分区：没有更合适的分区时放这里",
-          keywords: ["通用", "杂项"],
-        },
-      ],
-    },
-    null,
-    2,
-  ) + "\n",
-);
+// 2026-12-09 起不再有 areas 段：区定义是图上的 kind=area 节点，也没有 areas.json 种子文件。
+writeIfMissing(join(MEMORY, "graph.json"), JSON.stringify({ version: 1, nodes: [] }) + "\n");
 
 // 注入清单：路径必须是绝对路径（宿主从任意 cwd 启动）。
 writeIfMissing(
@@ -59,7 +37,6 @@ writeIfMissing(
         path: join(ROOT, "docs", "protocol.md"),
         maxChars: 4000,
       },
-      authority: { title: "权威区（按需）", files: [] },
     },
     null,
     2,
