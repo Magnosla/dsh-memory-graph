@@ -19,10 +19,11 @@
 import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { dirname, join } from "node:path";
 import { readJson, readText } from "./text-io.mjs";
-import { composeAreaTable } from "./area-table.mjs";
+import { projectAreaTable } from "./area-table.mjs";
 import { SUITE_NAMES } from "./suite-names.mjs";
+import { graphFilePath, packageJsonPath } from "./paths.mjs";
 import { RUNTIME_DIRS } from "./layers.mjs";
-import { TOOL_FACE, maintenanceNames, residentNames } from "./tool-face.mjs";
+import { maintenanceNames, residentNames, toolFaceNames } from "./tool-face.mjs";
 // 工具面（名字 / 维护 / 召回门）的唯一出处是 lib/tool-face.mjs：
 // index.js 注册时断言「名单 = 注册表」，这里是文档侧的事实来源，不再扫 tools/*.mjs 分类。
 
@@ -50,45 +51,29 @@ export function toolNamesInSource(src) {
 
 export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
   // 文档与数据同一个根：手册在 `记忆系统\`，数据在 `记忆系统\data\`。
-  // 与 organs/areas.mjs 共用 lib/area-table.mjs 的 composeAreaTable，不再各写一份。
-  // 读不到种子就返回 null（调用方跳过这一段，不写半份区表）。
+  // 区表是 graph.json 里 kind=area 节点的投影，与 organs/areas.mjs 共用 lib/area-table.mjs。
+  // 图读不到就返回 null（调用方跳过这一段，不写半份区表）。
   // 2026-12-05（A-2）：数据根不再从 docPath 推——DSH_MEMORY_DATA / config.root 一开，
   // 文档旁边的 data/ 就不存在，auto:areas 会静默算不出、文档检查永远不比较这一区。
   // dataRoot 是数据根（含 memory/）；只有副本（--doc 指向别处）才退回文档旁边。
   function readAreaTable() {
     const base = dataRoot === undefined ? join(dirname(docPath), "data") : dataRoot;
-    const seedPath = join(base, "memory", "areas.json");
-    const graphPath = join(base, "memory", "graph.json");
-    let seedAreas = [];
-    let defaultPublic = [];
+    const graphPath = graphFilePath(join(base, "memory"));
+    let graph;
     try {
-      const manifest = readJson(seedPath);
-      defaultPublic = (Array.isArray(manifest.defaultPublic) ? manifest.defaultPublic : []).map(String);
-      seedAreas = Array.isArray(manifest.areas) ? manifest.areas : [];
+      graph = readJson(graphPath);
     } catch (error) {
       // C-11（2026-12-05）：带上原因，别让调用方把「算不出」当成「没有区表」静默跳过。
-      return { table: null, error: `areas.json 读不到：${String(error?.message ?? error).slice(0, 120)}` };
+      return { table: null, error: `graph.json 读不到：${String(error?.message ?? error).slice(0, 120)}` };
     }
-    let defs = {};
-    let removed = [];
-    try {
-      const graph = readJson(graphPath);
-      defs = graph?.areas?.defs ?? {};
-      removed = Array.isArray(graph?.areas?.removed) ? graph.areas.removed.map(String) : [];
-    } catch {
-      // 图读不到（首装/副本）就只按种子算，与 areas.mjs 的降级方向一致。
+    if (!Array.isArray(graph?.nodes)) {
+      return { table: null, error: "graph.json 的 nodes 不是数组" };
     }
-    const table = composeAreaTable({
-      seedAreas,
-      defaultPublic,
-      defs: Object.entries(defs).map(([id, def]) => ({ ...def, id })),
-      removed,
-    });
-    const pub = new Set(table.publicIds);
+    const table = projectAreaTable(graph.nodes);
     return {
       table: {
-        pub: [...table.byId.keys()].filter((id) => pub.has(id)),
-        spe: [...table.byId.keys()].filter((id) => !pub.has(id)),
+        recallable: table.recallableIds,
+        explicit: [...table.byId.keys()].filter((id) => !table.recallableIds.includes(id)),
       },
       error: "",
     };
@@ -97,14 +82,14 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
   function areaLine(table) {
     const list = (ids) => (ids.length === 0 ? "（无）" : ids.map((id) => `\`${id}\``).join("、"));
     return (
-      `公共区（默认可见）：${list(table.pub)}；专项区（要显式点名）：${list(table.spe)}。` +
-      "区表 = `areas.json` 种子 ∪ `graph.json` 的 `areaDef` − `areaUndef`（同名以种子为准）；本行由 `node plugin\\sync-docs.mjs` 重算（加载时只校验），口径同 `organs/areas.mjs` 的 `table()`。"
+      `可召回区（默认可见）：${list(table.recallable)}；不可召回区（要显式点名）：${list(table.explicit)}。` +
+      "区表 = `graph.json` 里 `kind=area` 的节点（`desc` / `recallable` / `keywords`），没有独立区文件；本行由 `node plugin\\sync-docs.mjs` 重算（加载时只校验），口径同 `organs/areas.mjs` 的 `table()`。"
     );
   }
 
   /** 一次把事实全算出来；任何一步算不出来就 ok=false（宁可不写，不写半份）。 */
   function facts() {
-    const pkgPath = join(pluginDir, "package.json");
+    const pkgPath = packageJsonPath(pluginDir);
     const toolsDir = join(pluginDir, "tools");
     if (!existsSync(pkgPath) || !existsSync(toolsDir)) return { ok: false, reason: "缺 package.json 或 tools/" };
     // 2026-12-08（P7）：存在但坏了的 JSON 原先裸抛穿到 CLI（栈 + 退出码 1），而不是 ok:false 的失败话术。
@@ -127,7 +112,7 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
     }
     // 工具面唯一出处是 lib/tool-face.mjs。这里只做双向存在性核对：
     // 有文件没进名单 = 死代码；名单里的名字没有实现 = 文档在描述不存在的工具。
-    const face = TOOL_FACE.map((tool) => tool.name);
+    const face = toolFaceNames();
     const orphan = toolNames.filter((id) => !face.includes(id));
     if (orphan.length > 0) return { ok: false, reason: `tools/*.mjs 里有工具面名单外的名字：${orphan.join("、")}` };
     const unimplemented = face.filter((id) => !toolNames.includes(id));
@@ -179,7 +164,7 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
     } else if (dataRoot !== undefined) {
       // C-11：显式数据根＝现场调用方；这时读不到区表是真问题，不能静默跳过 auto:areas
       // （副本没有 dataRoot，仍按「这里本来就没有数据」跳过）。
-      areasError = areaTable.error || "areas.json 读不到";
+      areasError = areaTable.error || "graph.json 读不到";
     }
     return { ok: true, version: pkg.version, resident, maintenance, suites, sources, fileMap, regions, areasError };
   }
@@ -264,9 +249,25 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
    */
   function autofillPlan() {
     const f = facts();
-    if (!f.ok) return { filled: [], refreshed: [], removed: [], text: null };
+    // PS-4（2026-12-10）：算不出时也要如实报成问题；静默返回空计划会被当成「无需补全」。
+    if (!f.ok) return { ok: false, reason: f.reason, filled: [], refreshed: [], removed: [], text: null };
     const mapPath = fileMapPath ?? join(pluginDir, "file-map.json");
-    const map = existsSync(mapPath) ? readJson(mapPath) : {};
+    // 与 facts() 同口径（P7）：坏地图原先在这里裸 readJson，栈直接抛给 CLI。
+    let map = {};
+    if (existsSync(mapPath)) {
+      try {
+        map = readJson(mapPath);
+      } catch (error) {
+        return {
+          ok: false,
+          reason: `file-map.json 解析失败：${String(error?.message ?? error).slice(0, 120)}`,
+          filled: [],
+          refreshed: [],
+          removed: [],
+          text: null,
+        };
+      }
+    }
     const roleOf = (rel) => {
       try {
         const line = readText(join(pluginDir, rel))

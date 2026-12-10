@@ -7,7 +7,7 @@
 import { OUTPUTS } from "./contracts.mjs";
 import { createRetryGate } from "./retry-gate.mjs";
 import { parseArgs, pathArg } from "./guard-args.mjs";
-import { resolveTarget } from "./guard-path.mjs";
+import { WORKSPACE_ROOT_MISSING, resolveTarget, workspaceRootProvider } from "./guard-path.mjs";
 import { readText } from "./text-io.mjs";
 
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -23,6 +23,8 @@ function countCalls(text, exportName) {
 
 export function createDupCallGuard({ workspaceRoot = "", relOf = () => "", now = () => Date.now(), read = readText } = {}) {
   const gate = createRetryGate({ now });
+  // 2026-12-09（HS-6）：每次调用现取宿主工作区根，不在构造期锁值、不推插件树。
+  const root = workspaceRootProvider(workspaceRoot);
   const rows = Object.entries(OUTPUTS).filter(
     ([, def]) => typeof def?.export === "string" && def.export !== "",
   );
@@ -34,8 +36,9 @@ export function createDupCallGuard({ workspaceRoot = "", relOf = () => "", now =
     if (args === undefined) return null;
     const raw = pathArg(args);
     if (raw.trim() === "") return null;
-    const abs = resolveTarget(raw, { workspaceRoot });
-    if (abs === null) return null;
+    // 2026-12-10（M-01）：取值器收 execution——基准是这一次调用所属会话的目录（get(session)）。
+    const abs = resolveTarget(raw, { workspaceRoot: root(execution) });
+    if (abs === null) return { rootMissing: true }; // 相对路径且服务缺失：交回调用方 fail-closed
     // 只管插件里的生产代码，不管测试/备份/插件树外。
     const rel = relOf(abs);
     if (rel === "" || rel.startsWith("tests/") || rel.startsWith("backups/")) return null;
@@ -47,6 +50,7 @@ export function createDupCallGuard({ workspaceRoot = "", relOf = () => "", now =
   const guard = function dupCallGuard(execution) {
     const target = targetOf(execution);
     if (target === null) return undefined;
+    if (target.rootMissing === true) return WORKSPACE_ROOT_MISSING;
     const { args, abs, rel, text } = target;
     // 2026-12-07：只拦「新增」。write 对比旧文件全文，edit 对比被替换的片段；
     // 旧内容里本来就有的调用不重复告警（避免日常编辑被误拒）。
@@ -77,7 +81,7 @@ export function createDupCallGuard({ workspaceRoot = "", relOf = () => "", now =
   /** 动作有结果后结算这张票（post-execute 调）：成功删；可重试失败退回 pending。 */
   guard.settle = (execution, ok = true) => {
     const target = targetOf(execution);
-    if (target === null) return;
+    if (target === null || target.rootMissing === true) return;
     gate.settle(ticketOf(target.rel, target.text), ok);
   };
   return guard;

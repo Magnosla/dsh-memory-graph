@@ -1,5 +1,5 @@
 // 变更记录的读写逻辑：插行位置由文件里的标记决定，不再靠「文件末尾」。
-// guards 与 changelog CLI 共用这一份，所以「标记之前、日期不减」的规则只有一处定义。
+// 「标记之前、日期不减」的规则在这里定义。
 //
 // 2026-12-02（白名单化）：行识别从「恰好一个空格 + 一个特征 `|：`」换成 canon——
 // 一行要么是「| 日期 | [版本 |] 文本 |」这种形状，要么不是行。旧实现只认一种排版，
@@ -9,6 +9,22 @@ export const MARKER = "<!-- 变更记录主表到此为止";
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const VERSION = /^v\d+\.\d+\.\d+$/;
 const HEADER = /^\|\s*日期\s*\|/;
+
+/**
+ * 日期判据：形状是 YYYY-MM-DD，且是真实日历日（2026-12-10 M-16：原先这本在 release.mjs，
+ * insertRow 只查形状、`--date 2026-12-32` 会静默写进变更记录）。这里只留一份。
+ */
+export function validDate(text) {
+  const raw = String(text ?? "");
+  if (!DATE.test(raw)) return false;
+  const at = new Date(`${raw}T00:00:00Z`);
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === raw;
+}
+
+/** 「今天」的日期（+08 固定偏移）：根 changelog.mjs 与 release.mjs 的 --date 缺省值都调它。 */
+export function localTodayDate() {
+  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
 
 /** 一行的 canon：必须以竖线开头结尾，首格是日期；第二格若是 vX.Y.Z 就是带版本的行。 */
 export function parseRow(line) {
@@ -59,7 +75,7 @@ export function tableProblems(lines) {
 
 /** 在标记之前插入一行；倒序或重复版本直接拒。返回新文本。 */
 export function insertRow(raw, { date, version, notes }) {
-  if (!DATE.test(date)) throw new Error(`日期不像 YYYY-MM-DD：${date}`);
+  if (!validDate(date)) throw new Error(`日期不合法：${date}（要 YYYY-MM-DD，且是真实日历日）`);
   const tag = version.startsWith("v") ? version : `v${version}`;
   if (!VERSION.test(tag)) throw new Error(`版本不像 X.Y.Z：${version}`);
   if (typeof notes !== "string" || notes.trim() === "") throw new Error("变更说明不能为空");
@@ -93,7 +109,7 @@ export function insertRow(raw, { date, version, notes }) {
   return lines.join(eol);
 }
 
-/** 三条不变量的对账：标记唯一且在附录前、日期行都在标记前、日期不减。 */
+/** 四条不变量：标记唯一且在附录前、日期行都在标记前、日期不减、日期是真实日历日。 */
 export function checkLog(raw) {
   const lines = raw.split(/\r?\n/);
   const marks = lines.filter((line) => line.startsWith(MARKER)).length;
@@ -101,6 +117,8 @@ export function checkLog(raw) {
   const appendix = lines.findIndex((line) => line.startsWith("## 附："));
   const late = at >= 0 ? lines.slice(at + 1).filter(isDateRow) : [];
   const rows = at >= 0 ? lines.slice(0, at).filter(isDateRow) : [];
+  // 2026-12-10（M-16）：日期行还必须是真实日历日——形状对而 2 月 30 日、12 月 32 日也要报。
+  const badDates = lines.map((line) => parseRow(line)).filter((row) => row !== null && !validDate(row.date)).map((row) => row.date);
   const outOfOrder = [];
   for (let i = 1; i < rows.length; i += 1) {
     const prev = parseRow(rows[i - 1]).date;
@@ -112,6 +130,7 @@ export function checkLog(raw) {
     markerBeforeAppendix: marks === 1 && at > 0 && appendix > at,
     late,
     outOfOrder,
+    badDates,
     badRows: tableProblems(lines),
   };
 }

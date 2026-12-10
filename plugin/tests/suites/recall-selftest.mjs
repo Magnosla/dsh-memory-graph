@@ -9,6 +9,7 @@ import { check, freshRoot, makeHarness, patchGraph, runEach, testId } from "../h
 import { tokenize } from "../../lib/text.mjs";
 import { normKey, normalizeNode } from "../../lib/model.mjs";
 import { fieldMap } from "../../lib/scoring.mjs";
+import { SCOPE_MAX } from "../../lib/limits.mjs";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -104,7 +105,7 @@ async function testLengthBias() {
       summary: "水意象典故",
       tags: ["n"],
       provenance: "doc",
-      body: `水意象典故${"无关填充内容".repeat(400)}`,
+      body: `水意象典故${"无关填充内容".repeat(200)}`,
     });
     const found = await h.call("memory_search", { query: "水意象典故", limit: 2 });
     check("短而准的排在长而散的前面", found.results[0]?.key === "精确短路", `实得首条 ${found.results[0]?.key}`);
@@ -235,7 +236,7 @@ async function testSearchBelowThreshold() {
   }
 }
 
-async function testWordBoundaryAndTypes() {
+async function testWordBoundary() {
   const root = freshRoot("word");
   try {
     const h = makeHarness(root);
@@ -251,18 +252,6 @@ async function testWordBoundaryAndTypes() {
     check("英文词边界：id 不命中 rapid 内部", id.results.length === 0, String(id.results.length));
     const whole = await h.call("memory_search", { query: "rapid" });
     check("英文整词仍然命中", whole.results.length === 1, String(whole.results.length));
-
-    let badTypeError = null;
-    try {
-      await h.call("memory_expand", { id: whole.results[0].id, types: ["support"] });
-    } catch (error) {
-      badTypeError = error;
-    }
-    check(
-      "expand 的未知 types 报错（不再静默空结果）",
-      badTypeError !== null,
-      String(badTypeError?.message ?? ""),
-    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -400,14 +389,14 @@ async function testAreaVisibility() {
 
     const byDefault = await h.call("memory_search", { query: "只在插件区可见" });
     check(
-      "默认检索看不到专项区条目",
+      "默认检索看不到不可召回区的条目",
       !byDefault.results.some((item) => item.id === pluginNode.id),
     );
     check("默认检索会报告被挡住的条数", byDefault.hiddenMatches === 1, `实得 ${byDefault.hiddenMatches}`);
 
     const byExplicit = await h.call("memory_search", { query: "只在插件区可见", area: ["插件"] });
     check(
-      "点名专项区后能查到",
+      "点名不可召回区后能查到",
       byExplicit.results.some((item) => item.id === pluginNode.id),
     );
     // 尾注只数「这次查询够得着阈值」的被挡命中（用户 2026-11-22 定的三条判据）。
@@ -420,7 +409,7 @@ async function testAreaVisibility() {
 
     // 2026-12-08（E2）：点名一个区却查不到、而别的区里有过阈值命中时，不能把 hiddenMatches 清零，
     // 更不能说「相关度都低于 0.15」——那会让人以为库里没有，然后重写一条重复的记忆。
-    await h.call("memory_area", { id: "另一个区", action: "create", layer: "special", desc: "E2 用" });
+    await h.call("memory_area", { id: "另一个区", action: "create", recallable: false, desc: "E2 用" });
     const blocked = await h.call("memory_search", { query: "只在插件区可见", area: ["另一个区"] });
     check(
       "点名区查不到时报告被挡命中",
@@ -434,7 +423,7 @@ async function testAreaVisibility() {
     const byAll = await h.call("memory_search", { query: "只在插件区可见", area: ["*"] });
     check("area:[\"*\"] 不限区", byAll.results.some((item) => item.id === pluginNode.id));
 
-    await h.call("memory_area", { id: "新项目", action: "create", layer: "special", desc: "可见性用" });
+    await h.call("memory_area", { id: "新项目", action: "create", recallable: false, desc: "可见性用" });
     const inNew = await h.call("memory_write", {
       kind: "fact",
       key: "新区的条目",
@@ -443,16 +432,39 @@ async function testAreaVisibility() {
       provenance: "doc",
     });
     const hiddenNew = await h.call("memory_search", { query: "自建区里的一条" });
-    check("自建专项区默认不可见", !hiddenNew.results.some((item) => item.id === inNew.id));
+    check("自建不可召回区默认不可见", !hiddenNew.results.some((item) => item.id === inNew.id));
 
     // B 定义（用户 2026-11-22 定）：只报「本来会出现在这次结果里」的被挡命中。
-    await h.call("memory_area", { id: "弱命中", action: "create", layer: "special", desc: "弱命中用" });
+    await h.call("memory_area", { id: "弱命中", action: "create", recallable: false, desc: "弱命中用" });
     await h.call("memory_write", { kind: "fact", key: "弱命中条目", summary: "插件区", area: ["弱命中"], provenance: "doc" });
     await h.call("memory_write", { kind: "fact", key: "公共对照", summary: "只在插件区可见 强命中 对照", provenance: "doc" });
     const narrow = await h.call("memory_search", { query: "只在插件区可见 强命中", limit: 1 });
     check("被挡命中在结果额度外时不报", narrow.hiddenMatches === 0, `实得 ${narrow.hiddenMatches}`);
     const wide = await h.call("memory_search", { query: "只在插件区可见 强命中", limit: 10 });
     check("被挡命中在额度内时照报", wide.hiddenMatches >= 1, `实得 ${wide.hiddenMatches}`);
+
+    // 2026-12-09 投影模型：默认召回要求**所属区全部 recallable:true**；
+    // 混一个不可召回区就整条挡住，而显式点名任一所属区仍能取到（照旧过滤）。
+    await h.call("memory_area", { id: "混合专项", action: "create", recallable: false, desc: "混合可见性" });
+    const mixed = await h.call("memory_write", {
+      kind: "fact",
+      key: "混合区条目",
+      summary: "一半可召回一半不可",
+      area: ["系统", "混合专项"],
+      provenance: "doc",
+    });
+    const mixedDefault = await h.call("memory_search", { query: "一半可召回一半不可" });
+    check(
+      "混入不可召回区后默认整条不召回",
+      !mixedDefault.results.some((item) => item.id === mixed.id),
+      JSON.stringify(mixedDefault.results.map((item) => item.id)),
+    );
+    const mixedExplicit = await h.call("memory_search", { query: "一半可召回一半不可", area: ["系统"] });
+    check(
+      "显式点名任一所属区即可见（含不可召回区）",
+      mixedExplicit.results.some((item) => item.id === mixed.id),
+      JSON.stringify(mixedExplicit.results.map((item) => item.id)),
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -561,6 +573,99 @@ async function testSingleNodeExactKey() {
   }
 }
 
+async function testExactKeyNotBorrowed() {
+  // 2026-12-10：精确 key 判的是「查询串就是这条标题」（trim + NFKC + 小写，保留分隔符），
+  // normKey 判的是「存储身份」（剥 Cf、剥标点与空白）。这是两个决定，不许互借。
+  // 借了的话：查询 "api v1" 与标题 "api-v1" 都被折成 "apiv1" → 弱相关那条被当成精确命中置顶。
+  // 不借：字面不等 → 不置顶，高先验的对手留在第一。
+  // 反方向由本函数的后半与 testSingleNodeExactKey 钉住：字面相等时必须真的置顶/召回。
+  const root = freshRoot("exact-key-borrow");
+  try {
+    const h = makeHarness(root);
+    await h.call("memory_write", { kind: "fact", key: "api-v1", summary: "分隔符不同不算同一条标题", provenance: "doc", weight: 0.1 });
+    await h.call("memory_write", { kind: "fact", key: "高相关对手", summary: "api v1 api v1 的说明", provenance: "doc", weight: 0.9 });
+    const borrowed = await h.call("memory_search", { query: "api v1", limit: 5 });
+    check(
+      "精确 key 不借 normKey 的口径（api-v1 不是 api v1）",
+      borrowed.results[0]?.key !== "api-v1",
+      `首条 ${borrowed.results[0]?.key ?? "（空）"}`,
+    );
+    // 正对照：字面相等时必须置顶。没有它，「不借」那条在精确命中整条坏掉时也会绿。
+    const literal = await h.call("memory_search", { query: "api-v1", limit: 5 });
+    check(
+      "精确 key 命中置顶（字面相等时）",
+      literal.results[0]?.key === "api-v1",
+      `首条 ${literal.results[0]?.key ?? "（空）"}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testScopeLimit() {
+  // EN-5（2026-12-10）：scope 是第三个身份，写入口与检索入口共用同一条上限/形状判据。
+  // 写端拒绝后，检索端用超长 scope 也必须显式报错，不能静默落成 0 候选。
+  const root = freshRoot("scope-limit");
+  try {
+    const h = makeHarness(root);
+    await h.call("memory_write", { kind: "fact", key: "一条", summary: "x", provenance: "doc" });
+    let message = "";
+    try {
+      await h.call("memory_search", { query: "一条", scope: `project:${"长".repeat(41)}` });
+    } catch (error) {
+      message = String(error?.message ?? error);
+    }
+    check(
+      "检索端 scope 超长也报错（带上限与实收）",
+      message.includes(String(SCOPE_MAX)) && message.includes("49"),
+      message || "没有报错",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testFieldFoldCache() {
+  // EN-8（2026-12-10）：文档侧折叠必须缓存——第二次检索不再对每个节点的 body 做整段 NFKC。
+  // 只折查询侧不成立（文档侧不折会召不回全角标题，testDocumentSideFolding 钉着），所以判据是
+  // 「第二次调用的 normalize 次数远少于第一次」。改前两次都折全量，红。
+  const root = freshRoot("fold-cache");
+  try {
+    const h = makeHarness(root);
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "折叠缓存探针",
+      summary: "缓存测试",
+      body: "无关正文".repeat(100),
+      provenance: "doc",
+    });
+    const original = String.prototype.normalize;
+    let calls = 0;
+    String.prototype.normalize = function (...args) {
+      calls += 1;
+      return original.apply(this, args);
+    };
+    let first = 0;
+    let second = 0;
+    try {
+      await h.call("memory_search", { query: "折叠缓存探针", limit: 5 });
+      first = calls;
+      calls = 0;
+      await h.call("memory_search", { query: "折叠缓存探针", limit: 5 });
+      second = calls;
+    } finally {
+      String.prototype.normalize = original;
+    }
+    check(
+      "第二次检索不再重折正文（折叠缓存生效）",
+      first >= 4 && second * 2 < first,
+      `第一次 ${first} 次 normalize，第二次 ${second} 次`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export const covers = ["domains/recall.mjs", "lib/text.mjs", "lib/scoring.mjs", "organs/areas.mjs"];
 
 export async function run() {
@@ -572,7 +677,7 @@ export async function run() {
     ["testLengthBias", testLengthBias],
     ["testTokenizer", testTokenizer],
     ["testSearchBelowThreshold", testSearchBelowThreshold],
-    ["testWordBoundaryAndTypes", testWordBoundaryAndTypes],
+    ["testWordBoundary", testWordBoundary],
     ["testScopeHint", testScopeHint],
     ["testEmptyQuery", testEmptyQuery],
     ["testEmptyGraphCountsAsSearch", testEmptyGraphCountsAsSearch],
@@ -582,5 +687,8 @@ export async function run() {
     ["testSmokeSpecialOnlyFirstNode", testSmokeSpecialOnlyFirstNode],
     ["testExactKeyBeatsPenalty", testExactKeyBeatsPenalty],
     ["testSingleNodeExactKey", testSingleNodeExactKey],
+    ["testExactKeyNotBorrowed", testExactKeyNotBorrowed],
+    ["testScopeLimit", testScopeLimit],
+    ["testFieldFoldCache", testFieldFoldCache],
   ]);
 }

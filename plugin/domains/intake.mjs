@@ -9,10 +9,11 @@
 // 写入是唯一会改图的域；校验失败一律抛错，不返回半成品。
 
 import { randomUUID } from "node:crypto";
-import { assertKeyShape, normKey } from "../lib/model.mjs";
+import { normKey } from "../lib/model.mjs";
+import { assertBody, assertKeyShape } from "../lib/field-rules.mjs";
 
-import { NODE_KINDS as KINDS, PROVENANCES } from "../lib/node-tables.mjs";
-import { KEY_MAX, SUMMARY_MAX } from "../lib/limits.mjs";
+import { isNodeKind, nodeKinds, PROVENANCES } from "../lib/node-tables.mjs";
+import { SUMMARY_MAX } from "../lib/limits.mjs";
 import { scopeKeyOf } from "../lib/scope.mjs";
 import { createRetryGate } from "../lib/retry-gate.mjs";
 
@@ -20,9 +21,9 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
   // 改名（key 不同）的二次确认：首拒并记时间，5 分钟内同参数重发才放行（A-1）。
   const renameGate = createRetryGate();
   async function apply(args) {
-    if (!KINDS.includes(args.kind)) {
+    if (!isNodeKind(args.kind)) {
       throw new Error(
-        `memory_write 需要 kind，取值为 ${KINDS.join(" | ")}；收到 ${JSON.stringify(args.kind)}。`,
+        `memory_write 需要 kind，取值为 ${nodeKinds().join(" | ")}；收到 ${JSON.stringify(args.kind)}。`,
       );
     }
     if (typeof args.key !== "string" || args.key.trim().length === 0) {
@@ -42,12 +43,10 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
     });
     const key = String(args.key).trim();
     // 2026-12-08（T3 写入侧）：key 不许含控制字符——换行能伪造结果行，NUL 能撕裂索引行。
-    // 判据在 lib/model.mjs（graph-check 用的是同一份）。
+    // 判据在 lib/model.mjs（graph-check 用的是同一份）。2026-12-10（变异查因 M36/M50）：
+    // 这里原来自带一份「[...key].length > KEY_MAX」的长度检查，与 model.keyShapeProblems 的
+    // 超长判据是同一决定的第二份实现（先被 assertKeyShape 拒，永远走不到）——删掉，只留共享判据。
     assertKeyShape(key);
-    // 参数说明里承诺的上限必须在入口执行：key 会进状态行与候选列表，超长会把它们撑爆。
-    if ([...key].length > KEY_MAX) {
-      throw new Error(`memory_write 的 key 不能超过 ${KEY_MAX} 字；收到 ${[...key].length} 字。`);
-    }
     if ([...String(args.summary).trim()].length > SUMMARY_MAX) {
       throw new Error(`memory_write 的 summary 不能超过 ${SUMMARY_MAX} 字（只放一句话摘要，细节进 body）。`);
     }
@@ -58,6 +57,10 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
         "memory_write 的 body 只写散文：不要粘原始 JSON 或工具输出。结构化数据存成文件，body 里写路径与一句摘要。",
       );
     }
+    // 2026-12-10（EN-8）：body 是整段散文，但也要有域（上限见 lib/limits.mjs 的 BODY_MAX）。
+    // 判据与 graph-check 共用 lib/field-rules.mjs 的一份；换行是正文的一部分，不按控制字符拒。
+    const body = args.body === undefined ? "" : String(args.body);
+    assertBody(body);
     // 归一化后为空（纯空白/标点）的 key 会占住 byKey 的空槽，让查重与去重一起失真。
     if (normKey(key).length === 0) {
       throw new Error("memory_write 的 key 不能只由空白或标点组成。");
@@ -159,7 +162,7 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
       kind: args.kind,
       key,
       summary: String(args.summary).trim(),
-      body: args.body === undefined ? "" : String(args.body),
+      body,
       tags: args.tags ?? [],
       provenance: args.provenance ?? "inferred",
       weight,
@@ -181,16 +184,23 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
         { t: "write", ts, node },
       ]);
     }
-    // 只落在专项区的节点默认检索不到：写入路径必须自己说出来，不能等人去翻分区表。
-    const hiddenByDefault =
-      areaList.length > 0 && areaList.every((areaId) => !areas.table().publicIds.includes(areaId));
+    // 默认召回要求「所属区全部 recallable:true」：只要挂了不可召回区，整条默认就搜不到。
+    // 写入路径必须自己说出来，不能等人去翻区表（2026-12-09 投影模型）。
+    const table = areas.table();
+    const hiddenByDefault = areaList.some((areaId) => !table.recallableIds.includes(areaId));
     // 2026-12-05（M-8）：分拣警告必须随返回值出去——工具侧早就在渲染 value.warnings，
     // 但这里没带，等于「算出来了却永远不显示」。
     return { status: "created", id, key, scope, node, area: areaList, hiddenByDefault, warnings };
   }
 
   async function test(args) {
-    const id = String(args.id ?? "");
+    // 2026-12-09（TL-5）：与 tools/read.mjs 的 E-2 同口径——缺参报缺参，别把「没给 id」说成「库里没有」，
+    // 否则调用方会去检索一个根本没写出来的 id。非字符串也不再被 String() 折成 "undefined"。
+    if (args.id !== undefined && typeof args.id !== "string") {
+      throw new Error(`memory_test 的 id 必须是字符串；收到 ${JSON.stringify(args.id)}。`);
+    }
+    const id = String(args.id ?? "").trim();
+    if (id === "") throw new Error("memory_test 需要 id：先用 memory_search 取准确 id。");
     const node = ledger.live(id);
     if (node === undefined) {
       throw new Error(`memory_test 找不到 id=${id}。先用 memory_search 取准确 id。`);

@@ -93,8 +93,10 @@ export function writeTextAtomicChecked(path, text, expectedSha, { backup = true,
 /**
  * 整份替换（2026-12-08 / 2a-3）：新内容**不依赖旧内容**时用它（例：「显示最后一次」的状态上报，
  * 覆盖谁都无所谓）。**不要拿它替代带代际校验的写**——那类必须带凭据走 `writeTextAtomicChecked`。
- * 单独成函数的原因：`writeTextAtomic` 被契约与静态守卫双重禁止在 atomic 之外调用（覆盖写唯一入口），
- * 而这两类是不同决定——「不依赖旧内容」与「允许整份覆盖」不是一回事。
+ * PS-7（2026-12-10）：派生文件（锁/标记/baseline/状态上报/self-check 等）的整份替换**只许走这里**。
+ * 在调用点拼 `writeTextAtomicChecked(path, text, fileSha(path))` 不是代际校验：两处 sha 取自同一刻，
+ * 恒过，只是把「整份替换」伪装成 checked——那是同一语义的第二份实现（政策套件扫描禁止）。
+ * 单独成函数的原因：`writeTextAtomic` 被契约与静态守卫双重禁止在 atomic 之外调用（覆盖写唯一入口）。
  */
 export function replaceText(path, text, { backup = true, bakPath = "" } = {}) {
   writeTextAtomic(path, text, { backup, bakPath });
@@ -105,14 +107,23 @@ export function replaceText(path, text, { backup = true, bakPath = "" } = {}) {
  * - 先写同目录临时文件，避免半截文件顶替正本；
  * - 原文件存在时先复制成 `<path>.bak`；
  * - 最后 `rename` 覆盖，失败不降级为直接写。
- * - `backup: false` 只给「从 .bak 修回主文件」用：此刻主文件是坏的，备份它会毁掉唯一好副本。
+ * - `backup: false` 给两类写：① 内容整份派生、`.bak` 没有价值（锁/标记/baseline/状态上报/self-check 等）；
+ *   ② 从 `.bak` 修回主文件：此刻主文件是坏的，备份它会毁掉唯一好副本。
  * 任一失败都抛错，并**清掉这次写的临时文件**（E-8：失败残留的 .tmp-* 会一直攒在目录里）；
  * 失败之后是退出（CLI）还是回滚（`addDiaryEntry`）由调用方决定。
+ * `write` 只为测试注入「写到一半失败」（ENOSPC/EIO 造不出来）；生产调用不传。
  */
-export function writeTextAtomic(path, text, { backup = true, bakPath = "" } = {}) {
+export function writeTextAtomic(path, text, { backup = true, bakPath = "", write = writeText } = {}) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-  writeText(tmp, text);
+  try {
+    write(tmp, text);
+  } catch (error) {
+    // PS-5（2026-12-10）：写临时文件本身失败（ENOSPC/EIO）也会留下半截 .tmp-*。
+    // 与下面备份/rename 失败同一条清理口径，注释说的「清掉这次写的临时文件」才对得上实现。
+    rmSync(tmp, { force: true });
+    throw new Error(`写入失败：${tmp}（${error?.code ?? error?.message}）；原文件未动。`);
+  }
   const bak = bakPath !== "" ? bakPath : `${path}.bak`;
   if (backup && existsSync(path)) {
     try {

@@ -4,6 +4,11 @@
 // 为什么需要：2026-12-05 的一次热重载把插件整场摘掉——激活失败不回滚、warn 只进宿主 console，
 // 插件侧与用户都看不见「它不在了」。插件侧唯一能堵的是「重载后自检」：新实例写 loaded，
 // 触发方等不到就明确报「插件不在运行」。import 阶段失败跑不到 apply，是已知边界（靠宿主 console）。
+//
+// 2026-12-10（M-05，用户裁定 ①：仅服务单宿主）：同一 data 根只服务一个宿主进程。
+// 这文件是单文件，多实例并发时 last-writer-wins；因此「loadedAt 证明当前实例」必须以
+// **pid 活着**为前提（gate.mjs 的 instanceLoadedAtOf），死 pid/缺 pid 的记录不认。
+// 别把它当多实例锁——要互斥用 lib/mutation-lock.mjs。
 import { join } from "node:path";
 import { readText } from "./text-io.mjs";
 

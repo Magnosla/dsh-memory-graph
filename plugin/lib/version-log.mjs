@@ -1,18 +1,15 @@
 // 变更记录是流水，但版本号只认最新一条**带版本列**的记录——它必须与 package.json 对齐。
 // 表头从 2026-11-20 起是「日期 | 版本 | 变更」；更早的行没有版本列，不计。
 // 纯函数：给 gate 做对账，也给套件直接断言，不用读盘两次。
-const VERSION_RE = /^v(\d+\.\d+\.\d+)$/;
+// 2026-12-10（M-08）：行 canon 只有 lib/changelog.mjs 的 parseRow 一份，这里不再自带解析。
+// 旧格式行（如 `| 2026-11-12 [A] | … |`）不设 legacy 分支：首格不是整格日期，parseRow 直接不算。
+import { parseRow } from "./changelog.mjs";
 
 export function latestLoggedVersion(text) {
   let latest = null;
   for (const line of String(text ?? "").split(/\r?\n/)) {
-    if (!line.startsWith("|")) continue;
-    const cells = line.split("|").map((cell) => cell.trim());
-    // | a | b | c | → ["", "a", "b", "c", ""]
-    if (cells.length < 4) continue;
-    if (!/^\d{4}-\d{2}-\d{2}/.test(cells[1])) continue;
-    const m = VERSION_RE.exec(cells[2]);
-    if (m) latest = m[1];
+    const row = parseRow(line);
+    if (row?.version) latest = row.version.slice(1);
   }
   return latest;
 }
@@ -21,11 +18,8 @@ export function latestLoggedVersion(text) {
 export function latestLoggedDate(text) {
   let latest = null;
   for (const line of String(text ?? "").split(/\r?\n/)) {
-    if (!line.startsWith("|")) continue;
-    const cells = line.split("|").map((cell) => cell.trim());
-    if (cells.length < 4) continue;
-    const date = /^\d{4}-\d{2}-\d{2}/.exec(cells[1]);
-    if (date !== null) latest = date[0];
+    const row = parseRow(line);
+    if (row !== null) latest = row.date;
   }
   return latest;
 }

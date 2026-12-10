@@ -5,6 +5,20 @@
  *  2026-12-08（T3）：导出给 write / relations 的适配层共用——三处各写一遍正则会漂。 */
 export const flat = (value) => String(value ?? "").replace(/\s+/g, " ");
 
+/**
+ * 被挡命中的尾注：条件与文案的唯一入口（2026-12-10 E-11）。
+ * 用户 2026-11-22 定的条件：只有 hidden>0 且「本次没传 area」时才提示。
+ * 返回不带外层括号/换行的正文，空串＝不说话；recall 的空结果分支也调它判同一条件——
+ * 两边各写一份，改一边忘了另一边是这类复制最常见的坏法。
+ */
+export function hiddenHintOf(value) {
+  const show =
+    value.hiddenMatches > 0 && value.areaRequested !== true;
+  if (!show) return "";
+  const hiddenNames = Array.isArray(value.hiddenMatchAreas) && value.hiddenMatchAreas.length > 0 ? value.hiddenMatchAreas.join("、") : "没查的专项区";
+  return `另有 ${value.hiddenMatches} 条在被挡住的区：${hiddenNames}；需要时给 area 参数，或 area:["*"] 查全部。`;
+}
+
 export function formatResults(value) {
   const results = value.results ?? [];
   if (value.empty === true) {
@@ -29,11 +43,9 @@ export function formatResults(value) {
     );
     return bits.join("\n");
   });
-  const hiddenNames = Array.isArray(value.hiddenMatchAreas) && value.hiddenMatchAreas.length > 0 ? value.hiddenMatchAreas.join("、") : "没查的专项区";
-  const hiddenNote =
-    value.hiddenMatches > 0 && value.areaRequested !== true
-      ? `\n\n（另有 ${value.hiddenMatches} 条在被挡住的区：${hiddenNames}；需要时给 area 参数，或 area:["*"] 查全部。）`
-      : "";
+  // 2026-12-10（E-11）：尾注条件/文案只从 hiddenHintOf 来（recall 用同一个函数判空结果分支）。
+  const hiddenHint = hiddenHintOf(value);
+  const hiddenNote = hiddenHint === "" ? "" : `\n\n（${hiddenHint}）`;
   return `命中 ${results.length} 条：\n${lines.join("\n")}${hiddenNote}`;
 }
 

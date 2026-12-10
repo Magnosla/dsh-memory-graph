@@ -20,7 +20,8 @@ import { createRetryGate } from "../../lib/retry-gate.mjs";
 import { readChecked, textSha, writeTextAtomic, writeTextAtomicChecked } from "../../lib/atomic.mjs";
 import { pathKey } from "../../lib/guard-path.mjs";
 import { assertCanon, assertIn, assertShape } from "../../lib/validate.mjs";
-import { importersOf } from "../../lib/set-registry.mjs";
+import { importersOf, PRODUCTION_DIRS } from "../../lib/set-registry.mjs";
+import { RUNTIME_DIRS } from "../../lib/layers.mjs";
 
 function errorOf(fn) {
   try {
@@ -46,7 +47,7 @@ function fakeIntake() {
   const ledger = new Proxy(base, { get: (target, key) => (key in target ? target[key] : () => undefined) });
   const areas = {
     classifyDetailed: () => ({ areas: [], tie: [] }),
-    table: () => ({ publicIds: [] }),
+    table: () => ({ recallableIds: [] }),
   };
   return createIntake({ ledger, areas, now: () => "2026-12-02T10:00:00.000Z" });
 }
@@ -188,6 +189,10 @@ export const covers = [
 ];
 
 export async function run() {
+  // 2026-12-10（E-02 / 批 5.5）：目录清单只有一份——判断用**引用相等**，不是集合相等。
+  // 红例：把 `lib/set-registry.mjs` 写成五项字面量数组（值相等、引用不同）→ 本条红；
+  // 集合相等（.sort().join()）在等值副本下恒绿，属无效红例。
+  check("生产目录就是 layers.RUNTIME_DIRS（同一份，不是等值副本）", PRODUCTION_DIRS === RUNTIME_DIRS);
   await runEach([
     ["testCapOf", testCapOf],
     ["testGrepSentinel", testGrepSentinel],

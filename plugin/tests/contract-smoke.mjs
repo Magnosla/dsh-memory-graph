@@ -11,8 +11,9 @@ import { inputRuleOf } from "../lib/change-set.mjs";
 import { isMemoryDoc } from "../lib/docs-backup.mjs";
 import { sessionIdOf } from "../lib/host-text.mjs";
 import { pathArg } from "../lib/guard-args.mjs";
-import { pathKey, workspaceRootOf } from "../lib/guard-path.mjs";
+import { pathKey, workspaceRootProvider } from "../lib/guard-path.mjs";
 import { keyIndex } from "../lib/model.mjs";
+import { checkAreaName, normalizeAreaName } from "../lib/area-table.mjs";
 import {
   EXPAND_DEPTH_DEFAULT,
   EXPAND_DEPTH_MAX,
@@ -25,7 +26,7 @@ import {
 } from "../lib/limits.mjs";
 import { profilePatchPath, resolveDataRoot } from "../lib/paths.mjs";
 import { scopeKeyOf } from "../lib/scope.mjs";
-import { TOOL_FACE } from "../lib/tool-face.mjs";
+import { toolFaceNames } from "../lib/tool-face.mjs";
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -42,8 +43,15 @@ export const SMOKES = [
   {
     id: "workspace.root",
     probe: () => {
-      const root = workspaceRootOf(PLUGIN);
-      return isAbsolute(root) && root === resolve(PLUGIN, "..", "..", "..");
+      // 2026-12-09（HS-6）：值只来自宿主 workingDirectory 服务，不再是「插件树往上三层」。
+      // 静态冒烟没有宿主，只能核取值器的三条语义：传值即用、传空即空（fail-closed，不推树）、
+      // 传函数每次现取（惰性，apply 期拿不到也不锁死）。
+      const fixed = workspaceRootProvider(PLUGIN);
+      let live = "";
+      const lazy = workspaceRootProvider(() => live);
+      const emptyBefore = lazy() === ""; // 服务还没就绪：空，不是猜出来的树
+      live = PLUGIN;
+      return fixed() === PLUGIN && emptyBefore && lazy() === PLUGIN && workspaceRootProvider("")() === "";
     },
   },
   {
@@ -97,6 +105,26 @@ export const SMOKES = [
     },
   },
   {
+    id: "area.field",
+    probe: () => {
+      // 区名的身份只有一处：NFKC + trim + 长度；空白拒、超长拒、全角折半角。
+      const folded = normalizeAreaName(" Ａ ") === "A" && checkAreaName("Ａ") === "A";
+      let blank = false;
+      let tooLong = false;
+      try {
+        checkAreaName("   ");
+      } catch {
+        blank = true;
+      }
+      try {
+        checkAreaName("长".repeat(41));
+      } catch {
+        tooLong = true;
+      }
+      return folded && blank && tooLong;
+    },
+  },
+  {
     id: "doc.owned",
     probe: () =>
       isMemoryDoc("D:\\docs", "D:\\docs\\a.md") === true && isMemoryDoc("D:\\docs", "D:\\other\\a.md") === false,
@@ -123,7 +151,7 @@ export const SMOKES = [
   {
     id: "registries",
     probe: () => {
-      const names = TOOL_FACE.map((tool) => String(tool?.name ?? ""));
+      const names = toolFaceNames();
       return names.length > 0 && names.every((name) => name !== "") && new Set(names).size === names.length;
     },
   },

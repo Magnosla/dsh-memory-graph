@@ -25,24 +25,54 @@ import {
   renameSync,
   rmSync,
 } from "./lib/fs-kernel.mjs";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
 // 数据与代码分离：脚本在 记忆系统\plugin\，数据在 记忆系统\data\diary\。
 // 目录名只在 lib/paths.mjs 定义一次；搬迁时用 DSH_MEMORY_DATA 覆盖，不必改代码。
 import { DIARY_DIR, requireDataDir } from "./lib/paths.mjs";
 import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
-import { localIso, readDiaryIndex } from "./lib/diary-write.mjs";
+import { parseParams } from "./lib/cli-params.mjs";
+import { isDiaryFileName, localIso, readDiaryIndex } from "./lib/diary-write.mjs";
 import { createDiaryWrite } from "./organs/diary-write.mjs";
 import { readText, appendText, readStdin } from "./lib/text-io.mjs";
 import { localStamp } from "./lib/stamp.mjs";
 
 const argv = process.argv.slice(2);
+const [command, ...args] = argv;
+// 参数表的唯一出口是 lib/cli-params.mjs（2026-12-10 M-10）：每个子命令一张闭合表，
+// 拼错/重复/缺值一律 exit 2。原先每个分支各自 indexOf，`migrate --dryrun` 会被静默忽略并真迁移。
+const PARAMS = {
+  add: { known: ["--body"], flags: [] },
+  list: { known: ["--limit", "--offset"], flags: [] },
+  unreviewed: { known: ["--limit", "--offset"], flags: [] },
+  archive: { known: ["--why"], flags: [] },
+  migrate: { known: ["--author"], flags: ["--dry-run"] },
+  show: { known: [], flags: [] },
+  mark: { known: [], flags: [] },
+  trash: { known: [], flags: [] },
+  purge: { known: [], flags: [] },
+  rm: { known: [], flags: [] },
+  verify: { known: [], flags: [] },
+  gc: { known: [], flags: [] },
+};
+// 认不出的子命令只认 --dir，然后落到末尾的用法（exit 1）——参数错也从同一张表报 exit 2。
+const SPEC = Object.hasOwn(PARAMS, command) ? PARAMS[command] : { known: [], flags: [] };
+/** 位置参数只在前缀（`add "一句话"`、`show <id>`）：第一个 `--` 之前原样保留，之后整段交给 parseParams。 */
+function splitPayload(tokens) {
+  const at = tokens.findIndex((token) => token.startsWith("--"));
+  return at < 0 ? { head: tokens, tail: [] } : { head: tokens.slice(0, at), tail: tokens.slice(at) };
+}
+const { head, tail } = splitPayload(args);
+const params = parseParams(tail, {
+  known: new Set(["--dir", ...SPEC.known, ...SPEC.flags]),
+  flags: new Set(SPEC.flags),
+  usage: "node diary.mjs <add|list|unreviewed|show|mark|archive|trash|purge|rm|verify|gc|migrate> [参数…]",
+});
 // --dir：指到别处的日记目录（插件与测试用），也便于在副本上维护。
-// 给了它就不再检查默认数据根，改为检查这个目录本身。
-const dirFlag = argv.indexOf("--dir");
-const DIR = dirFlag >= 0 ? String(argv[dirFlag + 1] ?? "").trim() : DIARY_DIR;
-if (dirFlag >= 0) {
-  argv.splice(dirFlag, 2);
+// 给了它就不再检查默认数据根，改为检查这个目录本身。它是全局选项，但要跟在子命令后面：
+// 参数表是按子命令闭合的，`diary.mjs --dir X list` 现在会被当成「认不出的子命令」。
+const DIR = params.has("--dir") ? String(params.get("--dir")).trim() : DIARY_DIR;
+if (params.has("--dir")) {
   if (DIR.length === 0 || !existsSync(DIR)) {
     console.error(`数据目录不存在：${DIR}`);
     process.exit(1);
@@ -61,6 +91,10 @@ const INDEX = join(DIR, "index.jsonl");
 const diaryWrite = createDiaryWrite({ dir: DIR, indexPath: INDEX });
 const TRASH = join(DIR, "trash");
 const TRASH_MANIFEST = join(TRASH, "manifest.jsonl");
+// 回收站里的**条目文件**名（organs/diary-write.mjs 生成 `YYYY-MM-DD-d-<uuid>.md`；旧条目是
+// `YYYY-MM-DD[-后缀].md`）。purge 只许删这种文件：`manifest.jsonl` 既是合法 basename、也在
+// trash/ 内，但删掉它账本就清空、正文成孤儿（2026-12-09 PS-2 实跑复现）。
+// 判据在 lib/diary-write.mjs 的 isDiaryFileName（索引解析也用它）。
 // 作者身份只用来记「这条是谁写的」，不再有评审、没有「读者」概念。
 // 缺身份时记 "unknown" 是哨兵，不是会话 id；历史条目也用它。
 const AUTHOR_RAW = String(process.env.DSH_SESSION_ID ?? "").trim();
@@ -187,16 +221,30 @@ function printList(rows) {
   }
 }
 
-const [command, ...args] = argv;
+// 分页参数（2026-12-10 PS-8）：解析与「未知/重复/缺值 exit 2」收口到 lib/cli-params.mjs——
+// 原先手写 windowArg 对非数字静默落默认（`--limit abc` 打印全部），与 P2 收口不是同一族。
+// 解析本身在上面的那次 parseParams（list/unreviewed 的参数表）；这里只读数并验数值。
+// 数值本身再验一次：非负整数才收，错了当场 exit 2，不静默放行。
+const PAGING_USAGE = "node diary.mjs list|unreviewed [--limit N] [--offset N]";
+function windowArgs() {
+  const read = (name) => {
+    if (!params.has(name)) return null;
+    const raw = params.get(name);
+    if (!/^\d+$/.test(raw)) {
+      console.error(`${name} 要非负整数（收到「${raw}」）。不给就是全部。\n用法：${PAGING_USAGE}`);
+      process.exit(2);
+    }
+    return Number(raw);
+  };
+  return { skip: Math.max(0, read("--offset") ?? 0), take: Math.max(1, read("--limit") ?? Infinity) };
+}
 
 if (command === "add") {
   // 正文在写入时给全；--body - 读 stdin，避免命令行里引号/换行把长正文搅坏。
-  const bodyFlag = args.indexOf("--body");
+  // --body 只吃一个 token（引号里给全）；多词未加引号现在会落成「不认识的位置参数」→ exit 2。
   let body = "";
-  let head = args;
-  if (bodyFlag >= 0) {
-    head = args.slice(0, bodyFlag);
-    body = args.slice(bodyFlag + 1).join(" ");
+  if (params.has("--body")) {
+    body = String(params.get("--body"));
     if (body === "-") body = readStdin();
   }
   const hook = head.join(" ").trim();
@@ -223,8 +271,7 @@ if (command === "add") {
     process.exit(1);
   }
   warnIfPartial(idx);
-  const skip = Math.max(0, windowArg("--offset") ?? 0);
-  const take = Math.max(1, windowArg("--limit") ?? Infinity);
+  const { skip, take } = windowArgs();
   const rows = [...idx.rows].sort((a, b) => stamp(b.ts) - stamp(a.ts)).slice(skip, skip + take);
   printList(rows);
 } else if (command === "unreviewed") {
@@ -235,8 +282,7 @@ if (command === "add") {
     process.exit(1);
   }
   warnIfPartial(idx);
-  const skip = Math.max(0, windowArg("--offset") ?? 0);
-  const take = Math.max(1, windowArg("--limit") ?? Infinity);
+  const { skip, take } = windowArgs();
   // 未检查 = 正文里没有行首「重读 」。正文缺失的也算未检查——那正是要看见的东西。
   const pending = idx.rows.filter((row) => {
     const path = inside(row.file);
@@ -260,9 +306,9 @@ if (command === "add") {
     process.exit(1);
   }
   warnIfPartial(idx);
-  const row = findRow(idx.rows, args[0]);
+  const row = findRow(idx.rows, head[0]);
   if (row === undefined) {
-    console.error(`没有这个 id：${args[0] || "(空)"}`);
+    console.error(`没有这个 id：${head[0] || "(空)"}`);
     process.exit(1);
   }
   const path = inside(row.file);
@@ -286,12 +332,12 @@ if (command === "add") {
     console.error(`日记索引读不到：${idx.error}；拒绝按 id 定位（这不是「没有这个 id」）。`);
     process.exit(1);
   }
-  const row = findRow(idx.rows, args[0]);
+  const row = findRow(idx.rows, head[0]);
   if (row === undefined) {
-    console.error(`没有这个 id：${args[0] || "(空)"}`);
+    console.error(`没有这个 id：${head[0] || "(空)"}`);
     process.exit(1);
   }
-  const text = args.slice(1).join(" ").trim();
+  const text = head.slice(1).join(" ").trim();
   if (text.length === 0) {
     console.error('用法：node diary.mjs mark <id> "一句话"');
     process.exit(1);
@@ -308,13 +354,12 @@ if (command === "add") {
   console.log(`已记重读：${row.id}`);
 } else if (command === "archive") {
   const idx = requireWritable();
-  const row = findRow(idx.rows, args[0]);
+  const row = findRow(idx.rows, head[0]);
   if (row === undefined) {
-    console.error(`没有这个 id：${args[0] || "(空)"}`);
+    console.error(`没有这个 id：${head[0] || "(空)"}`);
     process.exit(1);
   }
-  const whyFlag = args.indexOf("--why");
-  const why = whyFlag >= 0 ? args.slice(whyFlag + 1).join(" ").trim() : "";
+  const why = String(params.get("--why") ?? "").trim();
   const bodyPath = inside(row.file);
   // row.file 已过白名单（无分隔符、无 ..），拼进 trash/ 仍在目录内。
   const trashPath = inside(join("trash", row.file));
@@ -395,21 +440,26 @@ if (command === "add") {
     console.error(`回收站清单有 ${trash.bad} 行坏行；先备份再修，拒绝重写。`);
     process.exit(1);
   }
-  const id = args[0];
+  const id = head[0];
   const entry = trash.rows.find((item) => item.id === id);
   if (entry === undefined) {
     console.error(`回收站里没有这个 id：${id || "(空)"}（直接删正文用 rm）`);
     process.exit(1);
   }
-  // 清单只该存 basename：带分隔符或 .. 的条目会解析到日记目录内部（如 "../index.jsonl"），
-  // 通过 inside 的越界检查后把索引删掉。只接受 basename，别的直接拒。
-  if (entry.file !== basename(entry.file)) {
-    console.error(`清单里的文件名不合法：${entry.file}（只接受回收站内的文件名）`);
+  // 清单只该存 basename，而且必须是**回收站里的条目文件**：
+  // - 带分隔符或 .. 的条目会解析到日记目录内部（如 "../index.jsonl"），通过 inside 后把索引删掉；
+  // - 合法 basename + 在目录内还不够：`manifest.jsonl` 两关都过，rmSync 会删掉回收站清单本身，
+  //   随后回写因 sha 已变而退 STALE——账本清空、正文成孤儿（2026-12-09 PS-2）。
+  // 条目命名规则见 lib/diary-write.mjs 的 isDiaryFileName；清单与其它文件一律拒。
+  const name = entry.file;
+  if (name !== basename(name) || !isDiaryFileName(name)) {
+    console.error(`清单里的文件名不合法：${name}（只接受回收站内的条目文件名）`);
     process.exit(1);
   }
-  const path = inside(join("trash", entry.file));
-  if (path === null) {
-    console.error(`非法文件路径：${entry.file}`);
+  const path = inside(join("trash", name));
+  // 落在 trash/ 本身（不是它的子目录，也不是日记目录其它位置）才算回收站条目。
+  if (path === null || dirname(path) !== resolve(TRASH)) {
+    console.error(`非法文件路径：${name}`);
     process.exit(1);
   }
   try {
@@ -483,9 +533,9 @@ if (command === "add") {
   console.log(`对账通过：${idx.rows.length} 条；正文在、无孤儿；回收站 ${trash.rows.length} 条。`);
 } else if (command === "rm") {
   const idx = requireWritable();
-  const row = findRow(idx.rows, args[0]);
+  const row = findRow(idx.rows, head[0]);
   if (row === undefined) {
-    console.error(`没有这个 id：${args[0] || "(空)"}`);
+    console.error(`没有这个 id：${head[0] || "(空)"}`);
     process.exit(1);
   }
   // 先删索引行：之后即使崩溃，也只是留下孤儿文件，不会出现"索引指向已删正文"。
@@ -540,12 +590,9 @@ if (command === "add") {
   // 当前 schema：每行恰好 id/file/ts/hook/author。作者缺失时默认记 "unknown"——
   // 编一个会话 id 就是假数据；"unknown" 只表示「不知道谁写的」，不再有评审含义。
   // 迁移前把整份索引复制成快照（只增不覆盖），旧字段的内容（why/check）不会丢。
-  const dryRun = args.includes("--dry-run");
-  const authorFlag = args.indexOf("--author");
-  const fillAuthor =
-    authorFlag >= 0 && String(args[authorFlag + 1] ?? "").trim() !== ""
-      ? String(args[authorFlag + 1]).trim()
-      : "unknown";
+  const dryRun = params.has("--dry-run");
+  const authorName = String(params.get("--author") ?? "").trim();
+  const fillAuthor = authorName !== "" ? authorName : "unknown";
   const idx = readIndex();
   if (idx.status === "empty") {
     console.log("索引为空，无需迁移。");
@@ -623,13 +670,6 @@ if (command === "add") {
     ].join("\n"),
   );
   process.exit(1);
-}
-
-function windowArg(name) {
-  const i = args.indexOf(name);
-  if (i < 0) return null;
-  const n = Number(args[i + 1]);
-  return Number.isFinite(n) ? n : null;
 }
 
 /**

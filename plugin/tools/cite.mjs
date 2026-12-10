@@ -12,14 +12,9 @@ export function createCiteTool({ defineTool, usage }) {
   return defineTool({
     name: "memory_cite",
     description:
-      "申报本回合真正用到的记忆。ids 传本回合的**完整引用集合**（覆盖上一次）：删掉上一条＝放弃引用；传空数组＝本回合不主张任何引用（不记 miss）。引用与 miss 都在回合末结算；可申报的 id 必须在本回合召回或读过。",
+      "申报本回合真正用到的记忆。ids 传本回合的**完整引用集合**（覆盖上一次）：删掉上一条＝放弃引用；传空数组＝本回合不主张任何引用（不记 miss）。引用与 miss 都在回合末结算；可申报的 id 必须在本回合召回或读过",
     parameters: {
-      ids: {
-        type: "array",
-        items: { type: "string" },
-        required: true,
-        description: "本回合真正影响过回答的记忆 id（完整集合，不是增量）；可以为空数组。",
-      },
+      ids: { type: "array", items: { type: "string" }, required: true, description: "本回合真正影响过回答的记忆 id（完整集合，不是增量）；可以为空数组" },
     },
     output: {
       schema: { type: "object" },

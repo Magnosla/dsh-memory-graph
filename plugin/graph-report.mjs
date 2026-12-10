@@ -1,10 +1,11 @@
 // 一次性快照脚本：把 graph.json 渲染成人类可读清单。派生物，不是真相。
 // 用法： node _AI协作区\记忆系统\plugin\graph-report.mjs
-import { readJson, readText, writeText } from "./lib/text-io.mjs";
+import { readText, writeText } from "./lib/text-io.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseGraph } from "./lib/graph-file.mjs";
-import { MEMORY_DIR } from "./lib/paths.mjs";
+import { projectAreaTable } from "./lib/area-table.mjs";
+import { MEMORY_DIR, graphFilePath } from "./lib/paths.mjs";
 import { posixPath } from "./lib/guard-path.mjs";
 
 // 2026-12-05（低16）：入口兜底——一行诊断 + exit 1，别让未捕获异常吐一整段栈（也遮住真正的失败原因）。
@@ -15,19 +16,21 @@ process.on("uncaughtException", (error) => {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = posixPath(process.argv[2] ?? MEMORY_DIR);
-const G = `${ROOT}/graph.json`;
-const SEED = `${ROOT}/areas.json`;
+const G = graphFilePath(ROOT);
 const OUT = posixPath(process.argv[3] ?? join(here, "..", "..", "tmp", "记忆图快照.md"));
 
 const data = parseGraph(readText(G));
 const nodes = new Map(data.nodes.map((node) => [String(node.id), node]));
-const areaDefs = new Map(
-  Object.entries(data.areas?.defs ?? {}).map(([id, def]) => [id, { ...def, id }]),
-);
-const areaRemoved = new Set((data.areas?.removed ?? []).map(String));
+// 区就是图上的 kind=area 节点（2026-12-09 投影模型）：不再有 areas.json、也没有独立的 areas 段。
 // 记录模型没有事件类型、没有归档文件：所有节点都在这一个 nodes 里。
-
 const all = [...nodes.values()];
+const areaTable = projectAreaTable(all);
+const areaRows = [...areaTable.byId.values()].map((def) => ({
+  id: def.id,
+  recallable: def.recallable,
+  desc: def.desc,
+  keywords: def.keywords,
+}));
 const byStatus = {};
 const byKind = {};
 const byScope = {};
@@ -39,7 +42,10 @@ for (const n of all) {
 
 const kindOrder = { decision: 0, fact: 1, lesson: 2, thread: 3 };
 const statusOrder = { active: 0, superseded: 1, archived: 2 };
-const shown = all.slice().sort((a, b) => {
+// 区定义节点只在第二节列；块清单只列知识节点。
+const shown = all
+  .filter((node) => node.kind !== "area")
+  .sort((a, b) => {
   const sa = statusOrder[a.status] ?? 9;
   const sb = statusOrder[b.status] ?? 9;
   if (sa !== sb) return sa - sb;
@@ -60,24 +66,8 @@ function d(ts) {
   return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}`;
 }
 
-// 区表：种子 − 移除，再接上生长出来的。
-let seedAreas = [];
-let defaultPublic = [];
-try {
-  const manifest = readJson(SEED);
-  seedAreas = Array.isArray(manifest.areas) ? manifest.areas : [];
-  defaultPublic = Array.isArray(manifest.defaultPublic) ? manifest.defaultPublic.map(String) : [];
-} catch {
-  seedAreas = [];
-}
-const areaRows = new Map();
-for (const entry of seedAreas) {
-  if (typeof entry?.id !== "string") continue;
-  areaRows.set(entry.id, { id: entry.id, layer: entry.layer === "special" ? "special" : "public", desc: String(entry.desc ?? ""), seed: true });
-}
-for (const def of areaDefs.values()) if (!areaRows.has(def.id)) areaRows.set(def.id, { ...def, seed: false });
-for (const id of areaRemoved) areaRows.delete(id);
-const areaList = [...areaRows.values()].sort((a, b) => (a.seed === b.seed ? a.id.localeCompare(b.id) : a.seed ? -1 : 1));
+// 区清单：直接来自投影，排序只按区名（不再有「种子在前」）。
+const areaList = areaRows.slice().sort((a, b) => a.id.localeCompare(b.id));
 
 // 关系清单：知识关系与取代链分开。活性只看另一端是否 active（被取代也算断）。
 const edges = [];
@@ -130,19 +120,18 @@ md.push(`| 取代链 | ${chains.length} 条（` + "`supersedes` 不是关系：�
 if (staleChains.length > 0) {
   md.push(`| ⚠ 取代链自检 | ${staleChains.length} 条的旧端状态不是 superseded——写入时大概率漏了 \`node.replaces\`，本表的状态列不可信 |`);
 }
-md.push(`| 区 | ${areaList.length} 个（种子 ${areaList.filter((a) => a.seed).length} · 生长 ${areaList.filter((a) => !a.seed).length}） |`);
+md.push(`| 区 | ${areaList.length} 个（可召回 ${areaList.filter((a) => a.recallable).length} · 不可召回 ${areaList.filter((a) => !a.recallable).length}） |`);
 md.push("");
 
 md.push("## 二、区（模块）");
 md.push("");
-md.push("| 区 | 层 | 来源 | 活块 | 说明 |");
-md.push("|---|---|---|---|---|");
+md.push("| 区 | 默认召回 | 活块 | 说明 |");
+md.push("|---|---|---|---|");
 for (const area of areaList) {
   // 「活块」按手册的口径＝召回池里的 active；superseded 可读但不召回，不能算活。
-  const live = all.filter((n) => Array.isArray(n.area) && n.area.includes(area.id) && n.status === "active").length;
-  const total = all.filter((n) => Array.isArray(n.area) && n.area.includes(area.id)).length;
-  const layerLabel = area.layer === "public" || (area.seed && defaultPublic.includes(area.id)) ? "公共" : "专项";
-  md.push(`| ${esc(area.id)} | ${layerLabel} | ${area.seed ? "种子" : "生长"} | ${live}/${total} | ${esc(area.desc)} |`);
+  const live = all.filter((n) => n.kind !== "area" && Array.isArray(n.area) && n.area.includes(area.id) && n.status === "active").length;
+  const total = all.filter((n) => n.kind !== "area" && Array.isArray(n.area) && n.area.includes(area.id)).length;
+  md.push(`| ${esc(area.id)} | ${area.recallable ? "是" : "否"} | ${live}/${total} | ${esc(area.desc)} |`);
 }
 md.push("");
 // 悬空区：块挂着已不存在的区 id

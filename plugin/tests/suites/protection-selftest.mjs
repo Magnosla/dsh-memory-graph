@@ -1,5 +1,5 @@
-// 两个守卫的纯逻辑：备份标记、重载前的脏树检查。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+// 守卫纯逻辑：重载前的脏树检查、pwsh/ps 的命令位置与删除减速带、备份标记。
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check, PLUGIN } from "../harness.mjs";
@@ -8,12 +8,27 @@ import { parseArgs } from "../../lib/guard-args.mjs";
 import { createBackupGuard } from "../../lib/backup-guard.mjs";
 import { createReloadGuard } from "../../lib/reload-guard.mjs";
 import { isUnder } from "../../lib/guard-path.mjs";
-import { createPwshGuard } from "../../lib/pwsh-guard.mjs";
+import { createPwshGuard, isMutationVerb, lex } from "../../lib/pwsh-guard.mjs";
+import { createMutationGuard } from "../../lib/mutation-guard.mjs";
+import { isShellCall, shellToolNames } from "../../lib/shell-tools.mjs";
 import { createPluginManagerGuard } from "../../lib/plugin-manager-guard.mjs";
 import { mutationInFlight } from "../../lib/mutation-lock.mjs";
 import { lockPathOf } from "../../lib/state-read.mjs";
 
-export const covers = ["lib/change-set.mjs", "lib/guard-args.mjs", "lib/state-read.mjs", "lib/mutation-lock.mjs", "lib/backup-guard.mjs", "lib/reload-guard.mjs", "lib/pwsh-guard.mjs", "lib/plugin-manager-guard.mjs"];
+export const covers = [
+  "lib/change-set.mjs",
+  "lib/guard-args.mjs",
+  "lib/state-read.mjs",
+  "lib/mutation-lock.mjs",
+  "lib/backup-guard.mjs",
+  "lib/reload-guard.mjs",
+  "lib/pwsh-guard.mjs",
+  "lib/mutation-guard.mjs",
+  "lib/shell-tools.mjs",
+  "lib/shell-workdir.mjs",
+  "lib/plugin-manager-guard.mjs",
+  "lib/ticket-dir.mjs",
+];
 
 export async function run() {
   const dir = mkdtempSync(join(tmpdir(), "memory-guards-"));
@@ -41,187 +56,300 @@ export async function run() {
       typeof reload({ name: "plugin_manager", arguments: { action: "set_plugin", enabled: true } }) === "string",
       "",
     );
-    // 停用不再豁免（2026-12-02）：逃生口交给宿主 UI；agent 侧的 set_plugin 本来就由
-    // plugin-manager-guard 全拒，这里留一条旧分支只会让人以为"停用能过"。
     check(
       "重载守卫：停用不绕过 baseline 检查",
       typeof reload({ name: "plugin_manager", arguments: { action: "set_plugin", enabled: false } }) === "string",
       "",
     );
 
-    // 稳定树哈希（2026-11-23）：gatedFiles 只认代码树，但一次变异还读 params.json / locale 等；
-    // 不覆盖它们，「同树」就只是「代码同树」——报表会被拿去当另一套输入的证据。
     writeFileSync(join(dir, "params.json"), "{}\n", "utf8");
     const treeBefore = stableTreeHash(dir);
     writeFileSync(join(dir, "params.json"), "{ }\n", "utf8");
     check("稳定树哈希跟着非代码输入变", stableTreeHash(dir) !== treeBefore, "params.json 改了树哈希没变");
 
-    // pwsh 守卫：命令位置才拦；字符串/参数里出现不算。
-    const pwsh = createPwshGuard();
-    const pwshCall = (command) => pwsh({ name: "pwsh", arguments: { command } });
-    // 2026-12-08：通道切到 PS7（Default=UTF-8），文本 IO 与 `>` 重定向两族退役。
-    // 这些断言从「必拦」翻成「必放」——它们仍是语料：守卫若把闸请回来，这里会红。
-    check("pwsh 守卫：Get-Content 放行（PS7 后无理由拦）", pwshCall("Get-Content a.md") === undefined, String(pwshCall("Get-Content a.md")));
-    check("pwsh 守卫：管道里的 Set-Content 放行", pwshCall("echo x | Set-Content b.txt") === undefined, String(pwshCall("echo x | Set-Content b.txt")));
+    // ---- pwsh/ps 守卫：命令位置 × 删除形态 ----
+    const guard = createPwshGuard({ resolveDir: (execution) => execution?.dir ?? "" });
+    const call = (command, workdir = "C:\\ws") => guard({ name: "ps", arguments: { command }, dir: workdir });
+    const asAgent = (agentId) => (command, workdir = "C:\\ws") =>
+      guard({ name: "ps", arguments: { command }, dir: workdir, agent: { id: agentId } });
+
+    // 必须放行：参数里的 pwsh、路径里的 pwsh、eval 退役、普通单文件相对删除。
+    check("pwsh 守卫：Get-Process pwsh 放行", call("Get-Process pwsh") === undefined, String(call("Get-Process pwsh")));
     check(
-      "pwsh 守卫：字符串里出现不算调用",
-      pwshCall(`node -e "console.log('Get-Content')"`) === undefined,
+      "pwsh 守卫：Get-Content .\\lib\\pwsh-guard.mjs 放行",
+      call("Get-Content .\\lib\\pwsh-guard.mjs") === undefined,
+      String(call("Get-Content .\\lib\\pwsh-guard.mjs")),
     );
-    check("pwsh 守卫：Get-Help 查帮助放行", pwshCall("Get-Help Get-Content") === undefined);
-    // 2026-12-02 退回文本 IO 黑名单：无害命令不再被允许集挡住。
-    check("pwsh 守卫：Copy-Item 放行", pwshCall("Copy-Item a.md b.md") === undefined);
-    check("pwsh 守卫：Get-Date 放行", pwshCall("Get-Date") === undefined);
-    check("pwsh 守卫：> 重定向放行（PS7 写 UTF-8）", pwshCall("node x.mjs > out.txt") === undefined, String(pwshCall("node x.mjs > out.txt")));
-    // 2026-12-02：`=>` 是 JS 箭头，曾被当成重定向（node -e 统计脚本被误拒）。
-    check("pwsh 守卫：箭头函数不算重定向", pwshCall('node -p "(x)=>x"') === undefined);
-    // 2026-12-02：`2>&1` 是流合并（fd 到 fd），不落盘、不涉及编码，曾被当成重定向拒了。
-    check("pwsh 守卫：2>&1 流合并不算重定向", pwshCall("node x.mjs 2>&1") === undefined);
-    check("pwsh 守卫：2>&1 后接管道仍放行", pwshCall("node x.mjs 2>&1 | Select-Object -First 5") === undefined);
-    check("pwsh 守卫：2> 写文件也放行", pwshCall("node x.mjs 2> out.txt") === undefined, String(pwshCall("node x.mjs 2> out.txt")));
-    // 2026-12-02 审计：`[IO.File]` 整族撤销——.NET 默认 UTF-8，不按 GBK 解码也不写 UTF-16。
-    check("pwsh 守卫：[IO.File] 不再拦（.NET 默认 UTF-8）", pwshCall("[IO.File]::WriteAllText('a','b')") === undefined);
-    check("pwsh 守卫：[IO.File]::Exists 放行", pwshCall("[IO.File]::Exists('a.txt')") === undefined);
-    // 2026-12-02 审计：剪贴板不是文件，Unicode 通道，移出文本 IO 名单。
-    check("pwsh 守卫：Get-Clipboard 放行", pwshCall("Get-Clipboard") === undefined);
-    check("pwsh 守卫：Set-Clipboard 放行", pwshCall("Set-Clipboard 'hi'") === undefined);
-    // 2026-12-02 审计：注释里的 `>` 不是重定向（与 =>、2>&1 同一类误报）。
-    check("pwsh 守卫：注释里的 > 不算重定向", pwshCall("Get-Date # a > b") === undefined);
-    // 2026-11-27：删除/移动从「一律拒」改成「首次警告、同一条再来一次放行」，且不再只管 .md。
-    check("pwsh 守卫：删除首次只警告", typeof pwshCall("Remove-Item x.md") === "string");
-    check("pwsh 守卫：同一条删除第二次放行", pwshCall("Remove-Item x.md") === undefined);
-    check("pwsh 守卫：非文档同样首次警告", typeof pwshCall("Remove-Item x.txt") === "string");
-    check("pwsh 守卫：非文档第二次放行", pwshCall("Remove-Item x.txt") === undefined);
-    check("pwsh 守卫：Move-Item 首次警告", typeof pwshCall("Move-Item a.md b.md") === "string");
-    check("pwsh 守卫：Move-Item 第二次放行", pwshCall("Move-Item a.md b.md") === undefined);
-    check("pwsh 守卫：mv 首次警告", typeof pwshCall("mv a.md b.md") === "string");
-    check("pwsh 守卫：mv 第二次放行", pwshCall("mv a.md b.md") === undefined);
-    check("pwsh 守卫：改过字样的命令重新警告", typeof pwshCall("Remove-Item x.md -Force") === "string");
-    // 2026-12-07：-WhatIf 只认语句末尾；引号里的文件名与 -WhatIf:$false 都不豁免。
-    check("pwsh 守卫：末尾 -WhatIf 放行", pwshCall("Remove-Item x.md -WhatIf") === undefined);
+    check("pwsh 守卫：node -e 放行（eval 规则退役）", call('node -e "console.log(1)"') === undefined);
+    check("pwsh 守卫：Get-Content x -Encoding utf8 放行", call("Get-Content x -Encoding utf8") === undefined);
+    check("pwsh 守卫：单文件相对删除放行", call("Remove-Item .\\a.txt") === undefined, String(call("Remove-Item .\\a.txt")));
+    check("pwsh 守卫：多目标相对 Move 放行（不属于三种形态）", call("Move-Item a.md b.md") === undefined);
+    check("pwsh 守卫：引号内 -WhatIf 的相对单文件放行", call("Remove-Item 'old -WhatIf notes.txt'") === undefined);
+
+    // 必须警告：三种删除形态。
+    const recursive = call("Remove-Item .\\a -Recurse");
+    check("pwsh 守卫：-Recurse 首次警告", typeof recursive === "string", String(recursive));
+    check("pwsh 守卫：-Recurse 二次放行", call("Remove-Item .\\a -Recurse") === undefined);
+    const forced = call("rm -rf .\\build");
+    check("pwsh 守卫：rm -rf 首次警告", typeof forced === "string", String(forced));
+    const outside = call("Remove-Item D:\\other\\x");
+    check("pwsh 守卫：工作区外绝对路径首次警告", typeof outside === "string", String(outside));
+    check("pwsh 守卫：-Force 首次警告", typeof call("Remove-Item .\\a -Force") === "string");
+    check("pwsh 守卫：通配目标首次警告", typeof call("Remove-Item .\\a*") === "string");
+    check("pwsh 守卫：变量目标首次警告", typeof call("Remove-Item $x") === "string");
+    check("pwsh 守卫：末尾 -WhatIf 放行", call("Remove-Item .\\a -Recurse -WhatIf") === undefined);
+
+    // 首拒动态文案：工作目录、命令原文、递归/强制、-WhatIf、本次未执行、重发方式、单目标绝对路径。
+    const textGuard = createPwshGuard({ resolveDir: (execution) => execution?.dir ?? "" });
+    const textCall = (command, workdir = "C:\\ws") => textGuard({ name: "ps", arguments: { command }, dir: workdir });
+    const text = textCall("Remove-Item .\\a -Recurse");
+    check("pwsh 守卫：首拒显示工作目录", typeof text === "string" && text.includes("工作目录：C:\\ws"), String(text));
+    check("pwsh 守卫：首拒显示命令原文", typeof text === "string" && text.includes("命令：Remove-Item .\\a -Recurse"), String(text));
+    check("pwsh 守卫：首拒显示递归/强制", typeof text === "string" && text.includes("递归/强制：递归"), String(text));
+    check("pwsh 守卫：首拒显示 -WhatIf：否", typeof text === "string" && text.includes("-WhatIf：否"), String(text));
+    check("pwsh 守卫：首拒说明本次未执行", typeof text === "string" && text.includes("本次未执行"), String(text));
+    check("pwsh 守卫：首拒给重发方式", typeof text === "string" && text.includes("原样再发一次"), String(text));
+    check("pwsh 守卫：单目标显示绝对路径", typeof text === "string" && text.includes("目标：C:\\ws\\a"), String(text));
+
+    const wildcardText = textCall("Remove-Item .\\* -Recurse");
+    check("pwsh 守卫：通配目标写「目标无法确定」", typeof wildcardText === "string" && wildcardText.includes("目标：目标无法确定"), String(wildcardText));
+    const variableText = textCall("Remove-Item $x -Force");
+    check("pwsh 守卫：变量目标写「目标无法确定」", typeof variableText === "string" && variableText.includes("目标：目标无法确定"), String(variableText));
+    const outsideText = textCall("Remove-Item D:\\other\\x");
     check(
-      "pwsh 守卫：引号内 -WhatIf 不豁免",
-      typeof pwshCall("Remove-Item 'old -WhatIf notes.txt'") === "string",
+      "pwsh 守卫：工作区外绝对目标显示原路径",
+      typeof outsideText === "string" && outsideText.includes("目标：D:\\other\\x"),
+      String(outsideText),
     );
-    check("pwsh 守卫：-WhatIf:$false 不豁免", typeof pwshCall("Remove-Item x.md -WhatIf:$false") === "string");
-    // 2026-12-07：双引号里的 $() 会执行。2026-12-08 起它的用途只剩「删除动词要能被看见」；
-    // 文本 IO / 重定向已退役，这两条改为必放（钉住「别再请回来」）。
+    const rfText = textCall("rm -rf .\\build");
+    check("pwsh 守卫：rm -rf 报递归+强制", typeof rfText === "string" && rfText.includes("递归/强制：递归+强制"), String(rfText));
+    const whatIfText = textCall("Remove-Item D:\\other\\x -WhatIf:$false");
     check(
-      "pwsh 守卫：双引号内 $() 里的 Get-Content 放行",
-      pwshCall('Write-Output "$(Get-Content a.md)"') === undefined,
-      String(pwshCall('Write-Output "$(Get-Content a.md)"')),
+      "pwsh 守卫：-WhatIf:$false 不豁免且文案如实",
+      typeof whatIfText === "string" && whatIfText.includes("-WhatIf：是"),
+      String(whatIfText),
     );
-    check(
-      "pwsh 守卫：双引号内 $() 的重定向放行",
-      pwshCall('"$(node x.mjs > out.txt)"') === undefined,
-      String(pwshCall('"$(node x.mjs > out.txt)"')),
-    );
-    // 2026-12-04 审计：二次确认键带 agent 维度——A 确认过的删除不能替 B 也确认。
-    const asAgent = (agentId) => (command) => pwsh({ name: "pwsh", arguments: { command }, agent: { id: agentId } });
+
+    // 票键 = session + 解析后的目录 + 命令：同文不同 workdir 必须再警告一次。
+    const ticketGuard = createPwshGuard({ resolveDir: (execution) => execution?.dir ?? "" });
+    const ticket = (workdir) => ticketGuard({ name: "ps", arguments: { command: "Remove-Item .\\a -Recurse" }, dir: workdir });
+    check("删除确认：目录 A 首次警告", typeof ticket("C:\\A") === "string");
+    check("删除确认：同文不同 workdir 再警告", typeof ticket("C:\\B") === "string");
+    check("删除确认：同目录同文第二次放行", ticket("C:\\A") === undefined);
+    ticketGuard.settle({ name: "ps", arguments: { command: "Remove-Item .\\a -Recurse" }, dir: "C:\\A" }, true);
+    check("删除确认：settle 后同文重来再警告", typeof ticket("C:\\A") === "string");
+
     const agentA = asAgent("agent-a");
     const agentB = asAgent("agent-b");
-    check("删除确认：A 首次警告", typeof agentA("Remove-Item y.md") === "string");
-    check("删除确认：A 二次放行", agentA("Remove-Item y.md") === undefined);
-    check("删除确认：B 的同一条仍要警告", typeof agentB("Remove-Item y.md") === "string");
-    // 2026-12-02：命令位置补「赋值号」；硬规则先于删除确认（混合命令不再有逃生口）。
-    // 2026-12-08：文本 IO 退役后，赋值位置的两条改为必放。
-    check("pwsh 守卫：赋值位置也放行 Get-Content", pwshCall("$c = Get-Content a.md") === undefined, String(pwshCall("$c = Get-Content a.md")));
-    check(
-      "pwsh 守卫：赋值位置也放行 Set-Content",
-      pwshCall("$null = Set-Content -Path b.txt -Value 'x'") === undefined,
-      String(pwshCall("$null = Set-Content -Path b.txt -Value 'x'")),
-    );
-    check("pwsh 守卫：字符串赋值不误判", pwshCall(`$x = "Get-Content"`) === undefined);
-    const mixed = "Remove-Item .\\a.txt; Set-Content .\\b.txt 'x'";
-    // 2026-12-02（G-4）：5.1 的别名漏登记 = 名单自述「能列完」是假的。
-    check("pwsh 守卫：clc（Clear-Content 别名）放行", pwshCall("clc a.md") === undefined, String(pwshCall("clc a.md")));
-    check("pwsh 守卫：ipcsv 放行", pwshCall("ipcsv a.csv") === undefined, String(pwshCall("ipcsv a.csv")));
-    // 2026-12-04 审计：`fc` 在 5.1 是 Format-Custom 的别名（格式化输出，不是文件 IO），撤出 TEXT_IO。
-    check("pwsh 守卫：fc（Format-Custom 别名）放行", pwshCall("fc a.md") === undefined);
-    // 2026-12-02（G-5）：`& '命令名'` 带引号时，两道闸都不要漏。
-    check("pwsh 守卫：引号名 Get-Content 放行", pwshCall("& 'Get-Content' a.md") === undefined, String(pwshCall("& 'Get-Content' a.md")));
-    check("pwsh 守卫：引号名 Remove-Item 首次警告", typeof pwshCall("& 'Remove-Item' a.md") === "string");
-    // D-1（2026-12-05）：`%{Remove-Item x}` —— 前缀集漏了 `{`，删除确认闸被绕过。
-    check("pwsh 守卫：%{Remove-Item} 首次警告", typeof pwshCall("%{Remove-Item q.md}") === "string");
-    // D-5（2026-12-05）：解释器路径不带引号（.\node.exe）也要拦。
-    check("pwsh 守卫：未加引号的 node 路径也拦", typeof pwshCall(`.\\node.exe -e 'a("b")'`) === "string");
-    check("pwsh 守卫：删除+写文件的混合命令首次警告", typeof pwshCall(mixed) === "string");
-    // 2026-12-08：文本 IO 退役后，混合命令只剩删除确认这一道——第二次原样再发就放行。
-    // （旧断言「同一条再发仍拒」靠的是硬规则先于删除确认，那道规则已经不存在了。）
-    check("pwsh 守卫：混合命令同一条再发放行（只剩删除确认）", pwshCall(mixed) === undefined, String(pwshCall(mixed)));
-    check(
-      "pwsh 守卫：解释器路径带引号也拦",
-      typeof pwshCall(`& "C:\\Program Files\\nodejs\\node.exe" -e 'a("b")'`) === "string",
-    );
-    check("pwsh 守卫：别的工具放行", pwsh({ name: "read", arguments: { file_path: "a.md" } }) === undefined);
-    // node -e/-p 的引号（2026-11-25）：内层双引号必坏，只含单引号放行。
-    check("pwsh 守卫：node -e 带内层双引号被拒", typeof pwshCall(`node -e 'console.log("x")'`) === "string");
-    check("pwsh 守卫：node -e 的转义双引号被拒", typeof pwshCall('node -e "console.log(\\"x\\")"') === "string");
-    check("pwsh 守卫：node -e 只含单引号放行", pwshCall(`node -e "console.log('x')"`) === undefined);
-    check("pwsh 守卫：node -p 带内层双引号被拒", typeof pwshCall(`node -p 'a("b")'`) === "string");
-    check("pwsh 守卫：node 跑脚本文件放行", pwshCall("node tests/run.mjs") === undefined);
-    check("pwsh 守卫：字符串里的 node -e 不算命令", pwshCall(`echo "node -e 'a(\\"b\\")'"`) === undefined);
-    // 2026-11-26：同一条判据扩到别的解释器（python -c 曾漏网，实际吃掉过引号）。
-    check("pwsh 守卫：python -c 带内层双引号被拒", typeof pwshCall(`python -c 'print("x")'`) === "string");
-    check("pwsh 守卫：python -c 外层双引号无内层双引号放行", pwshCall(`python -c "import sys; print(sys.version)"`) === undefined);
-    check("pwsh 守卫：python 跑脚本文件放行", pwshCall("python tests/run.py") === undefined);
-    check("pwsh 守卫：python -m 模块放行", pwshCall("python -m pip install x") === undefined);
+    check("删除确认：A 首次警告", typeof agentA("Remove-Item .\\y -Force") === "string");
+    check("删除确认：A 二次放行", agentA("Remove-Item .\\y -Force") === undefined);
+    check("删除确认：B 的同一条仍要警告", typeof agentB("Remove-Item .\\y -Force") === "string");
 
-    // 2026-12-05（H-1）：反引号转义下一个字符且不改引号态——被转义的引号不结束字符串，
-    // 否则 `"a`"b"` 之后的 `>` 会被当成字符串内容而放行。
-    // 2026-12-08：`>` 退役后这条只剩「不误报」的意义——两句都放行。
-    check(
-      "pwsh 守卫：反引号转义的双引号不结束字符串（也不再拦 >）",
-      pwshCall('Write-Output "a`"b"; Get-Date > out.txt') === undefined,
-      String(pwshCall('Write-Output "a`"b"; Get-Date > out.txt')),
-    );
-    check("pwsh 守卫：反引号转义本身不误报", pwshCall('Write-Output "a`"b"') === undefined);
-    // 2026-12-05（M-4）：命令名/动词里可以插反引号，折回后必须仍被认出。
-    check("pwsh 守卫：反引号拆写的 Set-Content 放行", pwshCall("S`et-Content b.txt -Value 'x'") === undefined, String(pwshCall("S`et-Content b.txt -Value 'x'")));
-    check("pwsh 守卫：反引号拆写的 Remove-Item 首次警告", typeof pwshCall("R`emove-Item z.md") === "string");
-    // 2026-12-05（低1）：注释里的删除动词不是命令，不该触发确认闸。
-    check("pwsh 守卫：注释里的 Remove-Item 不触发确认闸", pwshCall("Get-Date # Remove-Item x.md") === undefined);
+    // 命令位置：只有语句首词/分隔符后的首词才算 shell；参数里出现放行。
+    check("pwsh 守卫：Get-Process pwsh 不是命令位置", call("Get-Process pwsh") === undefined);
+    check("pwsh 守卫：Write-Output \"pwsh\" 放行", call('Write-Output "pwsh"') === undefined);
+    check("pwsh 守卫：管道后的 pwsh 拒", typeof call('echo x | pwsh -c "Get-Date"') === "string");
+    check("pwsh 守卫：命令位置的 pwsh 一律拒", typeof call("pwsh -NoProfile -Command Get-Date") === "string");
+    check("pwsh 守卫：命令位置的 powershell 一律拒", typeof call("powershell -NoProfile -Command Get-Date") === "string");
+    check("pwsh 守卫：命令位置的 cmd.exe 拒", typeof call("cmd.exe /c dir") === "string");
+    check("pwsh 守卫：引号路径的 pwsh.exe 拒", typeof call('& "C:\\Program Files\\PowerShell\\7\\pwsh.exe"') === "string");
+    check("pwsh 守卫：参数位置的 -enc 不触发编码规则", call("Get-ChildItem -enc AAAA") === undefined);
+    check("pwsh 守卫：-Encoding 放行", call("Get-ChildItem -Encoding utf8") === undefined);
 
-    // 2026-12-08（批 0 / G2）：模块限定名删除——动词前是反斜杠，旧正则前缀类看不见。
-    check(
-      "pwsh 守卫：模块限定名 Remove-Item 首次警告",
-      typeof pwshCall("Microsoft.PowerShell.Management\\Remove-Item x.md") === "string",
-      String(pwshCall("Microsoft.PowerShell.Management\\Remove-Item x.md")),
-    );
-    check(
-      "pwsh 守卫：模块限定名的非删除命令放行",
-      pwshCall("Microsoft.PowerShell.Management\\Copy-Item a.md b.md") === undefined,
-    );
-    // G2 的反面：折末段只能发生在命令词上，含动词字样的**文件名参数**必须放行。
-    check(
-      "pwsh 守卫：含动词字样的文件名参数放行",
-      pwshCall("Copy-Item D:\\a\\remove-item-notes.md D:\\b\\") === undefined,
-      String(pwshCall("Copy-Item D:\\a\\remove-item-notes.md D:\\b\\")),
-    );
-    // 2026-12-08（批 0 / G3）：here-string 正文含奇数撇号，其后的删除仍必须可见。
+    const encoded = call("powershell -NoProfile -EncodedCommand ZQBjAGgAbwA=");
+    check("pwsh 守卫：-EncodedCommand 被拒", typeof encoded === "string" && encoded.includes("EncodedCommand"), String(encoded));
+    check("ps 通道：编码载荷被拒", typeof call("pwsh -e AAAA") === "string");
+    check("pwsh 守卫：-enc: 缩写被拒", typeof call("pwsh -enc:AAAA") === "string");
+
+    // eval 规则退役：这些形态现在都放行。
+    check("pwsh 守卫：node -e 双引号载荷放行（退役）", call('node -e \'console.log("x")\'') === undefined);
+    check("pwsh 守卫：node -p 放行（退役）", call('node -p \'a("b")\'') === undefined);
+    check("pwsh 守卫：python -c 放行（退役）", call('python -c \'print("x")\'') === undefined);
+    check("pwsh 守卫：解释器路径也放行（退役）", call('.\\node.exe -e \'a("b")\'') === undefined);
+
+    // 旧 lexer 语料：注释、here-string、模块限定名、文件名参数。
+    check("pwsh 守卫：注释里的 Remove-Item 不触发确认闸", call("Get-Date # Remove-Item x.md") === undefined);
     check(
       "pwsh 守卫：here-string 后的删除仍警告",
-      typeof pwshCall("$x = @'\nit's fine\n'@\nRemove-Item z.md") === "string",
-      String(pwshCall("$x = @'\nit's fine\n'@\nRemove-Item z.md")),
+      typeof call("$x = @'\nit's fine\n'@\nRemove-Item z.md -Force") === "string",
     );
     check(
       "pwsh 守卫：here-string 正文里的动词不算命令",
-      pwshCall("$x = @'\nRemove-Item z.md\n'@\nGet-Date") === undefined,
-      String(pwshCall("$x = @'\nRemove-Item z.md\n'@\nGet-Date")),
+      call("$x = @'\nRemove-Item z.md\n'@\nGet-Date") === undefined,
     );
-    // 2026-12-08（批 0）：编码载荷不可见——新建的拒收规则（旧清单把它误记成既有闸）。
+    // GW-1：可展开 here-string（@"）正文的 $() 会执行；普通正文与 @' 正文不执行。
+    const expandable = call('$x = @"\n$(Remove-Item .\\hs-1 -Force)\n"@\nGet-Date');
     check(
-      "pwsh 守卫：-EncodedCommand 被拒",
-      typeof pwshCall("pwsh -NoProfile -EncodedCommand ZQBjAGgAbwA=") === "string",
-      String(pwshCall("pwsh -NoProfile -EncodedCommand ZQBjAGgAbwA=")),
+      "pwsh 守卫：可展开 here-string 正文的 $() 会执行",
+      typeof expandable === "string" && expandable.includes("hs-1"),
+      String(expandable),
     );
     check(
-      "pwsh 守卫：嵌套 shell 不带编码放行",
-      pwshCall("pwsh -NoProfile -Command Get-Date") === undefined,
-      String(pwshCall("pwsh -NoProfile -Command Get-Date")),
+      "pwsh 守卫：可展开 here-string 的普通正文不算命令",
+      call('$x = @"\nRemove-Item .\\hs-2 -Force\n"@\nGet-Date') === undefined,
+    );
+    check(
+      "pwsh 守卫：单引号 here-string 正文的 $() 不执行",
+      call(`$x = @'\n$(Remove-Item .\\hs-3 -Force)\n'@\nGet-Date`) === undefined,
+    );
+    check(
+      "pwsh 守卫：单引号 here-string 正文含奇数撇号时 $() 仍不执行",
+      call(`$x = @'\nit's $(Remove-Item .\\hs-4 -Force)\n'@\nGet-Date`) === undefined,
+    );
+    // GW-3（2026-12-10 审计遗留）：here-string 结束对象是 {before,end}（没有 bodyStart），
+    // 起点对象才是 {quote,bodyStart}。拿错对象 = slice 到文本末尾，后文被内联进同一条语句，
+    // 无害命令会多出一次确认。这里钉语句形状：正文（含撇号）之后的命令必须是独立语句。
+    const hsLex = lex(`$x = @'\nit's fine\n'@\nGet-Date`);
+    check(
+      "pwsh 守卫：@' 正文含撇号时不把后文内联（无害命令只确认一次）",
+      hsLex.statements.length === 2 && !hsLex.statements[0].includes("Get-Date"),
+      JSON.stringify(hsLex.statements),
+    );
+    const hsGate = createPwshGuard({ resolveDir: () => "C:\\ws" });
+    const hsCall = (command) => hsGate({ name: "ps", arguments: { command } });
+    const hsCommand = `$x = @'\nit's fine\n'@\nRemove-Item .\\z.md -Force`;
+    const hsFirst = hsCall(hsCommand);
+    const hsSecond = hsCall(hsCommand);
+    check(
+      "pwsh 守卫：here-string 后的删除只确认一次（第二次放行）",
+      typeof hsFirst === "string" && hsFirst.includes("z.md") && hsSecond === undefined,
+      JSON.stringify({ first: hsFirst?.split("\n").slice(0, 1)[0] ?? null, second: hsSecond ?? null }),
+    );
+    // GW-4：PS7 接受词中引号；折末段前剥掉全部引号才能认出删除动词。
+    check("pwsh 守卫：词中引号删除仍警告", typeof call('Rem"ove-Item" .\\q -Force') === "string");
+    check(
+      "pwsh 守卫：模块限定名删除仍警告",
+      typeof call("Microsoft.PowerShell.Management\\Remove-Item x.md -Force") === "string",
+    );
+    check(
+      "pwsh 守卫：含动词字样的文件名参数放行",
+      call("Copy-Item D:\\a\\remove-item-notes.md D:\\b\\") === undefined,
+    );
+    check("pwsh 守卫：& 引号名删除仍警告", typeof call("& 'Remove-Item' a.md -Force") === "string");
+    check("pwsh 守卫：%{Remove-Item} 仍警告", typeof call("%{Remove-Item q.md -Force}") === "string");
+    check("pwsh 守卫：反引号拆写删除仍警告", typeof call("R`emove-Item z.md -Force") === "string");
+    check("pwsh 守卫：赋值位置 Get-Content 放行", call("$c = Get-Content a.md") === undefined);
+    check("pwsh 守卫：[IO.File] 放行（生僻实现不拦）", call("[IO.File]::Delete('a')") === undefined);
+    check("pwsh 守卫：robocopy /MIR 放行（生僻实现不拦）", call("robocopy a b /MIR") === undefined);
+    // GW-5（2026-12-10）：动词表收在 pwsh-guard 内部，对外只经 isMutationVerb 判断。
+    // 钉行为而不是表：折末段、剥引号后整词比较（文件名参数里含动词字样不算）。
+    const verbSamples = ["Remove-Item", "Microsoft.PowerShell.Management\\Remove-Item", "\"Remove-Item\"", "Get-ChildItem", "remove-item-notes.md"];
+    check(
+      "pwsh 守卫：isMutationVerb 按折末段剥引号整词判",
+      JSON.stringify(verbSamples.map((word) => isMutationVerb(word))) === JSON.stringify([true, true, true, false, false]),
+      JSON.stringify(verbSamples.map((word) => [word, isMutationVerb(word)])),
+    );
+
+    // ---- 变异守卫：手跑 tests/mutate-check.mjs 的二次确认 ----
+    const mutationGuard = createMutationGuard({ resolveDir: (execution) => execution?.dir ?? "" });
+    const mutation = (command, workdir = "C:\\ws") =>
+      mutationGuard({ name: "ps", arguments: { command }, dir: workdir });
+
+    const allFirst = mutation("node tests/mutate-check.mjs --all");
+    check("变异守卫：手跑 --all 首次警告", typeof allFirst === "string", String(allFirst));
+    check(
+      "变异守卫：首拒文案给默认路径与重发方式",
+      typeof allFirst === "string" &&
+        allFirst.includes("变异被拦了一次") &&
+        allFirst.includes("node gate.mjs") &&
+        allFirst.includes("原样再发一次") &&
+        allFirst.includes("5 分钟内有效") &&
+        allFirst.includes("不是禁止"),
+      String(allFirst),
+    );
+    check("变异守卫：同键 5 分钟内重发放行", mutation("node tests/mutate-check.mjs --all") === undefined);
+    mutationGuard.settle(
+      { name: "ps", arguments: { command: "node tests/mutate-check.mjs --all" }, dir: "C:\\ws" },
+      true,
+    );
+    check("变异守卫：成功后票被删（再发重新首拒）", typeof mutation("node tests/mutate-check.mjs --all") === "string");
+    check("变异守卫：删票后的第二次仍放行", mutation("node tests/mutate-check.mjs --all") === undefined);
+
+    // 失败退回 pending：settle(false) 之后窗口内重发不再警告（与 pwsh/reload 同一套结算语义）。
+    check(
+      "变异守卫：--changed 首次警告",
+      typeof mutation("node tests/mutate-check.mjs --changed=lib/x.mjs") === "string",
+    );
+    check("变异守卫：--changed 重发放行", mutation("node tests/mutate-check.mjs --changed=lib/x.mjs") === undefined);
+    mutationGuard.settle(
+      { name: "ps", arguments: { command: "node tests/mutate-check.mjs --changed=lib/x.mjs" }, dir: "C:\\ws" },
+      false,
+    );
+    check(
+      "变异守卫：失败不清票（退回 pending，重发直接放行）",
+      mutation("node tests/mutate-check.mjs --changed=lib/x.mjs") === undefined,
+    );
+
+    // 不拦：gate 任何参数、--check（纯锚点校验）、参数位置的同名文件。
+    const exemptGuard = createMutationGuard({ resolveDir: () => "C:\\ws" });
+    const exempt = (command) => exemptGuard({ name: "ps", arguments: { command } });
+    check("变异守卫：node gate.mjs 放行", exempt("node gate.mjs") === undefined);
+    check("变异守卫：node gate.mjs --mutation 放行", exempt("node gate.mjs --mutation") === undefined);
+    check("变异守卫：node gate.mjs --changed=… 也放行", exempt("node gate.mjs --changed=lib/x.mjs") === undefined);
+    check("变异守卫：--check 直接放行", exempt("node tests/mutate-check.mjs --check") === undefined);
+    check(
+      "变异守卫：--check 带其它参数也放行",
+      exempt("node tests/mutate-check.mjs --check --baseline=gate.txt") === undefined,
+    );
+    check("变异守卫：参数位置的文件名不是调用", exempt("Get-Content tests/mutate-check.mjs") === undefined);
+    check("变异守卫：node -e 载荷不算脚本", exempt('node -e "console.log(1)"') === undefined);
+    check("变异守卫：别的工具调用放行", exemptGuard({ name: "read", arguments: { file_path: "a" } }) === undefined);
+    check(
+      "变异守卫：非 shell 名字不处理",
+      exemptGuard({ name: "something-else", arguments: { command: "node tests/mutate-check.mjs --all" } }) === undefined,
+    );
+
+    // 命令位置的各种写法都拦（引号、反斜杠、node.exe、; 与 | 之后）。
+    const formGuard = createMutationGuard({ resolveDir: (execution) => execution?.dir ?? "" });
+    const form = (command) => formGuard({ name: "ps", arguments: { command }, dir: "C:\\ws" });
+    const forms = [
+      ["反斜杠路径", "node .\\tests\\mutate-check.mjs --all"],
+      ["引号路径", 'node "tests/mutate-check.mjs" --all'],
+      ["node.exe", "node.exe tests/mutate-check.mjs --all"],
+      ["node 带选项", "node --experimental-modules tests/mutate-check.mjs --all"],
+      ["分号后的语句", "Get-Date; node tests/mutate-check.mjs --all"],
+      ["管道后的命令", "echo x | node tests/mutate-check.mjs --all"],
+      ["--resume 形态", "node tests/mutate-check.mjs --resume=report.json"],
+    ];
+    for (const [label, command] of forms) {
+      const reason = form(command);
+      check(`变异守卫：${label}首次警告`, typeof reason === "string", String(reason));
+    }
+
+    // 票键 = session + 解析后的目录 + 命令：同文不同 workdir 必须再警告一次。
+    const mutationTicketGuard = createMutationGuard({ resolveDir: (execution) => execution?.dir ?? "" });
+    const mutationTicket = (workdir) =>
+      mutationTicketGuard({ name: "ps", arguments: { command: "node tests/mutate-check.mjs --all" }, dir: workdir });
+    check("变异确认：目录 A 首次警告", typeof mutationTicket("C:\\A") === "string");
+    check("变异确认：同文不同 workdir 再警告", typeof mutationTicket("C:\\B") === "string");
+    check("变异确认：同目录同文第二次放行", mutationTicket("C:\\A") === undefined);
+    mutationTicketGuard.settle({ name: "ps", arguments: { command: "node tests/mutate-check.mjs --all" }, dir: "C:\\A" }, true);
+    check("变异确认：settle 后同文重来再警告", typeof mutationTicket("C:\\A") === "string");
+
+    const mutationAgentGuard = createMutationGuard({ resolveDir: () => "C:\\ws" });
+    const mutationAsAgent = (agentId) =>
+      mutationAgentGuard({ name: "ps", arguments: { command: "node tests/mutate-check.mjs --all" }, agent: { id: agentId } });
+    check("变异确认：A 首次警告", typeof mutationAsAgent("agent-a") === "string");
+    check("变异确认：A 二次放行", mutationAsAgent("agent-a") === undefined);
+    check("变异确认：B 的同一条仍要警告", typeof mutationAsAgent("agent-b") === "string");
+
+    // ps 的名字 + 参数形状判据（三处守卫共用同一张 shell 集合）。
+    check("shell 集合含 pwsh 与 ps", shellToolNames().includes("pwsh") && shellToolNames().includes("ps"), shellToolNames().join(","));
+    check(
+      "isShellCall 只认集合内的名字",
+      isShellCall({ name: "something-else", arguments: { command: "echo hi" } }) === false &&
+        isShellCall({ name: "ps", arguments: { command: "echo hi" } }) === true,
+    );
+    check(
+      "形状像 shell 但名字不在集合里：不处理",
+      guard({ name: "something-else", arguments: { command: "Remove-Item keep.md -Force" } }) === undefined,
+    );
+    check(
+      "名字在集合里但参数形状不对：不处理",
+      guard({ name: "pwsh", arguments: { file_path: "a.md" } }) === undefined,
     );
 
     // 变异飞行锁（2026-12-02）：活 pid 的锁算「在跑」；pid 死了 / 超过 2 小时 / 坏 JSON 都不挡。
-    // 它挡的是「变异跑到一半改源码」——那次全表作废重跑，就是靠记性没守住。
     const lockDir = mkdtempSync(join(tmpdir(), "memory-lock-"));
     try {
       check("没有锁：不在跑", mutationInFlight(lockDir).active === false, "");
@@ -237,7 +365,6 @@ export async function run() {
       );
       check("超过 2 小时的锁不挡", mutationInFlight(lockDir).active === false, "");
       writeFileSync(lockPathOf(lockDir), "{ 坏\n", "utf8");
-      // D-4（2026-12-05）：坏锁不再当「没在跑」——半写/手改的锁正是失效窗口。
       check("坏锁按在跑处理", mutationInFlight(lockDir).active === true, JSON.stringify(mutationInFlight(lockDir)));
       const old = new Date(Date.now() - 3 * 60 * 60 * 1000);
       utimesSync(lockPathOf(lockDir), old, old);
@@ -247,7 +374,6 @@ export async function run() {
     }
 
     // 变异条目在编辑中消失是静默的（2026-12-02：M516 被一次插入覆盖掉，锁的陈旧判定从此没被钉）。
-    // 只钉少数「安全相关」的文件，不要求所有文件都有变异——那条路 38 个文件都走不通。
     const tableSrc = readFileSync(join(PLUGIN, "tests", "mutate-check.mjs"), "utf8");
     const required = ["organs/ledger.mjs", "lib/write-guard.mjs", "lib/mutation-lock.mjs", "lib/reload-guard.mjs"];
     const missingMutants = required.filter((file) => !tableSrc.includes(`"file":"${file}"`));
@@ -257,14 +383,8 @@ export async function run() {
     const pm = createPluginManagerGuard();
     const pmCall = (arguments_) => pm({ name: "plugin_manager", arguments: arguments_ });
     check("插件管理守卫：set_plugin 被拒", typeof pmCall({ action: "set_plugin", target: "include:memory-graph", enabled: false }) === "string");
-    check(
-      "插件管理守卫：话术说明是策略",
-      (pmCall({ action: "set_plugin" }) ?? "").includes("策略"),
-    );
-    check(
-      "插件管理守卫：话术给出重载办法",
-      (pmCall({ action: "set_plugin" }) ?? "").includes("触发 HMR 重组合"),
-    );
+    check("插件管理守卫：话术说明是策略", (pmCall({ action: "set_plugin" }) ?? "").includes("策略"));
+    check("插件管理守卫：话术给出重载办法", (pmCall({ action: "set_plugin" }) ?? "").includes("触发 HMR 重组合"));
     check("插件管理守卫：install_bundle 被拒", typeof pmCall({ action: "install_bundle", target: "x" }) === "string");
     check("插件管理守卫：set_bundle 被拒", typeof pmCall({ action: "set_bundle", target: "x", enabled: false }) === "string");
     check("插件管理守卫：list_plugins 放行", pmCall({ action: "list_plugins" }) === undefined);
@@ -334,6 +454,36 @@ export async function run() {
     check("守卫参数：坏 JSON 视为无效", parseArgs("{bad") === undefined, "");
     check("守卫参数：null/数字视为无效", parseArgs(null) === undefined && parseArgs(3) === undefined, "");
     check("diffCount 数差异", diffCount({ a: "1" }, { a: "2", b: "3" }) === 2, "");
+
+    // 2026-12-10（E-01 / 批 5.5）：票键三函数与语句切词各只有一份实现，且都在 lib/ticket-dir.mjs。
+    // 红例：把 `function ticketDirOf(execution){…}` 抄回 mutation-guard.mjs（哪怕不调用）→ 计数 2；
+    // 删掉 export → 红。不扫「名字出现次数」：import 行本身含名字，那是恒红（判据范围太大）。
+    const ticketNames = ["rawWorkdirOf", "resolvedDirOf", "ticketDirOf", "commandWords"];
+    const libSources = readdirSync(join(PLUGIN, "lib"))
+      .filter((name) => name.endsWith(".mjs"))
+      .map((name) => ({ name, src: readFileSync(join(PLUGIN, "lib", name), "utf8") }));
+    const ticketDirSource = libSources.find((item) => item.name === "ticket-dir.mjs")?.src ?? "";
+    for (const name of ticketNames) {
+      const defs = new RegExp(`^(?:export\\s+)?function\\s+${name}\\(`, "m");
+      const hits = libSources.filter((item) => defs.test(item.src)).map((item) => item.name);
+      check(
+        `E-01 ${name} 只有一份实现（lib/ticket-dir.mjs）`,
+        hits.length === 1 &&
+          hits[0] === "ticket-dir.mjs" &&
+          new RegExp(`export\\s+function\\s+${name}\\(`).test(ticketDirSource),
+        hits.join(",") || "0 处",
+      );
+    }
+    const mutationGuardSource = libSources.find((item) => item.name === "mutation-guard.mjs")?.src ?? "";
+    const pwshGuardSource = libSources.find((item) => item.name === "pwsh-guard.mjs")?.src ?? "";
+    check(
+      "E-01 两守卫从 ticket-dir 取名",
+      mutationGuardSource.includes('from "./ticket-dir.mjs"') &&
+        ["commandWords", "ticketDirOf"].every((name) => mutationGuardSource.includes(name)) &&
+        pwshGuardSource.includes('from "./ticket-dir.mjs"') &&
+        ticketNames.every((name) => pwshGuardSource.includes(name)),
+      "",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

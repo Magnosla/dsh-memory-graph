@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLedger } from "../../organs/ledger.mjs";
+import { countDangling } from "../../lib/graph-check.mjs";
 import { parseGraph, serializeGraph } from "../../lib/graph-file.mjs";
 import { writeTextAtomicChecked } from "../../lib/atomic.mjs";
 
@@ -142,7 +143,7 @@ async function testStoreCore() {
     // 2026-12-04：这条断言必须紧跟 test op——M3 变异会把 held 也归档，后面 link 撞上
     // 「目标已归档」直接在套件里崩掉，断言名就永远进不了失败列表（全量变异抓出来的）。
     check("broken 的教训直接归档", ledger.get(testId("m_broken"))?.status === "archived");
-    await ledger.append({ t: "areaDef", id: "临时区", layer: "special", desc: "x" });
+    await ledger.append({ t: "areaDef", id: "临时区", recallable: false, desc: "x" });
     await ledger.append({ t: "area", id: testId("m_b"), area: ["临时区"] });
     await ledger.append({ t: "link", from: testId("m_b"), to: testId("m_lesson"), type: "related_to", note: "凭什么" });
     await ledger.append({ t: "link", from: testId("m_b"), to: testId("m_lesson"), type: "related_to" });
@@ -177,8 +178,8 @@ async function testStoreCore() {
     );
     check("area 事件整组覆盖", JSON.stringify(ledger.get(testId("m_b"))?.area) === JSON.stringify(["临时区"]));
     await ledger.append({ t: "areaUndef", id: "临时区" });
-    const areaState = ledger.areaState();
-    check("areaUndef 后区被移除", !areaState.defs.has("临时区") && areaState.removed.has("临时区"));
+    const areaNode = [...ledger.values()].find((node) => node.kind === "area" && node.key === "临时区");
+    check("areaUndef 后区定义归档（不再是独立区表）", areaNode?.status === "archived", JSON.stringify(areaNode?.status ?? null));
 
     // 计数只进内存，flush 才落盘
     check("bump 命中节点", ledger.bump(testId("m_b"), "cite") === true);
@@ -628,13 +629,16 @@ async function testReplayRechecksLinkTarget() {
 async function testOwnerRefusesSecondWriter() {
   // 2026-12-04（审计·批 3）：两个 DSH 会话写同一个 data 目录时，sha 校验挡不住双写窗口；
   // 活着的写者是别人时，本实例必须显式拒绝，而不是默默写。
+  // 2026-12-10：判活改成 pid——心跳停了 9 分钟（实测被挡的那个场景）也必须立刻拒；
+  // 不能等「10 分钟窗口」过期就接管，那会把活着的写者当死写者。
   const root = freshRoot("owner-busy");
   try {
     const ledger = createLedger({ graphPath: join(root, "graph.json"), now: () => TS, isAlive: () => true });
     ledger.load();
+    const nineMinutesAgo = new Date(Date.parse(TS) - 9 * 60 * 1000).toISOString();
     writeFileSync(
       join(root, "graph.owner"),
-      `${JSON.stringify({ pid: 4242, token: "other-session", startedAt: TS })}\n`,
+      `${JSON.stringify({ pid: 4242, token: "other-session", startedAt: nineMinutesAgo })}\n`,
       "utf8",
     );
     let message = "";
@@ -643,15 +647,34 @@ async function testOwnerRefusesSecondWriter() {
     } catch (error) {
       message = String(error?.message ?? error);
     }
-    check("另一个活写者持有写权时拒绝写入", message.includes("另一个 DSH 会话"), message);
+    check("活写者心跳 9 分钟没刷新也立刻拒（不白等窗口）", message.includes("另一个 DSH 会话"), message);
+    check("拒绝话术点名 pid 与持有写权", message.includes("pid 4242") && message.includes("持有"), message);
     check("被拒时图里没有新节点", ledger.get(testId("m_blocked")) === undefined);
+
+    // 心跳新鲜时同样拒：判活只看 pid，不看心跳。
+    writeFileSync(
+      join(root, "graph.owner"),
+      `${JSON.stringify({ pid: 4242, token: "other-session", startedAt: TS })}\n`,
+      "utf8",
+    );
+    let freshMessage = "";
+    try {
+      await appendWrite(ledger, node(testId("m_blocked_fresh")));
+    } catch (error) {
+      freshMessage = String(error?.message ?? error);
+    }
+    check("活写者心跳新鲜时同样拒", freshMessage.includes("另一个 DSH 会话"), freshMessage);
+    check(
+      "被拒时没有偷偷改写 owner",
+      JSON.parse(readFileSync(join(root, "graph.owner"), "utf8")).token === "other-session",
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
 async function testOwnerTakeoverWhenWriterDead() {
-  // 崩溃的写者不该把库永久锁死：pid 已死 → 后来者接管（并重载磁盘状态再写）。
+  // 崩溃的写者不该把库永久锁死：pid 已死 → 立刻接管（2026-12-10 起不再等心跳窗口），并重载磁盘状态再写。
   const root = freshRoot("owner-takeover");
   try {
     const ledger = createLedger({ graphPath: join(root, "graph.json"), now: () => TS, isAlive: () => false });
@@ -671,7 +694,8 @@ async function testOwnerTakeoverWhenWriterDead() {
 }
 
 async function testOwnerTakeoverWhenWriterStale() {
-  // 2026-12-05（M-2）：活 pid 不等于活的写者——挂起/崩溃边缘的会话会一直占着写权（两小时上限）。
+  // 2026-12-10：心跳退成辅助——pid 活着时，只有心跳超过 24 小时才按「写者可能卡死 / pid 被复用」接管。
+  // 所以 3 小时不写（过去会被当死写者）现在必须拒，25 小时才接管。这两条一起钉住阈值。
   const root = freshRoot("owner-stale");
   try {
     const ledger = createLedger({ graphPath: join(root, "graph.json"), now: () => TS, isAlive: () => true });
@@ -682,10 +706,24 @@ async function testOwnerTakeoverWhenWriterStale() {
       `${JSON.stringify({ pid: 4242, token: "old-session", startedAt: threeHoursAgo })}\n`,
       "utf8",
     );
+    let withinMessage = "";
+    try {
+      await appendWrite(ledger, node(testId("m_blocked_stale")));
+    } catch (error) {
+      withinMessage = String(error?.message ?? error);
+    }
+    check("活 pid 心跳 3 小时（未超长）仍然拒", withinMessage.includes("另一个 DSH 会话"), withinMessage);
+
+    const overStuck = new Date(Date.parse(TS) - 25 * 60 * 60 * 1000).toISOString();
+    writeFileSync(
+      join(root, "graph.owner"),
+      `${JSON.stringify({ pid: 4242, token: "old-session", startedAt: overStuck })}\n`,
+      "utf8",
+    );
     await appendWrite(ledger, node(testId("m_after_stale")));
     const owner = JSON.parse(readFileSync(join(root, "graph.owner"), "utf8"));
-    check("活但过期的写权被接管", owner.pid === process.pid && owner.token !== "old-session", JSON.stringify(owner));
-    check("过期写权接管后写入落盘", ledger.get(testId("m_after_stale")) !== undefined);
+    check("活 pid 心跳超 24 小时按卡死接管", owner.pid === process.pid && owner.token !== "old-session", JSON.stringify(owner));
+    check("卡死接管后写入落盘", ledger.get(testId("m_after_stale")) !== undefined);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -790,6 +828,53 @@ async function testShapeGuards() {
   }
 }
 
+async function testAreaOpBrand() {
+  // EN-7（2026-12-10）：器官层是 migrate / CLI 的侧门，area/areaDef op 不许绕过品牌函数原样落盘。
+  const root = freshRoot("area-brand");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    await appendWrite(ledger, node(testId("m_brand"), { key: "品牌测试" }));
+    let areaError = "";
+    try {
+      await ledger.append({ t: "area", id: testId("m_brand"), area: ["a\nb"] });
+    } catch (error) {
+      areaError = String(error?.message ?? error);
+    }
+    check("器官层 area 事件拒控制字符区名", /控制字符/.test(areaError), areaError || "没有报错");
+    await ledger.append({ t: "area", id: testId("m_brand"), area: [" 临时区 "] });
+    check(
+      "器官层 area 事件走品牌归一（trim）",
+      JSON.stringify(ledger.get(testId("m_brand"))?.area) === JSON.stringify(["临时区"]),
+      JSON.stringify(ledger.get(testId("m_brand"))?.area),
+    );
+
+    let defError = "";
+    try {
+      await ledger.append({ t: "areaDef", id: "品牌区甲", recallable: false, desc: "长".repeat(41) });
+    } catch (error) {
+      defError = String(error?.message ?? error);
+    }
+    check("器官层 areaDef 的 desc 超长被拒", defError.includes("40"), defError || "没有报错");
+    await ledger.append({ t: "areaDef", id: "品牌区甲", recallable: false, desc: "合法的说明" });
+    const areaNode = [...ledger.values()].find((item) => item.kind === "area" && item.key === "品牌区甲");
+    check("器官层 areaDef 的 desc 正常落盘", areaNode?.desc === "合法的说明", String(areaNode?.desc));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 2026-12-10（E-15 / 批 5.5）：悬空计数只有一份实现（lib/graph-check.mjs），ledger 与 migrate 都调它。
+// 红例：把 `nodes.has` 改成 `nodes.size > 0` → 两个计数都变 0；空 `to` 必须算悬空（旧口径同此）。
+function testCountDangling() {
+  const nodes = new Map([
+    ["a", { id: "a", edges: [{ to: "b" }, { to: "missing" }, {}], replaces: "nope" }],
+    ["b", { id: "b" }],
+  ]);
+  const counts = countDangling(nodes);
+  check("E-15 countDangling 语义", counts.danglingEdges === 2 && counts.danglingReplaces === 1, JSON.stringify(counts));
+}
+
 export const covers = ["organs/ledger.mjs", "lib/graph-file.mjs", "lib/model.mjs", "lib/atomic.mjs"];
 
 export async function run() {
@@ -798,6 +883,7 @@ export async function run() {
     ["testStatusKeyCollision", testStatusKeyCollision],
     ["testWriteKeyCollision", testWriteKeyCollision],
     ["testRetitleKeyLimit", testRetitleKeyLimit],
+    ["testAreaOpBrand", testAreaOpBrand],
     ["testBadFieldsNormalized", testBadFieldsNormalized],
     ["testMissingFieldsRender", testMissingFieldsRender],
     ["testLoadRetry", testLoadRetry],
@@ -815,5 +901,6 @@ export async function run() {
     ["testLoadUsesOneRead", testLoadUsesOneRead],
     ["testCounterFlushOwnership", testCounterFlushOwnership],
     ["testShapeGuards", testShapeGuards],
+    ["testCountDangling", testCountDangling],
   ]);
 }

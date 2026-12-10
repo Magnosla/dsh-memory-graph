@@ -19,8 +19,9 @@ import { readText } from "./text-io.mjs";
 import { GATED_DIRS } from "./layers.mjs";
 import { posixPath } from "./guard-path.mjs";
 import { sanitize } from "./policy-scan.mjs";
+import { entryFileNames } from "./paths.mjs";
 
-export const ENTRY_FILES = new Set(["index.js", "client.js"]);
+// 2026-12-10（P6）：不再导出 ENTRY_FILES——入口集合按需从 paths.entryFileNames() 现取。
 
 const RESERVED_NAMES = new Set(["default"]);
 
@@ -146,7 +147,7 @@ export function computeAffected({
   oldSources,
   newSources,
   entrySurfaceChanged = true,
-  entryFiles = ENTRY_FILES,
+  entryFiles = new Set(entryFileNames()),
   oldSourcesKnown = true,
 }) {
   const all = [...graph.keys()];

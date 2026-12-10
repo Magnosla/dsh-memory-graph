@@ -2,7 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check, PLUGIN } from "../harness.mjs";
+import { check, checkHas, PLUGIN } from "../harness.mjs";
 import { MEMORY_DIR } from "../../lib/paths.mjs";
 import { isUnder } from "../../lib/guard-path.mjs";
 import { mutationInFlight as mutationLockInFlight } from "../../lib/mutation-lock.mjs";
@@ -96,7 +96,8 @@ export async function run() {
     graphWrite ?? "",
   );
 
-  // 相对路径：按工作区根（pluginDir/../..）解析。2026-11-21 前相对读整条被跳过，相对读 → 绝对写被误拒。
+  // 相对路径：按宿主给的工作区根（WS）解析。2026-11-21 前相对读整条被跳过，相对读 → 绝对写被误拒。
+  // 2026-12-09（HS-6）：基准不再由插件树推，只来自宿主服务（本套件用 WS 显式给）。
   files.set("C:\\ws\\a.md", { text: "第一行\n第二行\n", mtimeMs: 100, size: 20 });
   files.set("C:\\ws\\b.md", { text: "第一行\n第二行\n第三行\n", mtimeMs: 100, size: 30 });
   const relDir = "C:\\ws\\_AI协作区\\记忆系统\\plugin";
@@ -129,6 +130,35 @@ export async function run() {
     "大小写不同的写法认成同一份",
     process.platform !== "win32" ||
       caseGuard({ name: "write", arguments: { file_path: "C:\\ws\\a.md" } }) === undefined,
+  );
+
+  // 2026-12-09（HS-6）：工作区根每回现取（取值函数）；服务缺失时 fail-closed，不猜树、不用 cwd。
+  let liveRoot = "C:\\ws";
+  const lazyGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 3, workspaceRoot: () => liveRoot, graphPath: GRAPH });
+  const beforeSwap = String(lazyGuard({ name: "write", arguments: { file_path: "live.md" } }) ?? "");
+  liveRoot = "D:\\ws2";
+  const afterSwap = String(lazyGuard({ name: "write", arguments: { file_path: "live.md" } }) ?? "");
+  check(
+    "工作区根惰性取：两次调用各按当时的服务值解析",
+    beforeSwap.includes("C:\\ws\\live.md") && afterSwap.includes("D:\\ws2\\live.md"),
+    `${beforeSwap || "(空)"} | ${afterSwap || "(空)"}`,
+  );
+
+  const missingGuard = createWriteGuard({ exists: () => true, stat: anyStat, lines: () => 1, workspaceRoot: () => "", graphPath: GRAPH });
+  const missingWrite = missingGuard({ name: "write", arguments: { file_path: "rel.md" } });
+  checkHas("服务缺失：相对写被拒，文案含原因/修法/未执行", missingWrite, [
+    "工作区根不可用（原因",
+    "修法",
+    "本次未执行",
+  ]);
+  check("服务缺失：不退回三层推断", !String(missingWrite).includes("三层"), String(missingWrite));
+  const missingEdit = missingGuard({ name: "edit", arguments: { file_path: "rel.md", old_string: "a", new_string: "b" } });
+  checkHas("服务缺失：相对 edit 同样被拒（三要素）", missingEdit, ["工作区根不可用（原因", "修法", "本次未执行"]);
+  const absoluteWrite = missingGuard({ name: "write", arguments: { file_path: "C:\\x\\abs.md" } });
+  check(
+    "服务缺失：绝对路径不需要基准，不误报工作区根",
+    !String(absoluteWrite).includes("工作区根不可用"),
+    String(absoluteWrite),
   );
 
   // B 级（宿主生成物 / 包管理器状态）：edit 与 write 必须同判。

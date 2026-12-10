@@ -125,17 +125,19 @@ const MUTATIONS = [
   },
   {
     name: "M18 list 忽略 --limit",
-    old: `  const take = Math.max(1, windowArg("--limit") ?? Infinity);
+    old: `  const { skip, take } = windowArgs();
   const rows = [...idx.rows].sort((a, b) => stamp(b.ts) - stamp(a.ts)).slice(skip, skip + take);`,
-    neu: `  const take = Infinity;
+    neu: `  const { skip } = windowArgs();
+  const take = Infinity;
   const rows = [...idx.rows].sort((a, b) => stamp(b.ts) - stamp(a.ts)).slice(skip, skip + take);`,
     expect: "list --limit 生效",
   },
   {
     name: "M19 unreviewed 默认截断 10",
-    old: `  const take = Math.max(1, windowArg("--limit") ?? Infinity);
+    old: `  const { skip, take } = windowArgs();
   // 未检查 = 正文里没有行首「重读 」。正文缺失的也算未检查——那正是要看见的东西。`,
-    neu: `  const take = Math.min(10, Math.max(1, windowArg("--limit") ?? Infinity));
+    neu: `  const { skip } = windowArgs();
+  const take = 10;
   // 未检查 = 正文里没有行首「重读 」。正文缺失的也算未检查——那正是要看见的东西。`,
     expect: "unreviewed 默认列全部（不截断 10）",
   },

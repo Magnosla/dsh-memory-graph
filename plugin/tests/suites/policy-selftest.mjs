@@ -1,18 +1,24 @@
 // 策略守卫：write 的路径黑名单、网络导入拒绝、参数清单与代码对账。
 // 这三条以前是手册 §8/§10 的"纪律"，能做成断言的就在这里做。
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { check } from "../harness.mjs";
+import { BODY_MAX } from "../../lib/limits.mjs";
 import { readText } from "../../lib/text-io.mjs";
 import { checkParams } from "../../lib/params-check.mjs";
 import { checkSwitches } from "../../lib/switch-check.mjs";
-import { checkAtomicWriters, findNetImports } from "../../lib/policy-scan.mjs";
+import { checkAtomicWriters, findNetImports, nakedFieldChecks, sanitize } from "../../lib/policy-scan.mjs";
+import { writeTextAtomic } from "../../lib/atomic.mjs";
+import { checkContracts } from "../contracts-check.mjs";
+import { OUTPUTS } from "../../lib/contracts.mjs";
 import { checkDocs, collectDocs, REVIEW_MAX_LINES } from "../../lib/doc-policy.mjs";
-import { checkRefs, collectCode } from "../../lib/doc-refs.mjs";
+import { checkRefs, collectCode, docIdentity, docNames, externalDocNames } from "../../lib/doc-refs.mjs";
 import { createDocGuard } from "../../lib/doc-guard.mjs";
+import { isChangelog } from "../../lib/paths.mjs";
 import { successionProblems, validateGraph } from "../../lib/graph-check.mjs";
 import { createWriteGuard } from "../../lib/write-guard.mjs";
 import { isUnder } from "../../lib/guard-path.mjs";
@@ -26,12 +32,14 @@ const GRAPH = join(PLUGIN, "..", "data", "memory", "graph.json");
 // 守卫必填工作区根：本套件多为绝对路径用例，统一用真实工作区根。
 const WS = join(PLUGIN, "..", "..", "..");
 
-export const covers = ["lib/write-guard.mjs", "profile-backup.mjs", "lib/reload.mjs", "reload.mjs", "lib/params-check.mjs", "lib/switch-check.mjs", "lib/policy-scan.mjs", "lib/doc-policy.mjs", "lib/doc-refs.mjs", "lib/doc-guard.mjs", "lib/graph-check.mjs", "lib/node-tables.mjs"];
+export const covers = ["lib/write-guard.mjs", "profile-backup.mjs", "lib/reload.mjs", "reload.mjs", "lib/params-check.mjs", "lib/switch-check.mjs", "lib/policy-scan.mjs", "lib/doc-policy.mjs", "lib/doc-refs.mjs", "lib/doc-guard.mjs", "lib/graph-check.mjs", "lib/node-tables.mjs", "lib/contracts.mjs", "lib/field-rules.mjs"];
 
 // 白名单：能拿到原子写原语的文件。新增一个就必须显式加进来——默认拒绝。
 const ATOMIC_WRITERS = new Set([
   "diary.mjs",
   "migrate.mjs",
+  // 2026-12-09：区表投影迁移（独立区表 → kind=area 节点）也要原子写图。
+  "migrate-areas.mjs",
   "sync-docs.mjs",
   "tables.mjs",
   "reload.mjs",
@@ -47,7 +55,37 @@ const ATOMIC_WRITERS = new Set([
   "organs/reload-monitor.mjs",
   "lib/doc-sync.mjs",
   "changelog.mjs",
+  // 2026-12-10（批 2 / M-02）：根提示整份替换改走 replaceText（PS-7 唯一入口），
+  // 于是 index.js 成了 atomic.mjs 的消费者。它不拼 fileSha、不直接调 writeTextAtomicChecked；
+  // 扫描面扩到根 *.js 后暴露，按本表约定显式登记（默认拒绝不变）。
+  "index.js",
+  // 2026-12-10：扫描面补上 immunity/ 后暴露的第一处未登记（此前这层根本没被扫过）。
+  // 它不是新写者：状态点文件（lock/marker/baseline）一直走 writeTextAtomicChecked，
+  // 半写的锁会被读端判成「坏锁＝可能在跑」（D-4）。按本表约定显式登记，默认拒绝不变。
+  "immunity/state.mjs",
 ]);
+
+// 归一调用的授权面（2026-12-10 判据 1）：NFKC 折叠与 trim+toLowerCase 各写一遍＝两个身份口径。
+// 判据不是「有没有出现归一」，是「出现在哪个文件」——授权面在 tests/normalize-lock.json。
+// 谁想新增第二处，先改表并写清为什么不能调生产者的那一个；表外的出现一律红。
+const NORMALIZE_PATTERNS = [
+  { id: "nfkc", re: /\.normalize\(\s*["']NFKC["']\s*\)/g },
+  { id: "trimLower", re: /\.trim\(\)\s*\.toLowerCase\(\)/g },
+];
+function normalizationProblems(entries, lock) {
+  const problems = [];
+  for (const { rel, src } of entries) {
+    // keepStrings：判据 `.normalize("NFKC")` 的参数就是字符串，剥掉就看不见了；注释仍被剥。
+    const code = sanitize(String(src), { keepStrings: true });
+    for (const { id, re } of NORMALIZE_PATTERNS) {
+      for (const hit of code.matchAll(re)) {
+        const allowed = Array.isArray(lock?.sites?.[rel]?.patterns) && lock.sites[rel].patterns.includes(id);
+        if (!allowed) problems.push(`${rel}:${code.slice(0, hit.index).split("\n").length} [${id}]`);
+      }
+    }
+  }
+  return problems;
+}
 
 function walk(dir, rel = "") {
   return readdirSync(rel === "" ? dir : join(dir, rel), { withFileTypes: true }).flatMap((entry) => {
@@ -301,14 +339,59 @@ export async function run() {
     findNetImports([{ rel: "g5.mjs", src: dynamicTemplate }]).length === 1,
     JSON.stringify(findNetImports([{ rel: "g5.mjs", src: dynamicTemplate }])),
   );
+  // 2026-12-10 审计：扫描面漏了 domains/ 与 immunity/——两层里的网络导入与原子写消费者
+  // 从来没被这两条规则看过，「当前树零命中」只对五层成立。补全后若真扫出问题，先停下来报告。
+  // 2026-12-10（批 2 / M-02）：根面原来只扫 *.mjs——index.js 与 client.js 从来没被这两条规则看过，
+  // `index.js:265` 的假凭据就是这样藏住的。面扩到根 *.js；不扩面则红例永远扫不到。
   const files = [
-    ...readdirSync(PLUGIN).filter((name) => name.endsWith(".mjs")),
-    ...["lib", "organs", "tools", "wire"].flatMap((dir) =>
+    ...readdirSync(PLUGIN).filter((name) => /\.(mjs|js)$/.test(name)),
+    ...["lib", "organs", "tools", "wire", "domains", "immunity"].flatMap((dir) =>
       walk(join(PLUGIN, dir)).map((rel) => `${dir}/${rel}`),
     ),
   ];
   const offenders = findNetImports(files.map((rel) => ({ rel, src: readText(join(PLUGIN, rel)) })));
   check("插件不导入网络模块", offenders.length === 0, offenders.slice(0, 5).join("；"));
+
+  // 2b. forbid 规则的合成红例（2026-12-10 审计）：只靠「当前树零命中」是安全剧场——
+  // 规则被删掉、正则被改坏，零命中照样成立。每条都构造一个坏输入，checkContracts 必须点出它：
+  // 判定用的是 lib/contracts.mjs 里真表的那一行，所以删/改 forbid 会让这里红，而不是静默。
+  // 与 static-guards 的分工：那边钉旧写法能否被抓（path.canon/key.normalized/write.text），
+  // 这里补审计点名的四处（含 checkAtomicWriters：它不经过 checkContracts）。
+  const syntheticSecondProducer = (id, source) =>
+    checkContracts({
+      outputs: { [id]: OUTPUTS[id] },
+      modules: [{ file: "lib/synthetic-second-producer.mjs", source }],
+    });
+  {
+    const badFileArg = syntheticSecondProducer("path.fileArg", "const rel = arguments.file_path;\n");
+    check(
+      "规则 path.fileArg 能抓住第二生产者（合成）",
+      badFileArg.some((item) => item.includes("自己推导 path.fileArg")),
+      badFileArg.join("；") || "坏输入没有被点出来",
+    );
+    const badScope = syntheticSecondProducer("scope.shape", "const re = /^project:\\S+$/;\n");
+    check(
+      "规则 scope.shape 能抓住第二生产者（合成）",
+      badScope.some((item) => item.includes("自己推导 scope.shape")),
+      badScope.join("；") || "坏输入没有被点出来",
+    );
+    const badDoc = syntheticSecondProducer("doc.owned", 'const ROOT_DOCS = ["手册.md"];\n');
+    check(
+      "规则 doc.owned 能抓住第二生产者（合成）",
+      badDoc.some((item) => item.includes("自己推导 doc.owned")),
+      badDoc.join("；") || "坏输入没有被点出来",
+    );
+    // 白名单外的原子写消费者：当前树绿只因为扫描面没盖到的地方没有写者——规则本身必须能红。
+    const smuggledWriter = [
+      { rel: "immunity/synthetic-writer.mjs", src: 'import { writeTextAtomic } from "../lib/atomic.mjs";\n' },
+    ];
+    const smuggled = checkAtomicWriters(smuggledWriter, ATOMIC_WRITERS);
+    check(
+      "规则 checkAtomicWriters 能抓住白名单外的写者（合成）",
+      smuggled.includes("immunity/synthetic-writer.mjs"),
+      JSON.stringify(smuggled) || "坏输入没有被点出来",
+    );
+  }
 
   // 3. 参数清单：真实插件必须对得上；合成的坏清单必须被点出来。
   check("params.json 的标识符都在代码里", checkParams(PLUGIN).length === 0, checkParams(PLUGIN).join("；"));
@@ -397,6 +480,80 @@ export async function run() {
   check("取代边的 revision 非法会被点出来", badRevision.some((p) => p.includes("revision")), badRevision.join("；"));
   const badKey = validateGraph({ version: 1, nodes: [{ id: "a", key: "  ", summary: "s", kind: "fact" }] });
   check("空 key 会被点出来", badKey.some((p) => p.includes("key 为空")), badKey.join("；"));
+  // EN-2（2026-12-10）：盘上 key 形状只判 active。历史不返工：archived / superseded 的旧 key
+  // 允许保留（导入/迁移带进超长 key 时，active 必须当次 retitle 或归档）。
+  const newlineKey = validateGraph({
+    version: 1,
+    nodes: [{ id: "a", key: "a\nb", summary: "s", kind: "fact", status: "active" }],
+  });
+  check("手改 active 的 key 含换行会被点出来", newlineKey.some((p) => p.includes("控制字符")), newlineKey.join("；"));
+  const overlongKey = validateGraph({
+    version: 1,
+    nodes: [{ id: "a", key: "长".repeat(41), summary: "s", kind: "fact", status: "active" }],
+  });
+  check(
+    "手改 active 的 key 超长会被点出来",
+    overlongKey.some((p) => p.includes("不能超过 40")),
+    overlongKey.join("；"),
+  );
+  const archivedLong = validateGraph({
+    version: 1,
+    nodes: [{ id: "a", key: "长".repeat(41), summary: "s", kind: "fact", status: "archived" }],
+  });
+  check(
+    "archived 的超长 key 不报（历史豁免）",
+    !archivedLong.some((p) => p.includes("不能超过 40")),
+    archivedLong.join("；"),
+  );
+  const supersededNewline = validateGraph({
+    version: 1,
+    nodes: [{ id: "a", key: "a\nb", summary: "s", kind: "fact", status: "superseded" }],
+  });
+  check(
+    "superseded 的控制字符 key 不报（历史豁免）",
+    !supersededNewline.some((p) => p.includes("控制字符")),
+    supersededNewline.join("；"),
+  );
+  // 2026-12-10：load 把缺 status 的节点按 active 收留（ledger.applySnapshot）；盘上校验若放过，
+  // 就是同一决定两处口径。缺省视作 active，key 形状照判。
+  const noStatusLong = validateGraph({
+    version: 1,
+    nodes: [{ id: "a", key: "长".repeat(41), summary: "s", kind: "fact" }],
+  });
+  check(
+    "删掉 status 的超长 key 会被点出来（缺省按 active）",
+    noStatusLong.some((p) => p.includes("不能超过 40")),
+    noStatusLong.join("；"),
+  );
+  // EN-5（2026-12-10）：scope 与 key/区名同档有上限（含 project: 前缀）；长度是域判据，盘上也要报。
+  const overlongScope = validateGraph({
+    version: 1,
+    nodes: [{ id: "a", key: "k", summary: "s", kind: "fact", status: "active", scope: `project:${"长".repeat(41)}` }],
+  });
+  check(
+    "手改 active 的 scope 超长会被点出来",
+    overlongScope.some((p) => p.includes("scope 不能超过") && p.includes("40") && p.includes("49")),
+    overlongScope.join("；"),
+  );
+  // EN-8（2026-12-10）：body 上限与写入口同一条判据；active 判、archived 豁免（历史不返工）。
+  const overlongBody = validateGraph({
+    version: 1,
+    nodes: [{ id: "a", key: "k", summary: "s", kind: "fact", status: "active", scope: "global", body: "长".repeat(BODY_MAX + 1) }],
+  });
+  check(
+    "手改 active 的 body 超长会被点出来",
+    overlongBody.some((p) => p.includes("body 不能超过") && p.includes(String(BODY_MAX + 1))),
+    overlongBody.join("；"),
+  );
+  const archivedLongBody = validateGraph({
+    version: 1,
+    nodes: [{ id: "a", key: "k", summary: "s", kind: "fact", status: "archived", scope: "global", body: "长".repeat(BODY_MAX + 1) }],
+  });
+  check(
+    "archived 的超长 body 不报（历史豁免）",
+    !archivedLongBody.some((p) => p.includes("body 不能超过")),
+    archivedLongBody.join("；"),
+  );
   const A = "m_00000000-0000-4000-8000-000000000001";
   const B = "m_00000000-0000-4000-8000-000000000002";
   const badId = validateGraph({ version: 1, nodes: [{ id: "a", key: "k", summary: "s", kind: "fact" }] });
@@ -421,6 +578,180 @@ export async function run() {
   const entries = files.map((rel) => ({ rel, src: readText(join(PLUGIN, rel)) }));
   const unexpected = checkAtomicWriters(entries, ATOMIC_WRITERS);
   check("原子写的消费者都在白名单里", unexpected.length === 0, unexpected.join("；"));
+
+  // 5a. 2026-12-10（PS-7）：同一语义只许一份实现——「派生文件整份替换」的唯一实现是 replaceText。
+  // 在调用点拼 `writeTextAtomicChecked(..., fileSha(path))` 等于拿同刻的 sha 和自己比（恒过），
+  // 不是代际校验；出现一处就是第二份实现。本次已合并 tables/immunity/reload-monitor/migrate/migrate-areas。
+  {
+    const fakeChecked = entries.flatMap(({ rel, src }) => {
+      const code = sanitize(String(src));
+      return [...code.matchAll(/writeTextAtomicChecked\((?:(?!;)[\s\S])*?fileSha\(/g)].map(
+        (hit) => `${rel}:${code.slice(0, hit.index).split("\n").length}`,
+      );
+    });
+    check(
+      "派生文件的整份替换只有 replaceText 一份实现（不许在调用点拼 fileSha 当凭据，PS-7）",
+      fakeChecked.length === 0,
+      fakeChecked.join("、"),
+    );
+    // 面：根 *.js 必须在扫描面里。不扩面时 index.js 的假凭据永远扫不到——这条钉的是面本身。
+    check(
+      "PS-7 扫描面含根 *.js（index.js / client.js）",
+      files.includes("index.js") && files.includes("client.js"),
+      files.filter((name) => name.endsWith(".js")).join("、") || "根面没有 .js",
+    );
+    // 判据自身要能抓住 .js 里的第二份写法（合成坏输入）。红例：fixture 写
+    // `writeTextAtomicChecked(p, t, fileSha(p))` 必须命中；只靠现场零命中是安全剧场。
+    const fakeJs = sanitize('writeTextAtomicChecked(p, t, fileSha(p));\n');
+    check(
+      "PS-7 能抓住 .js 里拼 fileSha（自检）",
+      /writeTextAtomicChecked\((?:(?!;)[\s\S])*?fileSha\(/.test(fakeJs),
+      "正则没看见合成坏输入",
+    );
+    // 反向（M-02）：index.js 剥注释后不得再出现 fileSha(。红例：把旧的
+    // `writeTextAtomicChecked(hintPath, text, fileSha(hintPath), { backup: false })` 写回去。
+    const indexCode = sanitize(readText(join(PLUGIN, "index.js")));
+    check(
+      "index.js 不再用 fileSha 作写凭据（M-02）",
+      !/\bfileSha\s*\(/.test(indexCode),
+      `index.js 仍出现 fileSha(：${(/.*fileSha\s*\(.*/.exec(indexCode)?.[0] ?? "").trim()}`,
+    );
+    check(
+      "index.js 的根提示走 replaceText",
+      /replaceText\(\s*hintPath\s*,/.test(indexCode),
+      "没找到 replaceText(hintPath, …)",
+    );
+    // 反向判据自身要能红：旧写法（同刻 fileSha 当凭据）必须被这条正则看见。
+    check(
+      "M-02 反向判据能抓住旧写法（自检）",
+      /\bfileSha\s*\(/.test(sanitize("writeTextAtomicChecked(hintPath, text, fileSha(hintPath), { backup: false });")),
+      "",
+    );
+  }
+
+  // 5a-2. 2026-12-10（PS-5）：写临时文件本身失败（ENOSPC/EIO）也要清掉半截 .tmp-*。
+  // 注释一直声称 E-8 已收，实际只收了备份/rename 两条失败路径。ENOSPC 造不出来，注入写失败。
+  {
+    const dir = mkdtempSync(join(tmpdir(), "memory-atomic-cleanup-"));
+    try {
+      const target = join(dir, "state.json");
+      writeFileSync(target, "old\n", "utf8");
+      let threw = "";
+      try {
+        writeTextAtomic(target, "new\n", {
+          backup: false,
+          write: (tmp) => {
+            writeFileSync(tmp, "half", "utf8");
+            throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+          },
+        });
+      } catch (error) {
+        threw = String(error?.message ?? error);
+      }
+      const residue = readdirSync(dir).filter((name) => name.includes(".tmp-"));
+      check(
+        "原子写：写临时文件失败也清掉 .tmp-*（PS-5）",
+        threw.includes("ENOSPC") && residue.length === 0,
+        `${threw || "没有抛错"}；残留 ${residue.join("、") || "无"}`,
+      );
+      check("原子写：写临时文件失败不动原文件（PS-5）", readText(target) === "old\n", readText(target));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 5b. 归一调用的授权面（2026-12-10 判据 1）：同一个名字只许有一处归一实现。
+  // 授权面在 tests/normalize-lock.json；命中表外文件 = 第二个身份口径，不登记就红。
+  {
+    const lockPath = join(PLUGIN, "tests", "normalize-lock.json");
+    let lock = null;
+    let lockError = "";
+    try {
+      lock = JSON.parse(readText(lockPath));
+    } catch (error) {
+      lockError = `归一登记表读不出来（${String(error?.message ?? error).slice(0, 120)}）`;
+    }
+    const problems = lockError === "" ? normalizationProblems(entries, lock) : [];
+    const pending = Array.isArray(lock?.pendingReview) ? lock.pendingReview : [];
+    const badPending = pending.filter(
+      (item) =>
+        typeof item?.file !== "string" ||
+        typeof item?.pattern !== "string" ||
+        typeof item?.why !== "string" ||
+        item.why.trim() === "",
+    );
+    const matches = (item, problem) =>
+      problem.startsWith(`${item?.file ?? ""}:`) && problem.endsWith(`[${item?.pattern ?? ""}]`);
+    // 待判项不是授权：它只把「已经存在、还没决定」的那几处挡在红外面；新增的一律红。
+    const outside = problems.filter((problem) => !pending.some((item) => matches(item, problem)));
+    check(
+      "归一：活树里的归一调用都在登记表内",
+      lockError === "" && badPending.length === 0 && outside.length === 0,
+      lockError ||
+        `${badPending
+          .map((item) => `pendingReview 缺 file/pattern/why：${JSON.stringify(item)}`)
+          .concat(outside)
+          .join("；")}。新增归一实现：改调用方去用生产者的那一个；不认可就在 tests/normalize-lock.json 里说明为什么必须有第二处。`,
+    );
+    // 待判项修好后必须删记录：否则这条会永久留下，把下一处真新增也一起盖住。
+    const resolved = pending.filter((item) => !problems.some((problem) => matches(item, problem)));
+    check(
+      "归一：待判的第二实现修好后要删记录",
+      resolved.length === 0,
+      `${resolved.map((item) => `${item?.file} [${item?.pattern}]`).join("；")} 在活树里已经找不到：删掉 pendingReview 里对应记录（或把它改回该有的登记）。`,
+    );
+    // 安全剧场：只靠「当前树零命中」挡不住规则本身坏掉——喂一个表外的假源码必须红。
+    const synthetic = normalizationProblems(
+      [{ rel: "lib/synthetic-normalize.mjs", src: 'export const k = String(raw).normalize("NFKC");\n' }],
+      lock,
+    );
+    check("归一：登记表外的新归一调用会红（自检）", synthetic.length === 1, JSON.stringify(synthetic));
+
+    // 2026-12-10（E-08 / E-10，批 5.5）：锁表删掉 scoring 之后，它再自带折叠必须按「表外」红。
+    const scoringSecond = normalizationProblems(
+      [{ rel: "lib/scoring.mjs", src: 'const fold = String(v).normalize("NFKC").toLowerCase();\n' }],
+      lock,
+    );
+    check("E-08 打分侧再自带折叠会被锁表抓住（自检）", scoringSecond.length === 1, JSON.stringify(scoringSecond));
+    // 生产代码剥注释、保留字符串：数 `.normalize("NFKC")` 的处数。
+    const codeOf = (rel) => sanitize(readText(join(PLUGIN, rel)), { keepStrings: true });
+    const nfkcCount = (rel) => [...codeOf(rel).matchAll(/\.normalize\(\s*["']NFKC["']\s*\)/g)].length;
+    check(
+      "E-08 scoring 不再自带 NFKC 折叠",
+      nfkcCount("lib/scoring.mjs") === 0,
+      `NFKC ${nfkcCount("lib/scoring.mjs")} 处`,
+    );
+    check(
+      "E-08 scoring 的字段折叠调 foldText",
+      /foldText\(/.test(codeOf("lib/scoring.mjs")) && /from "\.\/text\.mjs"/.test(codeOf("lib/scoring.mjs")),
+      "",
+    );
+    check(
+      "E-08 text.mjs 恰有 1 处 NFKC（foldText 唯一实现）",
+      nfkcCount("lib/text.mjs") === 1,
+      `NFKC ${nfkcCount("lib/text.mjs")} 处`,
+    );
+    check("E-08 tokenize 走 foldText", /const lower = foldText\(text\)/.test(codeOf("lib/text.mjs")), "");
+    check(
+      "E-10 recall 的精确 key 只折一处",
+      nfkcCount("domains/recall.mjs") === 1,
+      `NFKC ${nfkcCount("domains/recall.mjs")} 处`,
+    );
+  }
+
+  // 5c. 工具层字段闸（2026-12-10 / EN-5、EN-7、EN-8）：长度/控制字符判据只许来自
+  // lib/limits.mjs + lib/field-rules.mjs 的能力函数；工具自己抄一份就红。
+  {
+    const toolEntries = entries.filter(({ rel }) => rel.startsWith("tools/"));
+    const naked = nakedFieldChecks(toolEntries);
+    check("工具层不自己写字段长度/控制字符判据", naked.length === 0, naked.slice(0, 5).join("；"));
+    // 规则自己也要能红：两条合成判据必须被看见，`.length > 0` 这种非空判断不能误伤。
+    const synthetic = nakedFieldChecks([
+      { rel: "tools/synthetic-naked.mjs", src: 'if ([...key].length > 40) throw new Error("x");\nif (/[\\u0000-\\u001f]/.test(key)) throw new Error("y");\n' },
+      { rel: "tools/synthetic-ok.mjs", src: "if (items.length > 0) ok();\n" },
+    ]);
+    check("工具层字段闸能抓住裸判据（自检）", synthetic.length === 2, JSON.stringify(synthetic));
+  }
 
   // 6. write 覆写的读取窗口：多段读的并集覆盖全文即可；缺一段仍拒（2026-11-21 修假阳性）。
   {
@@ -501,6 +832,62 @@ export async function run() {
     rmSync(badEncodingDir, { recursive: true, force: true });
   }
 
+  // 2026-12-09（PS-3）：一个非 UTF-8 / 被占用的源文件不该把 doc-check 与 doc-guard 一起抛穿
+  // （守卫层瘫痪）。文档半边（collectDocs/checkDocs）已有同款修复；代码半边照它做——登记成
+  // 问题、由 checkRefs 报，不写第二套。
+  const badCodeRoot = mkdtempSync(join(tmpdir(), "memory-doc-code-"));
+  try {
+    writeFileSync(join(badCodeRoot, "坏编码.mjs"), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]));
+    const code = collectCode(badCodeRoot);
+    check(
+      "坏编码源文件登记成问题而不抛错",
+      code.some((entry) => entry.rel === "坏编码.mjs" && String(entry.problem).includes("读不到")),
+      JSON.stringify(code),
+    );
+    const refProblems = checkRefs([...collectDocs(join(PLUGIN, "..")), ...code]);
+    check(
+      "doc-check 的引用半边如实报出坏编码源文件",
+      refProblems.some((line) => line.includes("坏编码.mjs") && line.includes("读不到")),
+      refProblems.slice(0, 5).join("；"),
+    );
+    // doc-guard 走同一条 checkRefs：拒绝（fail-closed），不是抛穿。
+    let guardVerdict = "";
+    try {
+      const guard = createDocGuard({ docsDir: join(PLUGIN, ".."), workspaceRoot: WS, docCode: () => collectCode(badCodeRoot) });
+      guardVerdict =
+        guard({ name: "write", arguments: { file_path: join(PLUGIN, "..", "手册.md"), content: "x\n" } }) ?? "";
+    } catch (error) {
+      guardVerdict = `抛穿：${error?.message ?? error}`;
+    }
+    check(
+      "doc-guard 遇到坏编码源文件不抛穿",
+      typeof guardVerdict === "string" && guardVerdict.includes("坏编码.mjs") && !guardVerdict.startsWith("抛穿"),
+      guardVerdict,
+    );
+
+    // 真实 CLI：整树（除 backups/node_modules）拷到临时目录，放一个坏编码 .mjs 再跑 doc-check。
+    // 修好前 collectCode 里的 readText 直接抛穿 → node 崩、exit 1；修好后必须 exit 2 并报出该文件。
+    const copy = join(badCodeRoot, "plugin");
+    cpSync(PLUGIN, copy, {
+      recursive: true,
+      filter: (from) => !/[\\/](backups|node_modules)([\\/]|$)/.test(from),
+    });
+    writeFileSync(join(copy, "bad-code.mjs"), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]));
+    const cli = spawnSync(
+      process.execPath,
+      [join(copy, "sync-docs.mjs"), "--check", "--doc", join(PLUGIN, "..", "手册.md")],
+      { encoding: "utf8", timeout: 120000 },
+    );
+    const cliOut = `${cli.stdout ?? ""}${cli.stderr ?? ""}`;
+    check(
+      "doc-check 遇到坏编码源文件不抛穿且报出该文件",
+      cli.status === 2 && cliOut.includes("bad-code.mjs：读不到") && !/\n\s+at /.test(cliOut),
+      `status=${cli.status} ${cliOut.slice(0, 400)}`,
+    );
+  } finally {
+    rmSync(badCodeRoot, { recursive: true, force: true });
+  }
+
   // 2026-12-05（低2）：前缀是任意组合——引用 + 粗体（`> **最后更新**：`）也算标签。
   const quotedBold = checkDocs([{ rel: "手册.md", text: "> **最后更新**：2026-12-01\n" }]);
   check("文档策略能抓住引用里加粗的最后更新时间", quotedBold.errors.length === 1, JSON.stringify(quotedBold));
@@ -514,6 +901,124 @@ export async function run() {
 
   const log = checkDocs([{ rel: "变更记录.md", text: "x\n".repeat(1000) }]);
   check("变更记录不受行数上限约束", log.warnings.length === 0, JSON.stringify(log));
+
+  // 7b. 文档身份（M-13，2026-12-10）：身份按顶层路径算，嵌套同名不是那份文档。
+  // 红例：把 docIdentity 改回 basename 语义（isRoot 恒 true）——下面三条都会红。
+  check(
+    "docIdentity：顶层是 isRoot、嵌套同名不是那份文档",
+    docIdentity("评审与设计.md").isRoot === true &&
+      docIdentity("评审与设计.md").name === "评审与设计" &&
+      docIdentity("子目录/评审与设计.md").isRoot === false,
+    JSON.stringify([docIdentity("评审与设计.md"), docIdentity("子目录/评审与设计.md")]),
+  );
+  // 两个方向都要钉：嵌套同名既不能「顶替」（§99 被当真）也不能「误报」（§一 被说成不存在）。
+  const nested = checkRefs([
+    { rel: "评审与设计.md", text: "## 一、约束条件\n" },
+    { rel: "子目录/评审与设计.md", text: "## 99、嵌套同名\n" },
+    { rel: "手册.md", text: "见 评审与设计.md §" + "99。\n见 评审与设计.md §一。\n" },
+  ]);
+  check(
+    "嵌套同名不顶替真文档（节号两个方向）",
+    nested.some((line) => line.includes("§99")) && !nested.some((line) => line.includes("§一")),
+    nested.join("；") || "两边都没报——判据没看见嵌套同名的 §99",
+  );
+  // 嵌套的「评审与设计.md」只按普通文档查：不套 §零 日期/勾选/「开放」，也不吃 120 行上限。
+  const nestedReview = checkDocs([{ rel: "子目录/评审与设计.md", text: "## 一、x\n" + "y\n".repeat(300) }]);
+  check(
+    "嵌套评审文档只按普通文档查（不套 §零/勾选/120 行）",
+    nestedReview.errors.length === 0 &&
+      nestedReview.warnings.length === 1 &&
+      nestedReview.warnings[0].includes("250"),
+    JSON.stringify(nestedReview),
+  );
+  // M-15：变更记录不是整份豁免——标签行照样拦，只豁免行数上限与引用。
+  const changelogLabel = checkDocs([{ rel: "变更记录.md", text: "- 最后更新：2026-12-01\n" }]);
+  check(
+    "checkDocs 仍报变更记录标签行（豁免不扩面）",
+    changelogLabel.errors.length === 1 && changelogLabel.errors[0].includes("最后更新"),
+    JSON.stringify(changelogLabel),
+  );
+  check(
+    "paths.isChangelog 只认顶层变更记录",
+    isChangelog("变更记录.md") === true &&
+      isChangelog("子目录/变更记录.md") === false &&
+      isChangelog("手册.md") === false,
+    JSON.stringify([isChangelog("变更记录.md"), isChangelog("子目录/变更记录.md"), isChangelog("手册.md")]),
+  );
+  // M-14：docNames() 与实际文件对账。收不到的名字（如「待办」）要么删，要么写进 externalDocNames()。
+  const memoryRoot = join(PLUGIN, "..");
+  const parentRoot = join(memoryRoot, "..");
+  const topDocs = new Set(collectDocs(memoryRoot).map((entry) => entry.rel.replace(/\.md$/, "")));
+  check(
+    "DOC_NAMES 每一项都在记忆系统顶层",
+    docNames().every((name) => topDocs.has(name)),
+    `${docNames().filter((name) => !topDocs.has(name)).join("、")} 在顶层不存在`,
+  );
+  const parentDocs = new Set(collectDocs(parentRoot).map((entry) => entry.rel.replace(/\.md$/, "")));
+  check(
+    "EXTERNAL_DOC_NAMES 确实在上一层（_AI协作区）且不在顶层",
+    externalDocNames().every((name) => parentDocs.has(name) && !topDocs.has(name)),
+    `${externalDocNames().filter((name) => !parentDocs.has(name) || topDocs.has(name)).join("、")} 位置不对`,
+  );
+  check(
+    "DOC_NAMES 与 EXTERNAL_DOC_NAMES 不重叠",
+    docNames().every((name) => !externalDocNames().includes(name)),
+    "",
+  );
+  // 红例：从 ALT 删掉外部名单 → “待办 §99”落进 BARE 兜底，报「本文件 §99 不存在」。
+  const externalRef = checkRefs([{ rel: "手册.md", text: "## 一、x\n见 待办 §99。\n" }]);
+  check(
+    "外部文档名仍被引用语法识别（本文件 §N 不误报）",
+    externalRef.length === 0,
+    externalRef.join("；"),
+  );
+  // M-13 的扫描面：doc-policy 不再用整条 rel 比文档名（红例：写回 `rel === "评审与设计.md"`）。
+  const docPolicyCode = sanitize(readText(join(PLUGIN, "lib", "doc-policy.mjs")), { keepStrings: true });
+  check(
+    "doc-policy 不再用整条 rel 判文档名",
+    !/\brel\s*===\s*"[^"]+\.md"/.test(docPolicyCode),
+    (/\brel\s*===\s*"[^"]+\.md"/.exec(docPolicyCode)?.[0] ?? "").trim(),
+  );
+  // 判据自身要能红：把旧写法合成回来必须命中（剥注释、保留字符串）。
+  check(
+    "doc-policy 的 rel 判据扫描能抓住旧写法（自检）",
+    /\brel\s*===\s*"[^"]+\.md"/.test(sanitize('if (rel === "评审与设计.md") {', { keepStrings: true })),
+    "",
+  );
+  // M-01 的接口侧：doc-guard 调工作区根取值器时必须把 execution 传进去（红例：写回 `root()`）。
+  const docGuardCode = sanitize(readText(join(PLUGIN, "lib", "doc-guard.mjs")));
+  check(
+    "doc-guard 调工作区根取值器时传 execution",
+    /\broot\(\s*execution\s*\)/.test(docGuardCode),
+    "没找到 root(execution)",
+  );
+  check(
+    "doc-guard 的 execution 判据能抓住写回 root()（自检）",
+    /\broot\(\s*execution\s*\)/.test(sanitize("const target = resolveTarget(raw, { workspaceRoot: root(execution) });")) &&
+      !/\broot\(\s*execution\s*\)/.test(sanitize("const target = resolveTarget(raw, { workspaceRoot: root() });")),
+    "",
+  );
+
+  // 7c. 变更记录守卫（M-15）：整份早退已删——写「最后更新」必须被拒，正常表格行必须放行。
+  const changelogGuardDir = mkdtempSync(join(tmpdir(), "memory-docguard-changelog-"));
+  try {
+    const changelogFile = join(changelogGuardDir, "变更记录.md");
+    writeFileSync(changelogFile, "| 日期 | 版本 | 变更 |\n| --- | --- | --- |\n", "utf8");
+    const changelogGuard = createDocGuard({ docsDir: changelogGuardDir, workspaceRoot: WS });
+    const writeChangelog = (content) => changelogGuard({ name: "write", arguments: { file_path: changelogFile, content } });
+    check(
+      "doc-guard 拒绝变更记录里的「最后更新」行（M-15）",
+      typeof writeChangelog("- 最后更新：2026-12-01\n") === "string",
+      String(writeChangelog("- 最后更新：2026-12-01\n")),
+    );
+    check(
+      "doc-guard 仍放行变更记录正常表格行（M-15）",
+      writeChangelog("| 2026-12-02 | v2 | 正常一行 |\n") === undefined,
+      String(writeChangelog("| 2026-12-02 | v2 | 正常一行 |\n")),
+    );
+  } finally {
+    rmSync(changelogGuardDir, { recursive: true, force: true });
+  }
 
   // 8. 评审的结构规则：日期只在 §零、无勾选、无「开放」标题。
   const dated = checkDocs([{ rel: "评审与设计.md", text: "## 零、x\n2026-11-11\n\n## 一、y\n2026-11-21\n" }]);

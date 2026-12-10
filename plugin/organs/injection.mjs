@@ -2,13 +2,13 @@
 //
 // 拥有：60 秒缓存、缺失时不缓存。
 // 不拥有：读取策略、缺失文案、单文件截断（都在 lib；判据：本文件不出现 try/catch，也不出现"缺失"字样）。
-// 契约：text() → { at, protocol, authorityTitle, authority, budget }。
-import { composeMissing, composeSources, AUTHORITY_TITLE } from "../lib/inject.mjs";
+// 契约：text() → { at, protocol, budget }（2026-12-09 起只剩协议）。
+import { composeMissing, composeSources } from "../lib/inject.mjs";
 import { readManifest, readSource, budgetOf, DEFAULT_BUDGET } from "../lib/inject-read.mjs";
 import { FILE_CACHE_MS } from "../lib/limits.mjs";
 
 export function createInjection({ manifestPath, now = () => Date.now() }) {
-  let cache = { at: 0, protocol: "", authorityTitle: "", authority: "", budget: DEFAULT_BUDGET };
+  let cache = { at: 0, protocol: "", budget: DEFAULT_BUDGET };
 
   /** 静态注入：60 秒缓存。读不到时给缺失提示，不抛错——规则不在上下文里要显式说出来。 */
   function text() {
@@ -19,17 +19,12 @@ export function createInjection({ manifestPath, now = () => Date.now() }) {
 
     const manifest = read.manifest ?? {};
     const protocol = readSource(manifest.protocol, "协议");
-    // 权威区不再常驻（2026-11-21）：正文由 memory_authority 按需读，这里只留标题与一句触发。
+    // 2026-12-09：按需文档通道下线，这里只读协议。
     // 2026-12-02（H-3）：0 不能被 `|| undefined` 兜回默认预算——capOf 对单文件的 0 是抛错的，
     // 总预算也该同一口径：给了就用给的值（包括 0 这种坏值），由 lib/inject.mjs 判它不合法。
     // 2026-12-05（B-2）：别名解析收进 lib/inject-read.mjs 的 budgetOf，与 check-injection 同一份。
     const budget = budgetOf(manifest);
-    const composed = composeSources({
-      protocol,
-      files: [],
-      authorityTitle: String(manifest.authority?.title ?? AUTHORITY_TITLE),
-      budget,
-    });
+    const composed = composeSources({ protocol, budget });
     const value = { at: now(), ...composed };
     if (composed.missing.length === 0) cache = value;
     return value;

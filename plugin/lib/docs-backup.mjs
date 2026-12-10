@@ -8,16 +8,16 @@
 //
 // 两个根必须分开（2026-12-01）：
 //   - docsRoot：**归属根**，`_AI协作区`。"这份 md 归哪套机制管"= relative(docsRoot, abs) 落在哪。
-//   - workspaceRoot：**解析基准**，工作区根（再往上一层）。宿主的相对 file_path 按它解析。
+//   - workspaceRoot：**解析基准**，工作区根（宿主的 workingDirectory 服务给的值；不再按插件树推）。
 // 合成一个变量时，相对路径会被解析到 `_AI协作区\_AI协作区\…` 这种不存在的位置，静默不留旧版。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "./fs-kernel.mjs";
 import { join, parse, resolve } from "node:path";
 import { localStamp } from "./stamp.mjs";
 import { parseArgs, pathArg } from "./guard-args.mjs";
-import { canonPath, relPosix, resolveTarget } from "./guard-path.mjs";
+import { WORKSPACE_ROOT_MISSING, canonPath, relPosix, resolveTarget, workspaceRootProvider } from "./guard-path.mjs";
 
 export const KEEP_PER_VERSION_FILE = 10;
-const ROOT_DOCS = /^(00_总则|导航|命名规范)\.md$/;
+const ROOT_DOCS = /^(导航|命名规范)\.md$/;
 const VERSION_RE = /^\d{8}-\d{4,6}(?:-\d+)?\.md$/;
 
 /** 消费者声明：根由组合根注入（data 边，见 lib/contracts.mjs）。 */
@@ -117,13 +117,20 @@ export function createDocsBackupGuard({ docsRoot, workspaceRoot = "", backupsDir
   if (workspaceRoot === "") {
     throw new Error("createDocsBackupGuard 需要 workspaceRoot：根由组合根注入（organs/guards）。");
   }
+  // 2026-12-09（HS-6）：每次调用现取宿主工作区根（取值器在 guard-path），不在构造期锁值、不推插件树。
+  const root = workspaceRootProvider(workspaceRoot);
   return function docsBackupGuard(execution) {
     if (execution?.name !== "write" && execution?.name !== "edit") return undefined;
     const args = parseArgs(execution.arguments);
     const filePath = pathArg(args);
     if (filePath === "") return undefined;
+    // 相对路径拿不到工作区根就 fail-closed：原先 isDocPath 判 false 直接跳过，旧版不留、写照样放行。
+    // 2026-12-10（M-01）：取值器收 execution——基准是这一次调用所属会话的目录。
+    const rootValue = root(execution);
+    const abs = resolveTarget(filePath, { workspaceRoot: rootValue });
+    if (abs === null) return WORKSPACE_ROOT_MISSING;
     try {
-      backupDoc({ docsRoot, workspaceRoot, filePath, backupsDir, now: now() });
+      backupDoc({ docsRoot, workspaceRoot: rootValue, filePath, backupsDir, now: now() });
       return undefined;
     } catch (error) {
       return `文档备份失败，拒绝写入：${error?.message ?? error}（${filePath}）`;

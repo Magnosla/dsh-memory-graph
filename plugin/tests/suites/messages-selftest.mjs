@@ -50,9 +50,7 @@ export async function run() {
         "不存在",
         "link 的 from 不存在时点名",
       ],
-      ["memory_expand", { id: testId("m_nope") }, "没有这个 id", "expand 找不到 id 时给出原 id"],
       ["memory_test", { id: testId("m_nope") }, "找不到", "test 找不到 id 时给出指引"],
-      ["memory_suggest", { id: testId("m_nope") }, "没有这个 id", "suggest 找不到 id 时给出原 id"],
       ["diary_write", {}, "hook", "diary_write 缺 hook 时点名 hook"],
     ];
     for (const [name, args, fragment, label] of cases) {

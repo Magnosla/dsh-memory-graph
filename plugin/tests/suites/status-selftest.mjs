@@ -11,7 +11,6 @@ import { formatStatus, patchWarnOf } from "../../lib/status-text.mjs";
 const base = {
   nodeCount: 0,
   areaCount: 0,
-  grownAreas: 0,
   areaWarn: "",
   loadError: "",
   loose: 0,
@@ -35,8 +34,8 @@ async function testHealthyIsSilent() {
   check("空库健康：整行省略", render({}) === "", render({}));
   check(
     "有节点/区数也省略（正常不占位）",
-    render({ nodeCount: 5, areaCount: 8, grownAreas: 2 }) === "",
-    render({ nodeCount: 5, areaCount: 8, grownAreas: 2 }),
+    render({ nodeCount: 5, areaCount: 8 }) === "",
+    render({ nodeCount: 5, areaCount: 8 }),
   );
   check("冒烟通过不出现", !render({ smoke: "冒烟：通过" }).includes("冒烟"), render({ smoke: "冒烟：通过" }));
   // 2026-12-07：上次重载失败是跨会话提醒——进健康行，直到下一次成功重载清掉标记。
@@ -131,7 +130,7 @@ async function testWithSession() {
 async function testPunctuation() {
   const samples = [
     render({}),
-    render({ nodeCount: 3, areaCount: 1, grownAreas: 1, loose: 2, dangling: 1, diaryBad: 1 }),
+    render({ nodeCount: 3, areaCount: 1, loose: 2, dangling: 1, diaryBad: 1 }),
     render({ usage: { hasTurn: true, recalled: 1, session: 1 } }),
     render({ loadError: "EACCES", diaryError: "ENOENT" }),
   ];
@@ -152,6 +151,13 @@ async function testPatchWarn() {
     "patch 来源不一致要报",
     render({ patchWarn: patchWarnOf("C:\\a\\p.yml", "D:\\b\\p.yml") }).includes("profile patch 路径不一致"),
     render({ patchWarn: patchWarnOf("C:\\a\\p.yml", "D:\\b\\p.yml") }),
+  );
+  // 2026-12-10（P2）：两个来源出自不同 API（宿主给原生路径、CLI 自己 join），分隔符/盘符大小写
+  // 可能不同；判据是 pathKey 归一，同一个文件不能报成分叉。
+  check(
+    "patch 来源写法不同（分隔符/盘符大小写）不算分叉",
+    patchWarnOf("C:\\a\\p.yml", "c:/a/p.yml") === "" && patchWarnOf("C:/a/p.yml", "c:\\a\\p.yml") === "",
+    "",
   );
 }
 

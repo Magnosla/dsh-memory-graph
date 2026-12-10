@@ -6,7 +6,7 @@ import { readBytes, readText } from "./text-io.mjs";
 import { GATED_DIRS as RUNTIME_DIRS } from "./layers.mjs";
 import { posixPath } from "./guard-path.mjs";
 import { buildGraph, forwardClosure } from "./affected.mjs";
-import { PATCH_FILE } from "./paths.mjs";
+import { PATCH_FILE, clientName, entryName, isEntryFile, packageJsonName } from "./paths.mjs";
 const TEST_TOOLS = new Set([
   "tests/mutate-check.mjs",
   "tests/suite-list.mjs",
@@ -60,7 +60,7 @@ export function jsonInputProblems(pluginDir, changed) {
 }
 
 export function gatedFiles(pluginDir) {
-  const root = readdirSync(pluginDir).filter((name) => /\.(mjs|js)$/.test(name) || name === "package.json");
+  const root = readdirSync(pluginDir).filter((name) => /\.(mjs|js)$/.test(name) || name === packageJsonName());
   return [
     ...root,
     ...HASH_INPUT_FILES.filter((rel) => existsSync(join(pluginDir, rel))),
@@ -92,8 +92,8 @@ export function stableTreeHash(pluginDir) {
 // 表只写特例（patch=always、package=pkg、测试=never），不假装能表达闭包。
 export const INPUT_RULES = [
   { name: "tests", match: (rel) => TEST_TOOLS.has(rel) || rel.startsWith("tests/"), level: "B", reload: "never" },
-  { name: "entry", match: (rel) => rel === "index.js" || rel === "client.js", level: "D", reload: "runtime" },
-  { name: "package", match: (rel) => rel === "package.json", level: "D", reload: "pkg" },
+  { name: "entry", match: (rel) => isEntryFile(rel), level: "D", reload: "runtime" },
+  { name: "package", match: (rel) => rel === packageJsonName(), level: "D", reload: "pkg" },
   { name: "patch", match: (rel) => rel === PATCH_FILE, level: "A", reload: "always" },
   { name: "code", match: (rel) => /\.(mjs|js)$/.test(rel), level: "C", reload: "runtime" },
   { name: "default", match: () => true, level: "A", reload: "never" },
@@ -122,7 +122,7 @@ export function classify(changed) {
  * 它们不进插件进程，改了却一直喊「未重载」（2026-11-21 实测，见 待办 历史）。
  */
 export function runtimeFiles(pluginDir) {
-  return forwardClosure(buildGraph(pluginDir), ["index.js"]);
+  return forwardClosure(buildGraph(pluginDir), [entryName()]);
 }
 
 /** 包清单之外、但运行/显示时要用的资源（locale、图标、包补丁）。 */
@@ -178,13 +178,13 @@ export function needsReload(file, runtime) {
   if (rule.reload === "always") return true;
   if (rule.reload === "never" || rule.reload === "pkg") return false;
   if (runtime !== undefined) return runtime.has(file);
-  return file === "index.js" || LOADED_DIRS.some((dir) => file.startsWith(dir));
+  return file === entryName() || LOADED_DIRS.some((dir) => file.startsWith(dir));
 }
 
 /** 不进插件进程、但换掉之后要刷新页面才看到的资源。 */
 export function needsPageRefresh(file) {
   // 2026-12-05（低19）：图标换掉同样要刷新页面（它由客户端按 URL 取）。
-  return file === "client.js" || file === "icon.svg";
+  return file === clientName() || file === "icon.svg";
 }
 
 /** 当前树与 baseline 的差异条数（用于"上次 gate 之后有改动"的提醒）。 */

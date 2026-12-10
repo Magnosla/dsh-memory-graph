@@ -15,14 +15,16 @@
 // 只允许 --root 指到副本上重跑历史迁移；干跑照常。保留实现供查考。
 import { copyFileSync, existsSync, statSync } from "./lib/fs-kernel.mjs";
 import { join, resolve } from "node:path";
-import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { randomUUID } from "node:crypto";
+import { replaceText } from "./lib/atomic.mjs";
 import { serializeGraph } from "./lib/graph-file.mjs";
-import { validateGraph } from "./lib/graph-check.mjs";
+import { countDangling, validateGraph } from "./lib/graph-check.mjs";
 import { coerceStats, keyIndex, normalizeNode } from "./lib/model.mjs";
-import { LINK_TYPES } from "./lib/links.mjs";
-import { MEMORY_DIR } from "./lib/paths.mjs";
+import { areaNodeOf } from "./lib/area-table.mjs";
+import { isManualLinkType, isSupersedes } from "./lib/links.mjs";
+import { MEMORY_DIR, graphFilePath } from "./lib/paths.mjs";
 import { readText } from "./lib/text-io.mjs";
-import { STATUSES } from "./lib/node-tables.mjs";
+import { isStatus } from "./lib/node-tables.mjs";
 
 const argv = process.argv.slice(2);
 const APPLY = argv.includes("--apply");
@@ -56,7 +58,7 @@ const root = resolve(
   rootEq !== undefined ? rootEq.slice(ROOT_EQ.length) : rootFlag >= 0 ? String(argv[rootFlag + 1]) : MEMORY_DIR,
 );
 const eventsPath = join(root, "events.jsonl");
-const graphPath = join(root, "graph.json");
+const graphPath = graphFilePath(root);
 
 // 已退役（2026-12-08）：现场库拒绝 --apply——输入 events.jsonl 是旧账，重跑会把历史重建到今天图上。
 // 位置故意放在任何文件访问之前：拒绝时不读、也不写任何东西。
@@ -86,7 +88,7 @@ const stat = {
   unknown: 0,
 };
 
-const STATUS_SET = new Set(STATUSES);
+// 2026-12-10（P5）：状态判据走 lib/node-tables 的 isStatus，不再自己建 Set(STATUSES)。
 const DROP = new Set(["cite", "touch", "miss", "use", "naked"]);
 
 function apply(event) {
@@ -104,7 +106,7 @@ function apply(event) {
       // 折叠都从边读，所以迁移时补一条 keep 边（旧数据没有 compact/keep 信息）。
       if (typeof node.replaces === "string" && node.replaces.length > 0) {
         node.edges = Array.isArray(node.edges) ? node.edges : [];
-        if (!node.edges.some((edge) => edge?.type === "supersedes" && edge?.to === node.replaces)) {
+        if (!node.edges.some((edge) => isSupersedes(edge) && edge?.to === node.replaces)) {
           node.edges.push({ to: node.replaces, type: "supersedes", kind: "keep" });
         }
         if (node.replacesKind === undefined) node.replacesKind = "keep";
@@ -114,12 +116,12 @@ function apply(event) {
       stat.badLines += 1;
       return;
     }
-    if (!STATUS_SET.has(node.status)) {
+    if (!isStatus(node.status)) {
       // 与写端同口径：非法 status 不再「收留为 active」，记为坏行（2026-12-02）。
       stat.badLines += 1;
       return;
     }
-    // 与写端口径一致（2026-12-02）：同 key 已有别的 active 节点时拒绝落这条。
+    // 2026-12-02：同 key 已有别的 active 节点时拒绝落这条。
     // 否则迁移能造出「被取代者复活」或「同 key 双 active」——写端会拒，迁移不该默默接受。
     // 2026-12-04：先判冲突再动 status——旧顺序在被拒的路径上已经把 target 标成 superseded，
     // 被丢弃的事件留下副作用（节点静默退出召回）。
@@ -145,7 +147,7 @@ function apply(event) {
   }
   if (t === "status") {
     const node = nodes.get(String(event.id ?? ""));
-    if (node === undefined || !STATUS_SET.has(event.status)) {
+    if (node === undefined || !isStatus(event.status)) {
       stat.badLines += 1;
       return;
     }
@@ -208,7 +210,7 @@ function apply(event) {
       return;
     }
     // 关系类型必须是四种之一，且 supersedes 不能从 link 进（它只由 write+replaces 产生）。
-    if (type === "supersedes" || !LINK_TYPES.includes(type)) {
+    if (!isManualLinkType(type)) {
       stat.badLines += 1;
       return;
     }
@@ -258,20 +260,44 @@ for (const line of text.split(/\r?\n/)) {
   }
 }
 
+// 2026-12-09：区不再是独立表，而是 kind=area 节点。旧事件里的 areaDef/areaUndef 落成节点：
+// 定义 → active，移除 → archived；这样重跑历史迁移也不会丢区（此前 areas 段会被序列化丢弃）。
+for (const [id, def] of areaDefs) {
+  const ts = def.ts || new Date().toISOString();
+  const node = areaNodeOf({
+    id: `m_${randomUUID()}`,
+    key: id,
+    desc: def.desc,
+    recallable: def.layer === "public",
+    keywords: [],
+    ts,
+  });
+  nodes.set(node.id, node);
+}
+for (const id of areaRemoved) {
+  const node = areaNodeOf({
+    id: `m_${randomUUID()}`,
+    key: id,
+    desc: "",
+    recallable: false,
+    ts: new Date().toISOString(),
+    status: "archived",
+  });
+  nodes.set(node.id, node);
+}
+
 const statusCount = { active: 0, superseded: 0, archived: 0 };
 let edges = 0;
 let supersedesEdges = 0;
-let danglingEdges = 0;
-let danglingReplaces = 0;
 for (const node of nodes.values()) {
   statusCount[node.status] = (statusCount[node.status] ?? 0) + 1;
   for (const edge of node.edges) {
     edges += 1;
-    if (edge?.type === "supersedes") supersedesEdges += 1;
-    if (!nodes.has(String(edge?.to ?? ""))) danglingEdges += 1;
+    if (isSupersedes(edge)) supersedesEdges += 1;
   }
-  if (typeof node.replaces === "string" && !nodes.has(node.replaces)) danglingReplaces += 1;
 }
+// E-15（2026-12-10）：悬空计数与加载自检共用 lib/graph-check.mjs 的一份，这里不再自己抄循环。
+const { danglingEdges, danglingReplaces } = countDangling(nodes);
 
 const summary = {
   root,
@@ -305,7 +331,6 @@ if (!APPLY) {
   const problems = validateGraph({
     version: 1,
     nodes: [...nodes.values()],
-    areas: { defs: Object.fromEntries(areaDefs), removed: [...areaRemoved] },
     savedAt: new Date().toISOString(),
   });
   if (problems.length > 0) {
@@ -338,18 +363,17 @@ if (existsSync(eventsPath)) {
 }
 
 try {
-  writeTextAtomicChecked(
+  // PS-7（2026-12-10）：迁移产物整份派生，走整份替换的唯一实现（写前现取 sha 与自己比不是代际校验）。
+  replaceText(
     graphPath,
     serializeGraph(
       {
         nodes: [...nodes.values()],
-        areas: { defs: Object.fromEntries(areaDefs), removed: [...areaRemoved] },
         savedAt: new Date().toISOString(),
       },
       // 写出口必须严：迁移是唯一能批量造坏数据的路径（2026-12-02）。
       { strict: true },
     ),
-    fileSha(graphPath),
   );
 } catch (error) {
   // 2026-12-07：STALE_FILE 用一句话说清，不甩堆栈。

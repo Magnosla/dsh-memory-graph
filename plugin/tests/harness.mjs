@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply } from "../index.js";
+import { areaNodeOf } from "../lib/area-table.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN = join(HERE, "..");
@@ -115,36 +116,36 @@ export function freshRoot(label) {
   const root = mkdtempSync(join(tmpdir(), `memgraph-${label}-`));
   // 故意不写 inject.json：默认 root 没有注入文件，staticInjectionText 走「协议缺失」分支。
   // 注入相关的断言在 testInjection 里自建 root 与 inject.json。
+  // 2026-12-09：区是图上的 kind=area 节点，夹具不再写 areas.json。
+  // 两个区固定给所有套件用：系统（可召回，关键词 沙箱）与 插件（不可召回，关键词 插件）。
+  const ts = "2026-11-30T00:00:00.000Z";
   writeFileSync(
     join(root, "graph.json"),
-    JSON.stringify({ version: 1, savedAt: "", areas: { defs: {}, removed: [] }, nodes: [] }),
-    "utf8",
-  );
-  writeFileSync(join(root, "diary.jsonl"), "", "utf8");
-  writeFileSync(
-    join(root, "areas.json"),
     JSON.stringify({
-      defaultPublic: ["系统"],
-      areas: [
-        { id: "系统", layer: "public", desc: "t", keywords: ["沙箱"] },
-        { id: "插件", layer: "special", desc: "t", keywords: ["插件"] },
+      version: 1,
+      savedAt: "",
+      nodes: [
+        areaNodeOf({ id: testId("m_area_system"), key: "系统", desc: "t", recallable: true, keywords: ["沙箱"], ts }),
+        areaNodeOf({ id: testId("m_area_plugin"), key: "插件", desc: "t", recallable: false, keywords: ["插件"], ts }),
       ],
     }),
     "utf8",
   );
+  writeFileSync(join(root, "diary.jsonl"), "", "utf8");
   return root;
 }
 
 // 假宿主服务：只实现插件真正用到的四个端口，语义对齐宿主（register 返回 Promise）。
 // 为什么要有它：投影/命令/路由三条注册路径此前在测试里走不到——harness 的 ctx 没有 get，
 // 所有 `typeof ctx.get === "function"` 分支都是空的（评审 2026-11-14 §四.1）。
-function createFakeHost() {
+function createFakeHost(workingDirectory = undefined) {
   const sessions = new Map();
   const defs = new Map();
   const events = new Map();
   const commands = new Map();
   const routes = new Map();
   const services = {
+    ...workingDirectory === undefined ? {} : { workingDirectory },
     sessions: { get: (id) => sessions.get(id) },
     sessionProjections: {
       register: async (def) => {
@@ -192,13 +193,27 @@ function createFakeHost() {
   };
 }
 
+/**
+ * 造一个假 ctx.get：host 自带的五个端口之外，允许套件按名字注入服务（`options.hostService`）。
+ * 为什么要有这个口：index.js 的接线（比如把 sandboxPolicy 写成取值函数还是值）只有经由
+ * ctx.get 才看得见；直接给 createPsTool 传 lambda 会绕过接线，接错也全绿。
+ * @param {string} name 服务名
+ * @returns {unknown} 服务实例（可能先 undefined，后就绪）
+ */
+function hostServiceOf(host, options, name) {
+  return host.services[name] ?? options.hostService?.(name);
+}
+
 export function makeHarness(root, agent = undefined, options = {}) {
   const tools = new Map();
   const handlers = new Map();
   const guards = [];
   let sectionProvider = "";
   let contextProvider = "";
-  const host = options.withHost === true ? createFakeHost() : undefined;
+  const host = options.withHost === true ? createFakeHost(options.workingDirectory) : undefined;
+  // 迟到窗口（2026-12-10）：这些服务在 apply 期对 ctx.get 不可见（模拟宿主 Promise.all 并发挂载
+  // 时本插件先跑），releaseHost(name) 之后才可见。默认空集，既有测试的行为不变。
+  const lateHidden = new Set(Array.isArray(options.hostLate) ? options.hostLate : []);
   const ctx = {
     tools: {
       register: (definition) => {
@@ -235,7 +250,7 @@ export function makeHarness(root, agent = undefined, options = {}) {
     ...(host === undefined
       ? {}
       : {
-          get: (name) => host.services[name],
+          get: (name) => (lateHidden.has(name) ? undefined : hostServiceOf(host, options, name)),
         }),
   };
   const api = apply(ctx, { root, diaryIndex: join(root, "diary.jsonl"), ...options });
@@ -263,6 +278,8 @@ export function makeHarness(root, agent = undefined, options = {}) {
         .join("\n"),
     has: (name) => tools.has(name),
     schema: (name) => tools.get(name)?.parameters,
+    /** 让一个在 apply 期被隐藏的服务「就绪」：此后 ctx.get(name) 才看得见它。 */
+    releaseHost: (name) => lateHidden.delete(name),
     host,
   };
 }

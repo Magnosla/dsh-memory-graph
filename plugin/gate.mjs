@@ -17,9 +17,9 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { readBytes, readText, writeText } from "./lib/text-io.mjs";
-import { fileSha, textSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { readChecked, textSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { planReload, REFRESH_PAGE_NOTE, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
-import { MEMORY_DIR, PATCH_FILE, profilePatchPath } from "./lib/paths.mjs";
+import { MEMORY_DIR, PATCH_FILE, changelogPath, entryPath, packageJsonPath, profilePatchPath } from "./lib/paths.mjs";
 import { activationFailureLine, readLoadState, waitForActivation } from "./lib/load-state.mjs";
 import { isInstanceFresh, newestCodeMtime } from "./lib/code-freshness.mjs";
 import { createReloadMonitor } from "./organs/reload-monitor.mjs";
@@ -27,7 +27,9 @@ import { latestLoggedDate, latestLoggedVersion } from "./lib/version-log.mjs";
 import { localStamp } from "./lib/stamp.mjs";
 import { captureEntrySurface, hashSurface } from "./lib/entry-surface.mjs";
 import { snapshot } from "./lib/backup.mjs";
-import { clearMarker, readBaseline, writeBaseline } from "./immunity/state.mjs";
+import { clearMarker, hasMarker, readBaseline, writeBaseline } from "./immunity/state.mjs";
+import { baselinePathOf } from "./lib/state-read.mjs";
+import { pidAlive } from "./lib/mutation-lock.mjs";
 import { checkParams } from "./lib/params-check.mjs";
 import { checkSwitches } from "./lib/switch-check.mjs";
 import { verdictLine } from "./lib/verify/refuse.mjs";
@@ -37,6 +39,18 @@ import { expectProblems } from "./lib/verify/expects.mjs";
 // 代码树清单、整树哈希与 A/B/C/D 分级只有一份：lib/change-set.mjs（gate 与重载守卫共用）。
 import { classify, diffCount, gatedFiles, jsonInputProblems, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles, treeHash } from "./lib/change-set.mjs";
 export { classify, gatedFiles, treeHash };
+
+/**
+ * M-05（2026-12-10）：load-state.json 里的 loadedAt 只有在 pid **活着**时才算当前实例的证据。
+ * 同一 data 根只服务一个宿主进程；文件是单文件，多实例/崩溃重启后会残留 last-writer 的记录。
+ * 死 pid 或没有 pid 的那份不认（返回 NaN）——否则 gate 会把「根本没有实例」读成
+ * 「运行实例已是当前代码」而走「无需重载」分支，重载被静默跳过。
+ */
+export function instanceLoadedAtOf(state, isAlive = pidAlive) {
+  const pid = Number(state?.pid);
+  if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) return Number.NaN;
+  return Date.parse(String(state?.loadedAt ?? ""));
+}
 import { canaryMismatch, changedFiles, logicChanged, mutationArgs, pkgFingerprintOf, reloadDecision } from "./lib/gate-steps.mjs";
 import { upgradePlan } from "./lib/upgrade.mjs";
 import { UPGRADE_TIMEOUT_MS } from "./lib/verify/timeouts.mjs";
@@ -112,7 +126,7 @@ export function writeFailureDigest({ ok, level, changed, ran, selftestOutPath, m
 export function createGate({
   pluginDir,
   run = defaultRun(pluginDir),
-  baselinePath = join(pluginDir, ".gate-baseline.json"),
+  baselinePath = baselinePathOf(pluginDir),
   mutationReportPath = join(tmpdir(), `memory-mutation-report-${process.pid}.json`),
   selftestOutPath = join(tmpdir(), `memory-selftest-${process.pid}.txt`),
   mutationOutPath = join(tmpdir(), `memory-mutation-out-${process.pid}.txt`),
@@ -126,7 +140,7 @@ export function createGate({
     const dir = join(tmpdir(), `memory-entry-${process.pid}-${Date.now()}`);
     try {
       mkdirSync(dir, { recursive: true });
-      const { apply } = await import(pathToFileURL(join(pluginDir, "index.js")).href);
+      const { apply } = await import(pathToFileURL(entryPath(pluginDir)).href);
       if (typeof apply !== "function") return null;
       return hashSurface(captureEntrySurface(apply, dir));
     } catch {
@@ -168,8 +182,26 @@ export function createGate({
       }
     }
     if (changed.length === 0 && baseline !== null) {
+      // 2026-12-09（GA-2）：接受态快照失败会保留 marker，并让人「重跑 gate」；但 baseline 在那条
+      // 失败路径之前就写好了，重跑走的就是这里——原先直接早退，永远不补拍，marker 也留着，
+      // 下一次改前的守卫同样因为 marker 跳过快照。组合起来：窗口期的接受态没有任何回滚点。
+      // 「有 marker」＝改前已备份、接受态还没备份；缺的那份在这里补，拿到回滚点才清 marker。
+      let snapshotOk = true;
+      if (hasMarker(pluginDir)) {
+        try {
+          snapshot({ pluginDir, backupsDir: join(pluginDir, "backups") });
+        } catch (error) {
+          const message = String(error?.message ?? error);
+          // 同一秒撞上同名同树＝这一份已经备份过，按成功；树不同仍算失败（marker 保留，下次再补）。
+          if (!message.includes("批次已存在且同树")) {
+            snapshotOk = false;
+            console.error(`!! 无改动补拍接受态快照失败（marker 保留，下次重跑 gate 会再试）：${message}`);
+          }
+        }
+        if (snapshotOk) clearMarker(pluginDir);
+      }
       return {
-        ok: docOk,
+        ok: docOk && snapshotOk,
         level: "A",
         changed,
         ran,
@@ -202,11 +234,11 @@ export function createGate({
     // 版本号只认最新一条带版本的变更记录；与 package.json 对齐（locale 三处由 M65 盯）。
     let pkgVersion = null;
     try {
-      pkgVersion = JSON.parse(readText(join(pluginDir, "package.json"))).version ?? null;
+      pkgVersion = JSON.parse(readText(packageJsonPath(pluginDir))).version ?? null;
     } catch {
       pkgVersion = null; // 副本里可能没有 package.json
     }
-    const versionLogPath = join(pluginDir, "..", "变更记录.md");
+    const versionLogPath = changelogPath(dirname(pluginDir));
     if (ok && pkgVersion && existsSync(versionLogPath)) {
       ran.push("version-log");
       const logged = latestLoggedVersion(readText(versionLogPath));
@@ -250,7 +282,10 @@ export function createGate({
         const problems = expectNameProblems(pluginDir, selftestOutPath);
         if (problems.length > 0) {
           ok = false;
-          log(`!! 变异 expect 名不存在（默认链路不跑变异，但名字必须真实）：\n- ${problems.map((p) => `${p.name} → 「${p.expect}」`).join("\n- ")}`);
+          // 2026-12-10（GA-3）：problems 有两种形态——变异条目的 {name, expect}，与「清单读不到」这类
+          // 自成的字符串（没有变异名）。裸取 p.name 会把后者印成 undefined → undefined，归因又坏一次。
+          const problemLines = problems.map((p) => (typeof p === "string" ? p : `${p.name} → 「${p.expect}」`));
+          log(`!! 变异 expect 名核对失败（默认链路不跑变异，但名字必须核得上）：\n- ${problemLines.join("\n- ")}`);
         }
       }
     }
@@ -323,7 +358,7 @@ export function createGate({
     // 取不到（副本里没有 package.json）返回 null，调用方按「变了」保守处理。
     let pkgText = null;
     try {
-      pkgText = readText(join(pluginDir, "package.json"));
+      pkgText = readText(packageJsonPath(pluginDir));
     } catch {
       pkgText = null;
     }
@@ -352,7 +387,7 @@ export function createGate({
             // 同秒重复且内容一致：备份已在，按成功处理。
           } else {
             snapshotOk = false;
-            console.error(`!! 接受态快照失败（marker 保留，下一轮改前会重拍）：${message}`);
+            console.error(`!! 接受态快照失败（marker 保留；下次 gate 即使无改动也会补拍）：${message}`);
           }
         }
         if (snapshotOk) clearMarker(pluginDir);
@@ -406,8 +441,13 @@ async function autoReloadNote(pluginDir, changed = []) {
   let writtenSha = "";
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
-      before = readText(patchPath);
-      beforeSha = fileSha(patchPath);
+      // 2026-12-09（PS-1）：文本与 sha 必须来自**同一次读**（readChecked）。原先 readText 后
+      // fileSha 是两次读：并发写落在中间时，checked 写拿旧文本对新 sha 比——恒过，把别人的
+      // 更新整份覆盖。文件不存在时显式拒绝，别让下面的 planReload 把"空文件"当成唯一解释。
+      const checked = readChecked(patchPath);
+      if (checked.missing) throw new Error(`patch 不存在：${patchPath}`);
+      before = checked.text;
+      beforeSha = checked.sha;
       // marker 每次都必须不同：dsh-hmr 只比较 patch 文本，相同就是空转。
       plan = planReload(before, Date.now() + attempt);
       if (!plan.ok) throw new Error(plan.error);
@@ -440,7 +480,8 @@ async function autoReloadNote(pluginDir, changed = []) {
       // 2026-12-07：宿主 HMR 只替换「自应用就绪以来文件在磁盘上真的变过」的模块（dsh-hmr）。
       // 运行实例若已加载当前全部运行期代码，这次写 marker 是空转：不产生新实例，也不能算失败。
       const state = readLoadState(MEMORY_DIR);
-      const loadedAt = Date.parse(String(state?.loadedAt ?? ""));
+      // 2026-12-10（M-05）：先校验 pid 活着——死 pid/缺 pid 的 loadedAt 不认（见 instanceLoadedAtOf）。
+      const loadedAt = instanceLoadedAtOf(state);
       const newest = newestCodeMtime(pluginDir, runtimeFiles(pluginDir));
       if (isInstanceFresh({ loadedAt, newest })) {
         try {
@@ -482,6 +523,25 @@ async function autoReloadNote(pluginDir, changed = []) {
   });
   reloadMonitor.appendEvent({ event: "reload-failed", by: "gate", attempts: 2, message: lastFailure });
   return { note: `；${lastFailure}`, reloaded: false, failed: true };
+}
+
+/**
+ * 重载失败后回写上一份 baseline（2026-12-10 / GA-4）：expectedSha 必须是**读到 baseline 那次**的 sha。
+ * 原先在回写点现取 fileSha(path)，与 writeTextAtomicChecked 内部再取的时刻相同——恒过；
+ * gate 跑动期间别人改过 baseline 也会被无声盖掉。凭据只认读入的那一份。
+ * baseline 不存在/空（读入时 missing 或空文件）→ 删掉，让下一轮从头判断；读入的是坏文件 → 删掉重来。
+ */
+export function restoreBaselineAfterReloadFailure({
+  baselinePath,
+  checked,
+  write = writeTextAtomicChecked,
+  remove = rmSync,
+}) {
+  if (checked === null || checked === undefined || checked.missing === true || checked.text === "") {
+    remove(baselinePath, { force: true });
+    return;
+  }
+  write(baselinePath, checked.text, checked.sha);
 }
 
 // CLI：node gate.mjs [--init]
@@ -529,7 +589,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const pluginDir = dirname(fileURLToPath(import.meta.url));
     let surface = null;
     try {
-      const { apply } = await import(pathToFileURL(join(pluginDir, "index.js")).href);
+      const { apply } = await import(pathToFileURL(entryPath(pluginDir)).href);
       const dir = join(tmpdir(), `memory-entry-${process.pid}-${Date.now()}`);
       try {
         mkdirSync(dir, { recursive: true });
@@ -540,17 +600,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     } catch {
       surface = null;
     }
-    writeBaseline(join(pluginDir, ".gate-baseline.json"), { files: treeHash(pluginDir), entrySurface: surface });
+    writeBaseline(baselinePathOf(pluginDir), { files: treeHash(pluginDir), entrySurface: surface });
     console.log(`gate：已写 baseline（--init，未跑闸门；entrySurface=${surface === null ? "未捕获" : "已记录"}）`);
   } else {
     const pluginDir = dirname(fileURLToPath(import.meta.url));
-    const baselinePath = join(pluginDir, ".gate-baseline.json");
+    const baselinePath = baselinePathOf(pluginDir);
     // 2026-12-07：重载失败时要把 baseline 回写，否则下一轮 gate 认为「无改动」、永远不再试。
-    let baselineBefore = "";
+    // 2026-12-10（GA-4）：文本与 sha 必须来自同一次读；回写点现取 fileSha 与自己比恒过（分钟级窗口不设防）。
+    let baselineChecked = null;
     try {
-      baselineBefore = readText(baselinePath);
+      baselineChecked = readChecked(baselinePath);
     } catch {
-      baselineBefore = "";
+      baselineChecked = null;
     }
     // 2026-12-08（A8）：gated 文件被锁/不可解码时，treeHash/readText 会裸抛穿 execute，顶层 await 未捕获
     // → 崩栈收场：没有 verdict、没有失败摘要。这里折成 exit 2（工具坏），与 params 的 W-4 同一口径。
@@ -565,7 +626,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const coverage = coverageLine(result);
     let pkgVersion = "?";
     try {
-      pkgVersion = JSON.parse(readText(join(pluginDir, "package.json"))).version;
+      pkgVersion = JSON.parse(readText(packageJsonPath(pluginDir))).version;
     } catch {
       pkgVersion = "?";
     }
@@ -588,8 +649,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (result.ok && result.refreshPage === true) console.log(REFRESH_PAGE_NOTE);
     if (reloadFailed) {
       try {
-        if (baselineBefore !== "") writeTextAtomicChecked(baselinePath, baselineBefore, fileSha(baselinePath));
-        else rmSync(baselinePath, { force: true });
+        restoreBaselineAfterReloadFailure({ baselinePath, checked: baselineChecked });
       } catch (error) {
         console.error(`!! baseline 回写失败：${String(error?.message ?? error)}——下一轮 gate 可能不会重试。`);
       }

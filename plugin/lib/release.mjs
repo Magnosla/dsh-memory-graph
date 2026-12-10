@@ -31,10 +31,5 @@ export function bumpLocaleVersion(text, version) {
   return { ok: true, text: raw.replace(pattern, `$1v${version}`) };
 }
 
-/** 发版日期：YYYY-MM-DD 且是真实日历日（2026-12-04：原先 `--date` 拼错会静默用默认日期）。 */
-export function validDate(text) {
-  const raw = String(text ?? "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
-  const at = new Date(`${raw}T00:00:00Z`);
-  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === raw;
-}
+// 2026-12-10（M-16）：日期判据（形状 + 真实日历日）只在 lib/changelog.mjs 一份。
+// 2026-12-10（批 2）：兼容 re-export 已删——release.mjs 与 release-selftest 都直接 import 生产者。

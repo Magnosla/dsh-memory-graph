@@ -9,6 +9,7 @@ import { check, freshRoot, makeHarness, patchNode, runEach, testId } from "../ha
 import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createIntake } from "../../domains/intake.mjs";
+import { BODY_MAX, SCOPE_MAX } from "../../lib/limits.mjs";
 
 async function testSupersede() {
   const root = freshRoot("supersede");
@@ -196,6 +197,28 @@ async function testLessonTesting() {
       noNote = error;
     }
     check("没有 note 的检验被拒（没有反例不算检验）", noNote !== null);
+
+    // 2026-12-09（TL-5）：缺参曾被说成「找不到 id=」，把人引向检索；缺参就报缺参（E-2 口径）。
+    let missingTestId = "";
+    try {
+      await h.call("memory_test", { verdict: "held", note: "x" });
+    } catch (error) {
+      missingTestId = String(error?.message ?? error);
+    }
+    let emptyTestId = "";
+    try {
+      await h.call("memory_test", { id: "", verdict: "held", note: "x" });
+    } catch (error) {
+      emptyTestId = String(error?.message ?? error);
+    }
+    check(
+      "memory_test 缺 id 报「需要 id」而不是「找不到」（E-2 口径）",
+      missingTestId.includes("需要 id") &&
+        emptyTestId.includes("需要 id") &&
+        !missingTestId.includes("找不到") &&
+        !emptyTestId.includes("找不到"),
+      `缺参：${missingTestId || "无报错"}；空串：${emptyTestId || "无报错"}`,
+    );
 
     const notLesson = await h.call("memory_write", {
       kind: "fact",
@@ -450,6 +473,52 @@ async function testWriteLimits() {
     }
     check("summary 超过 120 字被拒", longSummary !== null && String(longSummary.message).includes("120"), longSummary?.message ?? "");
 
+    // EN-5（2026-12-10）：scope 与 key/区名同档有上限（含 project: 前缀）；话术给上限与实收长度。
+    let longScope = "";
+    try {
+      await h.call("memory_write", {
+        kind: "fact",
+        key: "长 scope",
+        summary: "x",
+        scope: `project:${"长".repeat(41)}`,
+        provenance: "doc",
+      });
+    } catch (error) {
+      longScope = String(error?.message ?? error);
+    }
+    check(
+      "scope 超过 40 字被拒（带上限与实收）",
+      longScope.includes(String(SCOPE_MAX)) && longScope.includes("49"),
+      longScope || "没有报错",
+    );
+
+    // EN-8（2026-12-10）：body 是整段散文，但也要有域；话术给上限与实收长度。
+    let longBody = "";
+    try {
+      await h.call("memory_write", {
+        kind: "fact",
+        key: "长 body",
+        summary: "x",
+        body: "字".repeat(BODY_MAX + 1),
+        provenance: "doc",
+      });
+    } catch (error) {
+      longBody = String(error?.message ?? error);
+    }
+    check(
+      "body 超过 2048 字被拒（带上限与实收）",
+      longBody.includes(String(BODY_MAX)) && longBody.includes(String(BODY_MAX + 1)),
+      longBody || "没有报错",
+    );
+    const full = await h.call("memory_write", {
+      kind: "fact",
+      key: "满 body",
+      summary: "x",
+      body: "字".repeat(BODY_MAX),
+      provenance: "doc",
+    });
+    check("body 正好到上限可写（上限不是「小于」）", full.status === "created", JSON.stringify(full.status));
+
     let punct = null;
     try {
       await h.call("memory_write", { kind: "fact", key: "!!!", summary: "x", provenance: "doc" });
@@ -477,14 +546,14 @@ async function testWriteAreaHint() {
     await h.call("memory_area", { action: "create", id: "专项测试", desc: "默认不可见" });
     const specialArgs = { kind: "fact", key: "专项写入", summary: "x", area: ["专项测试"] };
     const special = await h.call("memory_write", specialArgs);
-    check("写进专项区的结果标记默认不可见", special.hiddenByDefault === true, JSON.stringify(special.hiddenByDefault));
+    check("写进不可召回区的结果标记默认不可见", special.hiddenByDefault === true, JSON.stringify(special.hiddenByDefault));
     check(
-      "专项区写入的渲染带提示",
+      "不可召回区写入的渲染带提示",
       h.render("memory_write", specialArgs, special).includes("默认检索看不到"),
       h.render("memory_write", specialArgs, special),
     );
     const pubArgs = { kind: "fact", key: "公共写入", summary: "y", area: ["公共测试"] };
-    await h.call("memory_area", { action: "create", id: "公共测试", desc: "默认可见", layer: "public" });
+    await h.call("memory_area", { action: "create", id: "公共测试", desc: "默认可见", recallable: true });
     const pub = await h.call("memory_write", pubArgs);
     check("写公共区不带默认不可见标记", pub.hiddenByDefault === false, JSON.stringify(pub.hiddenByDefault));
   } finally {
@@ -496,7 +565,7 @@ async function testIntakeWarnings() {
   // 2026-12-05（M-8）：分拣器并列候选的警告必须从 apply 返回值出去（工具渲染 value.warnings）。
   const appended = [];
   const ledger = { byKeyOf: () => undefined, live: () => undefined, append: async (op) => appended.push(op) };
-  const areas = { classifyDetailed: () => ({ areas: [], tie: ["甲", "乙"] }), table: () => ({ publicIds: [] }) };
+  const areas = { classifyDetailed: () => ({ areas: [], tie: ["甲", "乙"] }), table: () => ({ recallableIds: [] }) };
   const intake = createIntake({ ledger, areas, now: () => "2026-01-01T00:00:00.000Z" });
   const out = await intake.apply({ kind: "fact", key: "并列", summary: "两个区都能命中", provenance: "doc" });
   check(

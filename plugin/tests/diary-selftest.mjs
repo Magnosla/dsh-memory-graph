@@ -238,6 +238,22 @@ caseRun("9b list/unreviewed：默认全部；--limit/--offset 只做分页", () 
   finish(c);
 });
 
+// 9c.（2026-12-10 PS-8）分页参数不许静默落默认：非数字/缺值 exit 2，且不打印条目。
+// 原先 windowArg 对 `--limit abc` 返回 null，list 照样把全部条目打出来。
+caseRun("9c 分页参数非法：exit 2，不静默打印全部", () => {
+  const c = caseDir("window-bad");
+  writeIndex(c, [row("d-1"), row("d-2")]);
+  writeBody(c, "d-1");
+  writeBody(c, "d-2");
+  const abc = run(c, ["list", "--limit", "abc"]);
+  check("list --limit abc：exit 2", abc.status === 2, `exit=${abc.status} ${abc.out.trim()}`);
+  check("list --limit abc：点出参数名", abc.out.includes("--limit"), abc.out.trim());
+  check("list --limit abc：不打印条目", !/^d-/m.test(abc.out), abc.out.trim());
+  const missing = run(c, ["list", "--limit"]);
+  check("list --limit 缺值：exit 2", missing.status === 2, `exit=${missing.status} ${missing.out.trim()}`);
+  finish(c);
+});
+
 // 10 正文缺失的条目也算未检查
 caseRun("10 正文缺失的条目也算未检查", () => {
   const c = caseDir("unreviewed-missing");
@@ -309,6 +325,39 @@ caseRun("13 archive：正文进回收站、清单记 why、索引行删掉", () 
   const evil = run(c, ["purge", "d-evil"]);
   check("purge 拒绝清单里的越界文件名", evil.status !== 0 && evil.out.includes("不合法"), `status=${evil.status} ${evil.out.trim()}`);
   check("越界条目没有删掉索引", existsSync(join(c.data, "index.jsonl")));
+  // PS-2（2026-12-09）：合法 basename + 在目录内 ≠ 条目文件。清单写成 manifest.jsonl 时，
+  // 原来的两关都放行，purge 会把回收站清单本身删掉（随后回写 STALE：账本清空、正文成孤儿）。
+  const manifestNow = () => readFileSync(join(c.data, "trash", "manifest.jsonl"), "utf8");
+  appendFileSync(
+    join(c.data, "trash", "manifest.jsonl"),
+    `${JSON.stringify({ id: "d-manifest", file: "manifest.jsonl", ts: "2026-11-08T00:00:00.000Z", why: "x" })}\n`,
+    "utf8",
+  );
+  const manifestBefore = manifestNow();
+  const mf = run(c, ["purge", "d-manifest"]);
+  check(
+    "purge 拒绝把回收站清单当条目删",
+    mf.status !== 0 && mf.out.includes("不合法") && mf.out.includes("manifest.jsonl"),
+    `status=${mf.status} ${mf.out.trim()}`,
+  );
+  check(
+    "回收站清单没有被删掉",
+    existsSync(join(c.data, "trash", "manifest.jsonl")) && manifestNow() === manifestBefore,
+    manifestNow(),
+  );
+  // 正常条目文件仍然能删（新造一条带日期前缀的条目）。
+  writeFileSync(join(c.data, "trash", "2026-11-09-d-ps2.md"), "时间：2026-11-09\n一句话：条目d-ps2\n\n", "utf8");
+  appendFileSync(
+    join(c.data, "trash", "manifest.jsonl"),
+    `${JSON.stringify({ id: "d-ps2", file: "2026-11-09-d-ps2.md", ts: "2026-11-09T00:00:00.000Z", why: "x" })}\n`,
+    "utf8",
+  );
+  const okEntry = run(c, ["purge", "d-ps2"]);
+  check(
+    "正常条目文件仍能 purge",
+    okEntry.status === 0 && !existsSync(join(c.data, "trash", "2026-11-09-d-ps2.md")) && !manifestNow().includes("d-ps2"),
+    `status=${okEntry.status} ${okEntry.out.trim()}`,
+  );
   const missing = run(c, ["purge", "d-arc"]);
   check("purge 找不到 id 时报错", missing.status !== 0 && missing.out.includes("回收站里没有这个 id"), `status=${missing.status} ${missing.out.trim()}`);
   finish(c);

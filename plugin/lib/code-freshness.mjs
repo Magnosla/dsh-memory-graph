@@ -13,9 +13,10 @@ import { join } from "node:path";
 import { RUNTIME_DIRS } from "./layers.mjs";
 import { runtimeFiles } from "./change-set.mjs";
 import { readText } from "./text-io.mjs";
+import { entryName, packageJsonPath } from "./paths.mjs";
 
 const CODE_EXT = [".js", ".mjs"];
-const ROOT_FILES = ["index.js"];
+const ROOT_FILES = [entryName()];
 
 const touch = (path) => {
   try {
@@ -69,13 +70,13 @@ export function newestCodeMtime(pluginDir, files) {
 /** package.json 的版本；读不到给空串（不把「读不到」报成「版本不同」）。 */
 export function pluginVersion(pluginDir) {
   try {
-    return String(JSON.parse(readText(join(pluginDir, "package.json"))).version ?? "");
+    return String(JSON.parse(readText(packageJsonPath(pluginDir))).version ?? "");
   } catch {
     return "";
   }
 }
 
-const RELOAD_ADVICE = "重启 DSH 生效（或先跑 node gate.mjs 看原因）";
+const RELOAD_ADVICE = "先跑 node gate.mjs（绿则自动重载）；仍不生效再重启 DSH";
 
 /** 2 秒容差吸收同一批写入的时间差；这是「实例不旧于代码」判定的唯一容差值。 */
 export const FRESH_SLACK_MS = 2000;

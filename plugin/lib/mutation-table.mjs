@@ -7,6 +7,8 @@
 // 表本身仍是 tests/mutate-check.mjs 里的字面量（数据，不是这里的数据结构）：
 // 这里只读文本，不另存一份，避免两份表漂移。
 
+import { entryName } from "./paths.mjs";
+
 /**
  * 从变异表的文本里读出条目（2026-11-23，待办 13）：根 CLI 要「变异名 → 锚点/expect」，
  * 但表仍是 tests/mutate-check.mjs 里的字面量——这里只读文本，不另存一份数据。
@@ -134,7 +136,7 @@ export function invalidMutationTargets(mutations) {
   // `m.file ?? "index.js"` 同口径；真缺 file 时锚点预检会去 index.js 找 old，找不到就按坏锚点退出。
   const bad = [];
   for (const m of mutations) {
-    const file = typeof m.file === "string" && m.file.length > 0 ? m.file : "index.js";
+    const file = typeof m.file === "string" && m.file.length > 0 ? m.file : entryName();
     if (file.startsWith("tests/")) bad.push(`${m.name}：${file}`);
   }
   return bad;

@@ -18,8 +18,8 @@ import { existsSync, statSync } from "./fs-kernel.mjs";
 import { isAbsolute } from "node:path";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
-import { PATCH_FILE, isProfilePath, isProfilePatch } from "./paths.mjs";
-import { canonName, canonPath, pathKey, resolveTarget } from "./guard-path.mjs";
+import { PATCH_FILE, graphFileName, isProfilePath, isProfilePatch, packageJsonName } from "./paths.mjs";
+import { WORKSPACE_ROOT_MISSING, canonName, canonPath, pathKey, resolveTarget, workspaceRootProvider } from "./guard-path.mjs";
 import { sessionIdOf } from "./host-text.mjs";
 
 /** 消费者声明：根/数据根由组合根注入（data 边，见 lib/contracts.mjs）。 */
@@ -33,7 +33,7 @@ const DEFAULT_LIMIT = 2000; // read 的默认页大小：没给 limit 时按 [of
 // profile 的判据已收进 lib/paths.mjs 的 isProfilePath / isProfilePatch（2026-12-05）；
 // 这里只留“哪些文件永远不该手改”的白名单。
 const NEVER_EDIT = new Set(["cordis.yml", "pnpm-lock.yaml", "pnpm-workspace.yaml"]);
-const EDIT_WITH_BACKUP = new Set([PATCH_FILE, "package.json"]);
+const EDIT_WITH_BACKUP = new Set([PATCH_FILE, packageJsonName()]);
 
 /** 行数：与 read 的 totalLines 同口径（末尾换行不另算一行）。 */
 export function countLines(target) {
@@ -127,16 +127,17 @@ export function createWriteGuard({
   // execution 对象 → 这一次 read 实际登记的 { key, window }（2026-12-05 低3）：
   // 撤窗口必须认「这一次」，不能按路径找最近一条——那会误撤上一次成功读的窗口。
   const pendingReads = new WeakMap();
-  // 相对路径的基准＝工作区根（插件是 workspace\_AI协作区\记忆系统\plugin，往上是三层；
-  // `pluginDir/../..` 是 `_AI协作区`，不是工作区根）。归一实现在 lib/guard-path.mjs，
-  // 五处守卫共用一份——否则「同一份参数，一个守卫检查了、另一个静默跳过」。
-  // 2026-12-05（M-5）：基准由组合根注入（organs/guards 传同一个 root）；守卫不再自己推。
+  // 相对路径的基准＝工作区根（宿主的 workingDirectory.get(session)，2026-12-10 / M-01：会话目录）。
+  // 2026-12-09（HS-6）：取值器每次调用现取——不再在这里按「插件树上三步」推一份（推出来的树与
+  // 宿主实际用的基准无关），也不在构造期把服务值锁成常量（apply 期服务可能还没 ACTIVE）。
+  // 取值器收 execution（M-01）：基准是**这一次调用所属会话**的目录；归一实现在 lib/guard-path.mjs，
+  // 参数形状由 lib/guard-args.mjs 统一读出——否则「一个守卫检查了、另一个静默跳过」。
   if (workspaceRoot === "") {
     throw new Error(
       "createWriteGuard 需要 workspaceRoot：根由组合根注入（organs/guards），守卫不自己推（lib/contracts.mjs 的 data 边）。",
     );
   }
-  const root = workspaceRoot;
+  const root = workspaceRootProvider(workspaceRoot);
   if (graphPath === "") {
     throw new Error(
       "createWriteGuard 需要 graphPath：数据根由组合根注入（index → organs/guards），守卫不自己拼（data.root）。",
@@ -154,14 +155,14 @@ export function createWriteGuard({
   function graphFileOf(target) {
     for (const base of [graphPath, `${graphPath}.bak`]) {
       if (pathKey(target) === pathKey(base)) {
-        return base === graphPath ? "graph.json" : "graph.json.bak";
+        return base === graphPath ? graphFileName() : graphFileName() + ".bak";
       }
     }
     return null;
   }
   const keyOf = (execution, target) => `${sessionIdOf(execution?.agent)}\u0000${pathKey(target)}`;
 
-  const targetOf = (raw) => resolveTarget(raw, { workspaceRoot: root });
+  const targetOf = (raw, rootValue) => resolveTarget(raw, { workspaceRoot: rootValue });
 
   // 插件树边界由组合根注入谓词（insidePluginTree），守卫不拿 pluginDir——自己拼的原料没有（2026-12-07）。
   // 「在树内」只有一处实现（lib/guard-path.mjs 的 isUnder），别在这里再写一份前缀比较。
@@ -198,7 +199,7 @@ export function createWriteGuard({
     if (args === undefined) return;
     const raw = pathArg(args).trim();
     if (raw === "") return;
-    const target = targetOf(raw);
+    const target = targetOf(raw, root(execution));
     if (target === null) return;
     try {
       const st = stat(target);
@@ -213,8 +214,10 @@ export function createWriteGuard({
     if (args === undefined) return undefined;
     const raw = pathArg(args).trim();
     if (raw === "") return undefined;
-    const target = targetOf(raw);
-    if (target === null) return undefined;
+    // 2026-12-09（HS-6）：相对路径拿不到工作区根就 fail-closed——原先 target=null 直接返回
+    // undefined，等于这道守卫静默跳过、写照常放行；那正是本决定要根除的坑。
+    const target = targetOf(raw, root(execution));
+    if (target === null) return WORKSPACE_ROOT_MISSING;
 
     if (execution.name === "edit" || execution.name === "write") {
       const lock = mutationInFlight();
@@ -255,7 +258,7 @@ export function createWriteGuard({
     // 2026-12-04 审计：判据原来只看「不在插件树」，任意别的项目的 package.json 也被拒、
     // 话术却说 profile。收窄到真正的 profile 路径（与 edit 分支共用 isProfilePath 这一份判据）；
     // 仍是「所有 profile」而不是「当前 profile」——别退回到 2026-12-02 撤掉的那种更窄写法。
-    if (base === "package.json" && isProfilePath(canonical) && !insidePlugin(target)) {
+    if (base === packageJsonName() && isProfilePath(canonical) && !insidePlugin(target)) {
       return "不写 profile 的 package.json：依赖与安装只放插件自己的清单。";
     }
     if (!exists(target)) return undefined;

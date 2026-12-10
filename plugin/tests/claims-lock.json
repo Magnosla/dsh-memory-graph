@@ -1,0 +1,244 @@
+{
+  "$howTo": [
+    "这张表锁「注释里的承诺」：凡是说「A 与 B 共用这一份 / 必须一致 / 两处口径若分家」的注释，都必须指出一条会因承诺被破坏而红的断言（测试名 + 所在套件），或者指出 mutate-check 里对应的变异用例。指不出就改注释——承诺不能只活在注里。",
+    "tests/suites/static-guards-selftest.mjs 三向对账：① 表里每条声明的原句还在源码里（删注释没删表 = 表漂，红）；② 每条声明指的断言名真的在对应套件文件里（测试改名/删了 = 红）；③ 活树里出现表外/豁免外的承诺注释 = 红（新增承诺先给断言，或改写成事实）。",
+    "豁免不是垃圾桶：只收「同一份文件 / 同一份字节 / 同一份记录 / 同源 GET」这类说的是对象同一性、不是「两处实现要保持一致」的语句，以及回顾已修缺陷的过去时叙述。每条都要写理由，而且原句删了也会红（防豁免表发霉）。",
+    "判定面是活树（插件根 *.mjs + GATED_DIRS 下的 *.mjs），不含 tests/ 与 backups/。承诺类措辞的定义与反例写在 tests/suites/static-guards-selftest.mjs 的 PROMISE_RE 旁边。",
+    "为什么只收「两处/两份」式承诺：那是会被静默分家的东西。单文件自我描述（如「xx 的唯一实现」）归 lib/contracts.mjs 的 unique + forbid 与 tests/sites-lock.json 管，不在这张表里重复一遍。"
+  ],
+  "claims": [
+    {
+      "file": "changelog.mjs",
+      "line": 16,
+      "quote": "与 release / sync-docs 同一份",
+      "asserts": [{ "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：登记的消费者都还在调（过期＝红）" }],
+      "why": "parseParams 的消费者锁：changelog / release / sync-docs 三个 CLI 都登记在 tests/sites-lock.json。"
+    },
+    {
+      "file": "release.mjs",
+      "line": 21,
+      "quote": "与 changelog / sync-docs 共用一份",
+      "asserts": [{ "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：登记的消费者都还在调（过期＝红）" }],
+      "why": "同上：parseParams 站点锁。"
+    },
+    {
+      "file": "sync-docs.mjs",
+      "line": 27,
+      "quote": "与 release / changelog 共用一份",
+      "asserts": [{ "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：登记的消费者都还在调（过期＝红）" }],
+      "why": "同上：parseParams 站点锁。"
+    },
+    {
+      "file": "backup.mjs",
+      "line": 8,
+      "quote": "与 changelog/release/sync-docs 同源",
+      "asserts": [
+        { "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：实况消费者都已登记（新增未登记＝红）" },
+        { "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：cli-params 的调用方不手写 argv（未知参数不再被静默忽略）" }
+      ],
+      "why": "M-11：backup.mjs 收进 parseParams，登记在 tests/sites-lock.json；再手写 argv 会被第二条扫描抓住。"
+    },
+    {
+      "file": "organs/ledger.mjs",
+      "line": 830,
+      "quote": "判据与 byKey 索引同源",
+      "asserts": [
+        { "suite": "tests/suites/guards-selftest.mjs", "name": "M-12 activeClash 排除区定义、只认 active" },
+        { "suite": "tests/suites/guards-selftest.mjs", "name": "M-12 建区后同名记忆仍可还原（区定义不算冲突）" }
+      ],
+      "why": "M-12：activeClash 与 byKeyOf 同归一（keyIndex）；区定义节点不是记忆、只有 active 算冲突。两条断言分别打这两侧。"
+    },
+    {
+      "file": "tools/area.mjs",
+      "line": 56,
+      "quote": "（与 byKeyOf 同源：排除区定义、只认 active）",
+      "asserts": [
+        { "suite": "tests/suites/guards-selftest.mjs", "name": "M-12 建区后同名记忆仍可还原（区定义不算冲突）" }
+      ],
+      "why": "M-12：还原冲突判定不再自抄全表扫描，改调 ledger.activeClash；这条断言在旧实现上必红。"
+    },
+    {
+      "file": "lib/paths.mjs",
+      "line": 170,
+      "quote": "豁免判据的唯一出处",
+      "asserts": [
+        { "suite": "tests/suites/policy-selftest.mjs", "name": "paths.isChangelog 只认顶层变更记录" },
+        { "suite": "tests/suites/policy-selftest.mjs", "name": "doc-guard 拒绝变更记录里的「最后更新」行（M-15）" }
+      ],
+      "why": "M-15：豁免判据只此一处；第二条断言证明豁免没有扩到 checkDocs（整份早退会放行标签行）。"
+    },
+    {
+      "file": "wire/host-edge.mjs",
+      "line": 211,
+      "quote": "服务端只由 lib/confirm.mjs 的 CORRECTION_PREFIX 提供",
+      "asserts": [
+        { "suite": "tests/suites/host-boundary-selftest.mjs", "name": "E-07：client 不得出现 memory-correct- 字面量（前缀只由宿主下发）" }
+      ],
+      "why": "E-07：判错前缀的生产者只有 lib/confirm.mjs；承诺句登在 host-edge（面内 *.mjs）。client.js 在承诺表判定面外（本表只扫 *.mjs + GATED_DIRS），所以选「不扩面」：client 由 E-07 的根 *.js 扫描管，不走承诺表——若扩面会把 index.js 的 4 条既有承诺一起拉进来，收益不抵成本。"
+    },
+    {
+      "file": "lib/area-table.mjs",
+      "line": 13,
+      "quote": "写 areaDef 与写节点的 area 字段都走这一份",
+      "asserts": [
+        { "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：实况消费者都已登记（新增未登记＝红）" },
+        { "mutation": "M711 区名不做 NFKC" }
+      ],
+      "why": "checkAreaName 的消费者锁（organs/areas、organs/ledger、tools/area）；变异 M711 证明「区名不归一」会被抓。"
+    },
+    {
+      "file": "lib/contracts.mjs",
+      "line": 65,
+      "quote": "读同一份（DSH_MEMORY_DATA > 提示 > 默认）",
+      "asserts": [{ "suite": "tests/suites/static-guards-selftest.mjs", "name": "契约图：消费者都真的接上" }],
+      "why": "data.root 的 refs 由契约图核对：登记的消费者必须真的用生产者的值。"
+    },
+    {
+      "file": "lib/gate-steps.mjs",
+      "line": 32,
+      "quote": "与 classify 的 C 级同源",
+      "asserts": [
+        { "suite": "tests/suites/gate-selftest.mjs", "name": "分级：lib 是 C" },
+        { "mutation": "M156 层白名单失效" }
+      ],
+      "why": "classify 的分级从 LAYERS 读；变异 M156 把层白名单改坏必须红。"
+    },
+    {
+      "file": "lib/paths.mjs",
+      "line": 6,
+      "quote": "CLI 读同一份",
+      "asserts": [{ "suite": "tests/suites/static-guards-selftest.mjs", "name": "契约图：消费者都真的接上" }],
+      "why": "data.root 的 refs 包含 CLI 侧消费者，由契约图核对接线。"
+    },
+    {
+      "file": "lib/shell-workdir.mjs",
+      "line": 1,
+      "quote": "ps 工具与 pwsh 守卫共用这一份",
+      "asserts": [{ "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：实况消费者都已登记（新增未登记＝红）" }],
+      "why": "resolveWorkdir 的站点锁：index.js / lib/pwsh-guard.mjs / tools/ps.mjs 三个消费者登记在 tests/sites-lock.json。"
+    },
+    {
+      "file": "lib/links.mjs",
+      "line": 10,
+      "quote": "共用这一份判据",
+      "asserts": [{ "suite": "tests/suites/relations-selftest.mjs", "name": "未知关系类型被拒" }],
+      "why": "工具路径拒绝未知类型走的是 lib/links.mjs 的类型表；这条经 memory_link 可见出口验证同一份判据。"
+    },
+    {
+      "file": "lib/model.mjs",
+      "line": 3,
+      "quote": "三处必须同源",
+      "asserts": [
+        { "mutation": "M138 坏 key 也进索引" },
+        { "mutation": "M708 key 控制字符照收" }
+      ],
+      "why": "两条变异分别打索引侧与写入口侧的 key 判据；判据一旦分家，至少一条红。"
+    },
+    {
+      "file": "lib/model.mjs",
+      "line": 90,
+      "quote": "三处同源",
+      "asserts": [{ "mutation": "M138 坏 key 也进索引" }],
+      "why": "入口归一让索引与检索同源；M138 让坏 key 进索引必须红。"
+    },
+    {
+      "file": "lib/node-tables.mjs",
+      "line": 2,
+      "quote": "必须用同一份表",
+      "asserts": [
+        { "mutation": "M137 同 key 双 active 放行" },
+        { "mutation": "M13 同 key 重复写入不拒" }
+      ],
+      "why": "盘上校验（graph-check）与写入校验各有一条变异；表若分家，两侧至少一侧看不见。"
+    },
+    {
+      "file": "domains/intake.mjs",
+      "line": 45,
+      "quote": "graph-check 用的是同一份",
+      "asserts": [{ "mutation": "M708 key 控制字符照收" }],
+      "why": "写入口的 key 形状判据来自 lib/model.mjs；M708 拆掉它必须红。"
+    },
+    {
+      "file": "domains/recall.mjs",
+      "line": 242,
+      "quote": "共用这一份打分",
+      "asserts": [
+        { "suite": "tests/suites/write-selftest.mjs", "name": "写完一条会给出相近候选" },
+        { "suite": "tests/suites/tools-selftest.mjs", "name": "有相近未连时 read 给候选" }
+      ],
+      "why": "memory_write 与 memory_read 两条出口都走同一份「相近未连」打分：两边各有一条断言。"
+    },
+    {
+      "file": "organs/diary-write.mjs",
+      "line": 1,
+      "quote": "共用同一份实现",
+      "asserts": [{ "suite": "tests/suites/diary-write-selftest.mjs", "name": "日记坏行：CLI 写被拒（不带着坏行重建索引）" }],
+      "why": "CLI 若各写一份 writer，坏行闸不会自动继承；这条断言走的是 CLI 的写路径。"
+    },
+    {
+      "file": "organs/injection.mjs",
+      "line": 25,
+      "quote": "与 check-injection 同一份",
+      "asserts": [{ "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：实况消费者都已登记（新增未登记＝红）" }],
+      "why": "budgetOf 的站点锁：check-injection 与 organs/injection 两个消费者登记在 tests/sites-lock.json。"
+    },
+    {
+      "file": "organs/usage.mjs",
+      "line": 167,
+      "quote": "共用同一份记账",
+      "asserts": [{ "suite": "tests/suites/usage-selftest.mjs", "name": "宿主没送 turn-stopping 时进新回合会补结算" }],
+      "why": "回合结束与回合推进两条路径走同一份结算；补结算那条断言盖的是后一条路径。"
+    },
+    {
+      "file": "lib/write-guard.mjs",
+      "line": 81,
+      "quote": "`CORDIS.YML` 与 `cordis.yml`",
+      "asserts": [{ "suite": "tests/suites/write-guard-selftest.mjs", "name": "大小写不同的写法认成同一份" }],
+      "why": "canonName 的同一性由这条路验证：大小写变体必须落成同一份文件。"
+    },
+    {
+      "file": "lib/graph-check.mjs",
+      "line": 59,
+      "quote": "盘上放过就是同一决定两处口径",
+      "asserts": [
+        { "mutation": "M810 缺省 status 不按 active 判" },
+        { "mutation": "M809 archived 的旧 key 也进形状判据" }
+      ],
+      "why": "缺省 status 按 active、archived 豁免是同一个决定的两侧；两条变异分别打这两侧，判据一改就红。"
+    },
+    {
+      "file": "lib/reload-guard.mjs",
+      "line": 46,
+      "quote": "票键：会话 + 归一化路径。用 pathKey（与 manualPatch 的等值判据同一份归一）",
+      "asserts": [{ "suite": "tests/suites/guards-selftest.mjs", "name": "重载票：反斜杠写法沿用同一张票（放行）" }],
+      "why": "票键归一：退回 raw toLowerCase 时，`/` 与 `\\` 各算一张票，该断言变红。"
+    },
+    {
+      "file": "lib/reload-guard.mjs",
+      "line": 14,
+      "quote": "`/` 与 `\\` 写法必须共用一张票",
+      "asserts": [{ "suite": "tests/suites/guards-selftest.mjs", "name": "重载票：反斜杠写法沿用同一张票（放行）" }],
+      "why": "同上，头注那一版；两处说的是同一个决定。"
+    }
+  ],
+  "exempt": [
+    { "file": "check-injection.mjs", "line": 5, "quote": "体检的规则」是同一份文件", "reason": "「同一份」指同一个 inject.json 文件，不是两处实现。" },
+    { "file": "check-injection.mjs", "line": 99, "quote": "打印与退出码判的是同一份", "reason": "同一个对象的内存引用；控制流事实，不是跨处承诺。" },
+    { "file": "lib/atomic.mjs", "line": 47, "quote": "写下去的」与「读回来的」是同一份", "reason": "同一段字节的 sha 基准；对象同一性，不是实现份数。" },
+    { "file": "lib/backup.mjs", "line": 179, "quote": "是同一份内容", "reason": "同一份快照内容（去重判断）；内容同一性，不是实现份数。" },
+    { "file": "lib/docs-backup.mjs", "line": 32, "quote": "手册.md` 是同一份", "reason": "同一个文件的两个路径写法（UNC 与盘符）；对象同一性。" },
+    { "file": "lib/graph-check.mjs", "line": 29, "quote": "复用 validateGraph 同一份规则", "reason": "文件在另一代理的改动面上（不得编辑）；声明未登记，已在报告里列为存疑。" },
+    { "file": "lib/guard-args.mjs", "line": 17, "quote": "同一份参数一个检查了", "reason": "过去时：回顾 2026-12-02 已修的漏检缺陷，不是对未来的承诺。" },
+    { "file": "lib/guard-path.mjs", "line": 5, "quote": "同一份 write 参数", "reason": "过去时：缺陷回顾（同一份参数曾被不同守卫分别处理）。" },
+    { "file": "lib/guard-path.mjs", "line": 126, "quote": "同一份参数，一个守卫检查了", "reason": "过去时：同上，2026-12-02 收窄后的回顾。" },
+    { "file": "lib/inject-read.mjs", "line": 39, "quote": "两处口径不一致", "reason": "过去时：描述曾经的两处口径偏差。" },
+    { "file": "lib/inject-read.mjs", "line": 77, "quote": "都指向同一份源文件", "reason": "同一个源文件（绝对路径指向）；对象同一性。" },
+    { "file": "tools/test.mjs", "line": 37, "quote": "同一份适配层", "reason": "tools/ 不在本代理可改面；且「同一份」指同一适配层模块内部，不是跨处承诺。" },
+    { "file": "organs/diary-write.mjs", "line": 79, "quote": "sha 与 fresh 读同源", "reason": "同一份字节（先取 sha 再读）；过去时缺陷回顾。" },
+    { "file": "organs/ledger.mjs", "line": 300, "quote": "必须来自同一份字节", "reason": "字节同一性（解析输入与基准 sha）。" },
+    { "file": "organs/ledger.mjs", "line": 601, "quote": "用同一份字节", "reason": "字节同一性（解析与基准 sha）。" },
+    { "file": "wire/host-edge.mjs", "line": 230, "quote": "同源 GET", "reason": "HTTP 同源（same-origin），不是实现承诺。" },
+    { "file": "wire/host-edge.mjs", "line": 247, "quote": "与徽标同源", "reason": "数据同源：读同一个投影快照，不是两份实现。" },
+    { "file": "lib/write-guard.mjs", "line": 78, "quote": "尾点变体不该绕过", "reason": "「同一份文件」指 Windows 上尾点变体落同一个文件；对象同一性。" }
+  ]
+}

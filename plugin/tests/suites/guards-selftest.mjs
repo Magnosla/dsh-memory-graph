@@ -5,31 +5,34 @@
 // 依赖：../harness.mjs + 下面这些模块。
 // covers: 全树（静态检查）
 
-import { check, freshRoot, makeHarness, PLUGIN, runEach, skip, tally } from "../harness.mjs";
+import { check, checkHas, freshRoot, makeHarness, patchGraph, PLUGIN, runEach, skip, tally, testId } from "../harness.mjs";
 import { badWireImports } from "../../lib/policy-scan.mjs";
 import { STATE_FILES } from "../../immunity/state.mjs";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, normalize } from "node:path";
-import { posixPath } from "../../lib/guard-path.mjs";
+import { dirname, isAbsolute, join, normalize } from "node:path";
+import { posixPath, workspaceRootProvider } from "../../lib/guard-path.mjs";
 import { CODE_FILES, snapshot } from "../../lib/backup.mjs";
-import { GATED_DIRS, HOST_WHITELIST, LAYERS, allowedImport, emptyLayers, factoryMismatch, hostAccessProblem, indexStateProblem, moduleNameProblem } from "../../lib/layers.mjs";
+import { GATED_DIRS, LAYERS, allowedImport, emptyLayers, factoryMismatch, hostAccessProblem, indexStateProblem, moduleNameProblem } from "../../lib/layers.mjs";
+import { entryFileNames } from "../../lib/paths.mjs";
 import { GUARD_FACE } from "../../lib/guard-face.mjs";
 import { registryProblems } from "../../lib/set-registry.mjs";
 import { createGuards } from "../../organs/guards.mjs";
-import { STATUSES } from "../../lib/node-tables.mjs";
+import { createLedger } from "../../organs/ledger.mjs";
+import { createReloadGuard } from "../../lib/reload-guard.mjs";
+import { isStatus } from "../../lib/node-tables.mjs";
 import { checkLog, insertRow, tableProblems } from "../../lib/changelog.mjs";
 import { createChangelogGuard } from "../../lib/changelog-guard.mjs";
 import { createDocGuard } from "../../lib/doc-guard.mjs";
 import { isInstanceFresh, newestCodeMtime, staleCodeLine } from "../../lib/code-freshness.mjs";
 import { packGaps, runtimeFiles } from "../../lib/change-set.mjs";
-import { latestLoggedVersion } from "../../lib/version-log.mjs";
+import { latestLoggedDate, latestLoggedVersion } from "../../lib/version-log.mjs";
 import { createDocSync, toolNamesInSource } from "../../lib/doc-sync.mjs";
 import { decodeUtf8, encodeUtf8, appendText } from "../../lib/text-io.mjs";
-import { composeAreaTable, pickScoredAreas } from "../../lib/area-table.mjs";
+import { areaNodeOf, pickScoredAreas, projectAreaTable } from "../../lib/area-table.mjs";
 import { createDocsBackupGuard } from "../../lib/docs-backup.mjs";
-import { TOOL_FACE } from "../../lib/tool-face.mjs";
+import { expectedToolNames, toolFaceNames } from "../../lib/tool-face.mjs";
 import { MUTATION_TIMEOUT_MS, VERIFY_TIMEOUT_MS } from "../../lib/verify/timeouts.mjs";
 
 
@@ -381,24 +384,27 @@ function testArchitectureGuards() {
     "",
   );
 
-  // 拆分阈值是提醒不是红：经验值，不该拦交付。
-  // 2026-12-02 两处修正：① `len > 350 || ex > 12` 会把 91 行 / 13 导出的数据表（lib/layers.mjs）
-  // 报成偏大——导出多而正文短的是表，不是「该拆」的信号，加个行数下限；
-  // ② 原来只扫 LAYERS 的层目录，根文件（diary.mjs 613 行、gate.mjs 568 行）从来没被提过。
-  const fat = [];
-  const measure = (label, abs, name) => {
-    const src = strip(readFileSync(join(abs, name), "utf8"));
-    const len = src.split(/\r?\n/).length;
-    const ex = [...src.matchAll(/^export\s+/gm)].length;
-    if (len > 350 || (ex > 12 && len >= 200)) fat.push(`${label}/${name}（${len} 行 / ${ex} 导出）`);
-  };
-  for (const layer of LAYERS) {
-    const abs = join(PLUGIN, layer.dir);
-    if (!existsSync(abs)) continue;
-    for (const name of readdirSync(abs).filter((n) => n.endsWith(".mjs"))) measure(layer.dir, abs, name);
+  // 2026-12-10 用户裁定：默认静默，设 `GATE_FAT_WARN=1` 才打印。
+  // 拆分阈值是提醒不是红：经验值，不该拦交付；用户裁定这条提醒目前是纯成本，所以默认连扫都不扫。
+  if (process.env.GATE_FAT_WARN === "1") {
+    // 2026-12-02 两处修正：① `len > 350 || ex > 12` 会把 91 行 / 13 导出的数据表（lib/layers.mjs）
+    // 报成偏大——导出多而正文短的是表，不是「该拆」的信号，加个行数下限；
+    // ② 原来只扫 LAYERS 的层目录，根文件（diary.mjs 613 行、gate.mjs 568 行）从来没被提过。
+    const fat = [];
+    const measure = (label, abs, name) => {
+      const src = strip(readFileSync(join(abs, name), "utf8"));
+      const len = src.split(/\r?\n/).length;
+      const ex = [...src.matchAll(/^export\s+/gm)].length;
+      if (len > 350 || (ex > 12 && len >= 200)) fat.push(`${label}/${name}（${len} 行 / ${ex} 导出）`);
+    };
+    for (const layer of LAYERS) {
+      const abs = join(PLUGIN, layer.dir);
+      if (!existsSync(abs)) continue;
+      for (const name of readdirSync(abs).filter((n) => n.endsWith(".mjs"))) measure(layer.dir, abs, name);
+    }
+    for (const name of readdirSync(PLUGIN).filter((n) => /\.(mjs|js)$/.test(n))) measure(".", PLUGIN, name);
+    if (fat.length > 0) console.warn(`⚠ 文件偏大（提醒，不是失败）：${fat.join("；")}——行数不是拆分理由，判据见 架构.md §3.3`);
   }
-  for (const name of readdirSync(PLUGIN).filter((n) => /\.(mjs|js)$/.test(n))) measure(".", PLUGIN, name);
-  if (fat.length > 0) console.warn(`⚠ 文件偏大（提醒，不是失败）：${fat.join("；")}——行数不是拆分理由，判据见 架构.md §3.3`);
 
   // ⑩ 文档不撒谎：架构 §1 引用的断言名必须真实存在。
   const archPath = join(PLUGIN, "..", "架构.md");
@@ -422,6 +428,8 @@ function testArchitectureGuards() {
     check("主表行都在标记之前", state.late.length === 0, state.late.map((line) => line.slice(0, 24)).join("；"));
     check("变更记录按日期不减", state.outOfOrder.length === 0, state.outOfOrder.slice(0, 3).join("；"));
     check("变更记录表格没粘行", state.badRows.length === 0, state.badRows.slice(0, 3).join("；"));
+    // M-16（2026-12-10）：日期行还必须是真实日历日；真实记录历史行全是真日期（实测 0 条）。
+    check("变更记录日期都是真实日历日", state.badDates.length === 0, state.badDates.slice(0, 3).join("；"));
   }
   // 规则本身的正负例：不依赖真实文件，变异跑在插件副本里（副本没有 变更记录.md）也能验。
   const merged = ["| 日期 | 变更 |", "|---|---|", "| 2026-11-22 | 甲 |：乙 |"];
@@ -457,6 +465,36 @@ function testArchitectureGuards() {
     String(tryInsert(lateBase, "v0.9.0")).includes("标记之后"),
     String(tryInsert(lateBase, "v0.9.0")),
   );
+  // M-16（2026-12-10）：日期判据从「形状」变成「形状 + 真实日历日」。
+  // 红例：旧实现只查 `^\d{4}-\d{2}-\d{2}$`，`2026-12-32` 会写进去、checkLog 也不报。
+  const badCalendar = [
+    "# 变更记录",
+    "",
+    "| 日期 | 版本 | 变更 |",
+    "|---|---|---|",
+    "| 2026-12-01 | v1.0.0 | ok |",
+    "| 2026-12-32 | v2.0.0 | bad |",
+    "",
+    "<!-- 变更记录主表到此为止 -->",
+    "",
+    "## 附：历史",
+    "",
+  ].join("\n");
+  const badCalendarState = checkLog(badCalendar);
+  check(
+    "变更记录拒非法日历日",
+    (badCalendarState.badDates ?? []).length === 1 && (badCalendarState.badDates ?? [])[0] === "2026-12-32",
+    JSON.stringify(badCalendarState.badDates ?? null),
+  );
+  const badDateInsert = (() => {
+    try {
+      insertRow(dupBase, { date: "2026-12-32", version: "9.9.9", notes: "x" });
+      return null;
+    } catch (error) {
+      return String(error?.message ?? error);
+    }
+  })();
+  check("变更记录插入拒非法日历日", String(badDateInsert).includes("真实日历日"), String(badDateInsert));
   // 手改一律拒：插入点位该由 marker + 日期算出，CLI 顺手校验日期/版本/表形。
   // 手改只拦「日期行增删」：用临时文件测，不依赖真仓库的 变更记录.md（变异副本里没有它）。
   const guardDir = mkdtempSync(join(tmpdir(), "memory-chlog-"));
@@ -579,6 +617,13 @@ async function testCodeFreshness() {
       latestLoggedVersion("| 2026-11-20 | v2.0.0 | a |\n| 2026-11-21 | v2.1.0 | b |") ?? "(null)",
     );
     check("版本日志：旧格式行不算版本", latestLoggedVersion("| 2026-11-05 | 首版 |") === null);
+    // M-08 日期侧（2026-12-10）：旧格式行的整格不是日期，前缀正则会把 `2026-11-12 [A]` 算进最新日期。
+    // 旧格式行放在新格式行**之后**才够尖（否则取到的都是后一行）。
+    check(
+      "版本日志：旧格式行的日期不计入最新日期",
+      latestLoggedDate("| 2026-11-20 | v2.0.0 | a |\n| 2026-11-12 [A] | 旧格式行 |") === "2026-11-20",
+      latestLoggedDate("| 2026-11-20 | v2.0.0 | a |\n| 2026-11-12 [A] | 旧格式行 |") ?? "(null)",
+    );
     const changelogPath = join(PLUGIN, "..", "变更记录.md");
     if (existsSync(changelogPath)) {
       const banned = /未做|未验证|已知缺口|遗留|翻转点/;
@@ -776,6 +821,35 @@ async function testDocMapWarn() {
     );
     check("autofillPlan 会删掉已不存在的条目", auto.removed.includes("ghost.mjs"), JSON.stringify(auto.removed));
 
+    // PS-4（2026-12-10 审计遗留）：坏/缺 file-map 原先把 readJson 的栈抛给 CLI（facts() 那半边已包）。
+    // 两个入口都如实报「解析失败 + 文件名」：不抛穿、也不静默跳过。
+    const badMap = join(root, "file-map-broken.json");
+    writeFileSync(badMap, "{ not json", "utf8");
+    const planBad = (() => {
+      try {
+        return createDocSync({ pluginDir: PLUGIN, docPath: doc, fileMapPath: badMap }).plan();
+      } catch (error) {
+        return { threw: String(error?.message ?? error) };
+      }
+    })();
+    const autoBad = (() => {
+      try {
+        return createDocSync({ pluginDir: PLUGIN, docPath: doc, fileMapPath: badMap }).autofillPlan();
+      } catch (error) {
+        return { threw: String(error?.message ?? error) };
+      }
+    })();
+    check(
+      "坏 file-map：plan 不抛穿且报出文件名",
+      planBad.threw === undefined && planBad.ok === false && String(planBad.reason).includes("file-map.json"),
+      JSON.stringify(planBad).slice(0, 160),
+    );
+    check(
+      "坏 file-map：autofillPlan 不抛穿且报出文件名",
+      autoBad.threw === undefined && autoBad.ok === false && String(autoBad.reason).includes("file-map.json"),
+      JSON.stringify(autoBad).slice(0, 160),
+    );
+
     // 2026-12-03（C-5）：只认 defineTool 首参的 name，schema 里的 name 不算工具名。
     const toolSrc = 'defineTool({ name: "memory_x", parameters: { name: { type: "string" } } }); const other = { name: "not_a_tool" };';
     check(
@@ -800,8 +874,20 @@ async function testDocMapWarn() {
     const dataRoot = join(root, "elsewhere-data");
     mkdirSync(join(dataRoot, "memory"), { recursive: true });
     writeFileSync(
-      join(dataRoot, "memory", "areas.json"),
-      JSON.stringify({ defaultPublic: [], areas: [{ id: "搬迁区", layer: "public", desc: "t" }] }),
+      join(dataRoot, "memory", "graph.json"),
+      JSON.stringify({
+        version: 1,
+        savedAt: "",
+        nodes: [
+          areaNodeOf({
+            id: "m_aaaa0000-0000-4000-8000-000000000001",
+            key: "搬迁区",
+            desc: "t",
+            recallable: true,
+            ts: "2026-12-09T00:00:00.000Z",
+          }),
+        ],
+      }),
       "utf8",
     );
     const withDataRoot = createDocSync({ pluginDir: PLUGIN, docPath: doc, fileMapPath: map, dataRoot }).plan();
@@ -892,6 +978,42 @@ async function testDocMapWarn() {
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testDocPathConfig() {
+  // 2026-12-09（HS-2）：docPath 空串穿透 `??` → docSync 报 missing → 文档校验整个静默关闭；
+  // 相对路径按宿主 cwd 解释 → 同一份配置在宿主与 CLI 指向不同文件、校验照样绿。
+  const base = freshRoot("docpath-config");
+  try {
+    // 数据根放深两层：默认文档 = 数据根的上两级（记忆系统根），落在 base 里。
+    const root = join(base, "data", "memory");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "graph.json"), readFileSync(join(base, "graph.json")));
+    writeFileSync(join(root, "diary.jsonl"), readFileSync(join(base, "diary.jsonl")));
+    const docText = [
+      "# 假手册",
+      "<!-- auto:version -->", "旧版本", "<!-- /auto:version -->",
+      "<!-- auto:tools -->", "旧工具", "<!-- /auto:tools -->",
+      "<!-- auto:suites -->", "旧套件", "<!-- /auto:suites -->",
+    ].join("\n");
+    writeFileSync(join(base, "手册.md"), docText, "utf8");
+    const emptyDoc = makeHarness(root, undefined, { docPath: "" });
+    check(
+      "空串 docPath 按未配置处理（文档校验不静默关闭）",
+      emptyDoc.status().includes("文档校验"),
+      emptyDoc.status().slice(0, 240),
+    );
+    // 相对路径的基准是记忆系统根，不是进程 cwd：这个文件不在 cwd 下也读得到。
+    writeFileSync(join(base, "相对手册.md"), docText, "utf8");
+    const relativeDoc = makeHarness(root, undefined, { docPath: "相对手册.md" });
+    check(
+      "相对 docPath 以记忆系统根为基准（不按 cwd）",
+      relativeDoc.status().includes("文档校验"),
+      relativeDoc.status().slice(0, 240),
+    );
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 }
 
@@ -988,23 +1110,20 @@ function testTextIoCodec() {
 }
 
 function testAreaTable() {
-  const seedAreas = [
-    { id: "A", layer: "special" },
-    { id: "B", layer: "public" },
+  const ts = "2026-12-09T00:00:00.000Z";
+  // 区表是图节点的投影（2026-12-09）：只有 active 的 kind=area 节点进表，归档的不进。
+  const nodes = [
+    areaNodeOf({ id: "m_a0000000-0000-4000-8000-000000000001", key: "A", desc: "专项", recallable: false, ts }),
+    areaNodeOf({ id: "m_b0000000-0000-4000-8000-000000000002", key: "B", desc: "公共", recallable: true, ts }),
+    areaNodeOf({ id: "m_c0000000-0000-4000-8000-000000000003", key: "Ｃ", desc: "全角", recallable: true, ts }),
+    areaNodeOf({ id: "m_d0000000-0000-4000-8000-000000000004", key: "D", desc: "已移除", recallable: true, ts, status: "archived" }),
+    { ...areaNodeOf({ id: "m_e0000000-0000-4000-8000-000000000005", key: "B", desc: "同名第二条", recallable: true, ts }) },
   ];
-  const defs = [
-    { id: "A", layer: "public" }, // 同名：以种子为准
-    { id: "C", layer: "public" }, // 非种子：可见
-    { id: "D", layer: "public" }, // 被移除
-  ];
-  const table = composeAreaTable({ seedAreas, defaultPublic: [], defs, removed: ["D"] });
-  check("区域表：种子优先于同名 areaDef", !table.publicIds.includes("A"), table.publicIds.join(","));
-  check(
-    "区域表：种子 public 与非种子 public 都可见",
-    table.publicIds.includes("B") && table.publicIds.includes("C"),
-    table.publicIds.join(","),
-  );
-  check("区域表：areaUndef 压过 areaDef", !table.byId.has("D"));
+  const table = projectAreaTable(nodes);
+  check("区表：recallable 由节点字段决定", table.byId.get("A")?.recallable === false && table.byId.get("B")?.recallable === true, JSON.stringify(table.recallableIds));
+  check("区表：可召回区名归一后进表", table.recallableIds.includes("C"), table.recallableIds.join(","));
+  check("区表：归档的 areaDef 不进表", !table.byId.has("D"));
+  check("区表：同名 active 定义被报出来", table.problems.some((line) => line.includes("区定义重复")), table.problems.join("；"));
   const tiePick = pickScoredAreas([
     { id: "甲", hits: 1 },
     { id: "乙", hits: 1 },
@@ -1014,21 +1133,14 @@ function testAreaTable() {
     tiePick.ids.length === 0 && tiePick.tie.length === 2,
     JSON.stringify(tiePick),
   );
-  // 2026-12-04 审计（批 5）：非可迭代的 defs/removed 原先在 for..of 深处抛 TypeError。
-  let defsMessage = "";
+  // 2026-12-04 审计（批 5）：非可迭代的 nodes 原先在 for..of 深处抛 TypeError。
+  let nodesMessage = "";
   try {
-    composeAreaTable({ defs: { not: "array" } });
+    projectAreaTable({ not: "array" });
   } catch (error) {
-    defsMessage = String(error?.message ?? error);
+    nodesMessage = String(error?.message ?? error);
   }
-  check("区域表：非数组 defs 给明确错误", defsMessage.includes("defs 必须是数组"), defsMessage);
-  let removedMessage = "";
-  try {
-    composeAreaTable({ removed: "不是数组" });
-  } catch (error) {
-    removedMessage = String(error?.message ?? error);
-  }
-  check("区域表：非数组 removed 给明确错误", removedMessage.includes("removed 必须是数组"), removedMessage);
+  check("区域表：非数组 nodes 给明确错误", nodesMessage.includes("nodes 必须是数组"), nodesMessage);
 }
 
 async function testDiaryStdin() {
@@ -1103,13 +1215,34 @@ async function testSnapshotCliRoot() {
     );
     check("快照 CLI 按 --root 拍树", run.status === 0, `exit=${run.status}`);
     check("快照 CLI 的 marker 落在 --root 下", existsSync(join(tree, ".gate-marker")), "");
+    // M-11（2026-12-10）：参数表收进 parseParams 后，重复参数必须 exit 2。
+    // 旧实现手写循环 last-wins：拍的是第二个 --backups，调用者以为拍的是第一个。
+    const b1 = join(dir, "backups-1");
+    const b2 = join(dir, "backups-2");
+    const duplicate = spawnSync(
+      process.execPath,
+      [join(PLUGIN, "immunity", "snapshot.mjs"), "--root", tree, "--backups", b1, "--root", tree, "--backups", b2],
+      { stdio: "ignore", timeout: VERIFY_TIMEOUT_MS },
+    );
+    check(
+      "快照 CLI 重复参数 exit 2，两处都不建（M-11）",
+      duplicate.status === 2 && !existsSync(b1) && !existsSync(b2),
+      `exit=${duplicate.status} b1=${existsSync(b1)} b2=${existsSync(b2)}`,
+    );
+    // 拼错参数：旧版已 exit 2（防倒退，不是新增判据）。
+    const typo = spawnSync(
+      process.execPath,
+      [join(PLUGIN, "immunity", "snapshot.mjs"), "--root", tree, "--rrot", "X"],
+      { stdio: "ignore", timeout: VERIFY_TIMEOUT_MS },
+    );
+    check("快照 CLI 拼错参数 exit 2（M-11）", typo.status === 2, `exit=${typo.status}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 async function testInjectionBudget() {
-  // check-injection 永远 exit 0，判据在 JSON 里：缺文件 / 截断 / 超预算。
+  // check-injection 正常配置 exit 0，判据在 JSON 里：缺文件 / 截断 / 超预算（畸形配置走 configError，非 0）。
   // 变异副本里没有 data/，跳过（那里测的是同一份代码，不是数据）。
   const injectPath = join(PLUGIN, "..", "data", "memory", "inject.json");
   if (!existsSync(injectPath)) {
@@ -1145,6 +1278,65 @@ async function testInjectionBudget() {
         : JSON.stringify({ missing: report.missing, truncated: report.truncated, overBudget: report.overBudget })
     }`,
   );
+}
+
+async function testInjectionReport() {
+  // 2026-12-09（HS-3/HS-4 收口）：体检输出要给出每条源实际读取的绝对路径，
+  // 畸形配置（上限/总预算是布尔）要结构化报 configError 并按既有约定非 0——不能静默通过。
+  const dataRoot = mkdtempSync(join(tmpdir(), "memory-inject-report-"));
+  try {
+    const memory = join(dataRoot, "memory");
+    mkdirSync(memory, { recursive: true });
+    const rule = join(memory, "rule.md");
+    writeFileSync(rule, "## 记忆（图：可复用的结论）\n正文\n", "utf8");
+    const runWith = (manifest, tag) => {
+      writeFileSync(join(memory, "inject.json"), JSON.stringify(manifest), "utf8");
+      const log = join(tmpdir(), `memory-inject-report-${process.pid}-${tag}.json`);
+      const fd = openSync(log, "w");
+      let status = null;
+      try {
+        status = spawnSync(process.execPath, [join(PLUGIN, "check-injection.mjs")], {
+          stdio: ["ignore", fd, fd],
+          cwd: PLUGIN,
+          timeout: MUTATION_TIMEOUT_MS,
+          env: { ...process.env, DSH_MEMORY_DATA: dataRoot },
+        }).status;
+      } finally {
+        closeSync(fd);
+      }
+      const text = readFileSync(log, "utf8");
+      rmSync(log, { force: true });
+      let report = null;
+      try {
+        report = JSON.parse(text);
+      } catch {
+        report = null;
+      }
+      return { status, report, text };
+    };
+    const ok = runWith({ protocol: { label: "协议", path: "rule.md", maxChars: 4000 } }, "ok");
+    check(
+      "体检：每条源带实际读取的绝对路径",
+      ok.status === 0 &&
+        ok.report !== null &&
+        Array.isArray(ok.report.files) &&
+        ok.report.files.length === 1 &&
+        isAbsolute(ok.report.files[0].path) &&
+        ok.report.files[0].path === rule,
+      `exit=${ok.status} ${JSON.stringify(ok.report?.files)}`,
+    );
+    const bad = runWith({ budgetChars: true, protocol: { path: "rule.md", maxChars: true } }, "bad");
+    check(
+      "体检：畸形配置结构化报 configError 且非 0",
+      bad.status !== 0 &&
+        bad.report !== null &&
+        String(bad.report.configError ?? "").length > 0 &&
+        bad.report.files.every((file) => file.chars === null),
+      `exit=${bad.status} ${bad.text.slice(0, 240)}`,
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
 }
 
 async function testMutationPreflight() {
@@ -1292,17 +1484,18 @@ async function testToolFace() {
       [...readFileSync(join(dir, file), "utf8").matchAll(/\bname:\s*"([A-Za-z][A-Za-z0-9_]*)"/g)].map((m) => m[1]),
     );
   const foundSet = new Set(found);
-  const face = TOOL_FACE.map((tool) => tool.name);
+  const face = toolFaceNames();
   const faceSet = new Set(face);
   check("工具面清单名字唯一", faceSet.size === face.length, face.join("、"));
   check("工具面清单里的每条都有 tools/*.mjs 实现", face.every((name) => foundSet.has(name)), face.filter((name) => !foundSet.has(name)).join("、"));
   check("tools/*.mjs 里每个工具都在工具面清单里", found.every((name) => faceSet.has(name)), found.filter((name) => !faceSet.has(name)).join("、"));
+  // 2026-12-10（P5）：不再交出字段表——用能力核对「维护模式才注册维护工具」。
   check(
-    "工具面字段都是布尔",
-    TOOL_FACE.every(
-      (tool) => typeof tool.maintenance === "boolean" && typeof tool.requiresRecall === "boolean",
-    ),
-    "maintenance / requiresRecall",
+    "工具面：维护工具只在 maintenance 时进注册名单",
+    face.includes("memory_search") &&
+      !expectedToolNames().includes("memory_restore") &&
+      expectedToolNames({ maintenance: true }).includes("memory_restore"),
+    JSON.stringify({ resident: expectedToolNames().length, all: expectedToolNames({ maintenance: true }).length }),
   );
 }
 
@@ -1310,16 +1503,10 @@ async function testToolFace() {
 async function testNumberSources() {
   const read = (rel) => readFileSync(join(PLUGIN, rel), "utf8");
   const intake = read("domains/intake.mjs");
-  const toolWrite = read("tools/write.mjs");
   const inject = read("lib/inject.mjs");
   const injection = read("organs/injection.mjs");
   const limits = read("lib/limits.mjs");
   check("限额不在入口写死", !/\.length > (120|40)\b/.test(intake), "intake 仍写字面量上限");
-  check(
-    "工具描述读限额常量",
-    toolWrite.includes("${KEY_MAX}") && toolWrite.includes("${SUMMARY_MAX}"),
-    "tools/write 描述仍是字面量",
-  );
   check(
     "注入预算只在 limits 一份",
     !/\b6000\b/.test(inject) && !/\b6000\b/.test(injection),
@@ -1352,8 +1539,8 @@ async function testPathSources() {
   check("patch 名只在 lib/paths.mjs", offenders.length === 0, offenders.join("、"));
   check(
     "入口文件都在备份清单里",
-    HOST_WHITELIST.every((name) => CODE_FILES.includes(name)),
-    HOST_WHITELIST.filter((name) => !CODE_FILES.includes(name)).join("、"),
+    entryFileNames().every((name) => CODE_FILES.includes(name)),
+    entryFileNames().filter((name) => !CODE_FILES.includes(name)).join("、"),
   );
 }
 
@@ -1377,8 +1564,8 @@ async function testStatusSource() {
   check("状态定义只在 lib/node-tables.mjs", dup.length === 0, dup.join("、"));
   check(
     "状态表三态齐全",
-    STATUSES.length === 3 && STATUSES.includes("active") && STATUSES.includes("superseded") && STATUSES.includes("archived"),
-    STATUSES.join("、"),
+    isStatus("active") && isStatus("superseded") && isStatus("archived") && !isStatus("nope"),
+    `${isStatus("active")}/${isStatus("superseded")}/${isStatus("archived")}/${isStatus("nope")}`,
   );
 }
 
@@ -1386,6 +1573,14 @@ async function testGuardFace() {
   // 守卫清单 ↔ 盘上文件 ↔ createGuards 创建集合：三向一致，防止再漏一段。
   const names = GUARD_FACE.map((entry) => entry.name);
   check("守卫清单名字唯一", new Set(names).size === names.length, names.join("、"));
+  // 2026-12-10：变异守卫是策略性减速（不是安全拦截），位次本身是决定：ps 调用未检索时先由
+  // recall-gate 拒（否则票会挂成 armed 等执行）；嵌套 shell / 删除确认也先出更准的理由。
+  check(
+    "变异守卫排在召回门与 pwsh 守卫之后",
+    names.indexOf("mutation-guard") > names.indexOf("recall-gate") &&
+      names.indexOf("mutation-guard") > names.indexOf("pwsh-guard"),
+    names.join("、"),
+  );
   const missing = GUARD_FACE.filter((entry) => !existsSync(join(PLUGIN, entry.file))).map((entry) => entry.file);
   check("守卫清单的文件都在盘上", missing.length === 0, missing.join("、"));
   const onDisk = readdirSync(join(PLUGIN, "lib"))
@@ -1399,6 +1594,8 @@ async function testGuardFace() {
   );
   const made = createGuards({
     pluginDir: PLUGIN,
+    // 2026-12-09（HS-6）：根不再从插件树推，显式给（这里只为通过构造期必填，不测解析基准）。
+    workspaceRoot: PLUGIN,
     graphPath: join(PLUGIN, "..", "data", "memory", "graph.json"),
     usage: { stats: () => ({ hasTurn: false }) },
     review: null,
@@ -1406,9 +1603,11 @@ async function testGuardFace() {
   check("createGuards 按清单创建", made.list().length === GUARD_FACE.length, `${made.list().length} vs ${GUARD_FACE.length}`);
   check("byName 取得到 write-guard", typeof made.byName("write-guard") === "function");
   // P2：依赖边是闭集——缺一个就构造期抛，不整体下发、不静默。
+  // 2026-12-09（HS-6）：工作区根不再从插件树推，必须显式给（这里给插件树本身，只为把断言
+  // 留在「缺 graphPath」这条依赖边上，不是让守卫去推）。
   let missingDeps = "";
   try {
-    createGuards({ pluginDir: PLUGIN, usage: { stats: () => ({ hasTurn: false }) }, review: null });
+    createGuards({ pluginDir: PLUGIN, workspaceRoot: PLUGIN, usage: { stats: () => ({ hasTurn: false }) }, review: null });
   } catch (error) {
     missingDeps = String(error?.message ?? error);
   }
@@ -1441,6 +1640,7 @@ async function testGuardDepsProbe() {
     currentTree: () => ({}),
     docCode: () => [],
     relOf: (abs) => String(abs ?? ""),
+    resolveDir: () => "",
   };
   const problems = [];
   for (const entry of GUARD_FACE) {
@@ -1510,10 +1710,13 @@ async function testPathForms() {
       ["大写", doc.toUpperCase()],
     ];
     for (const [label, form] of forms) {
+      // 2026-12-10（变异查因 M506）：原先只判「返回字符串」——相对路径解析失败时守卫返回的是
+      // 「工作区根不可用」，也是字符串，于是这条永远绿。必须认出是**文档策略**拒的。
+      const reason = docGuard({ name: "write", arguments: { file_path: form, content: bad } });
       check(
         `文档策略认${label}写法`,
-        typeof docGuard({ name: "write", arguments: { file_path: form, content: bad } }) === "string",
-        form,
+        typeof reason === "string" && reason.includes("文档策略拒绝写入"),
+        String(reason ?? "（放行）"),
       );
     }
     check(
@@ -1708,12 +1911,14 @@ async function testMigrateOrder() {
 }
 
 // 2026-12-05（M-5）：write 守卫与 doc/changelog/docs-backup 用同一个解析基准。
-// 宿主给了工作目录时，同一个相对路径不能在 write 守卫里落到「插件树上三层」那个猜测上。
+// 2026-12-09（HS-6）改写：宿主给了工作目录时，同一个相对路径不能在 write 守卫里落到别的猜测上；
+// 现在基准还能是**取值函数**（apply 期服务未就绪时的正路），两次调用各按当时的服务值解析。
 async function testWriteGuardWorkspaceRoot() {
   const pluginDir = mkdtempSync(join(tmpdir(), "memory-ws-plugin-"));
   const wsRoot = mkdtempSync(join(tmpdir(), "memory-ws-root-"));
   try {
     writeFileSync(join(wsRoot, "rel.md"), "第一行\n", "utf8");
+    writeFileSync(join(pluginDir, "rel.md"), "第一行\n", "utf8");
     const made = createGuards({
       pluginDir,
       graphPath: join(wsRoot, "graph.json"),
@@ -1728,9 +1933,201 @@ async function testWriteGuardWorkspaceRoot() {
     );
     const written = guard({ name: "write", arguments: { file_path: join(wsRoot, "rel.md") } });
     check("write 守卫：相对读 → 绝对写在同一个基准下（M-5 同源）", written === undefined, written ?? "");
+
+    // 惰性取根：函数形态每次调用现取——不是 apply 期读一次锁成常量（HS-6 的根因）。
+    // 用「没读过就覆写」的拒话术读出实际解析到的绝对路径，才能证明两次真的换了基准。
+    let live = wsRoot;
+    const lazyMade = createGuards({
+      pluginDir,
+      graphPath: join(wsRoot, "graph.json"),
+      usage: { stats: () => ({ hasTurn: false }) },
+      review: null,
+      workspaceRoot: () => live,
+    });
+    const lazyGuard = lazyMade.byName("write-guard");
+    const before = String(lazyGuard({ name: "write", arguments: { file_path: "rel.md" } }) ?? "");
+    live = pluginDir;
+    const after = String(lazyGuard({ name: "write", arguments: { file_path: "rel.md" } }) ?? "");
+    check(
+      "write 守卫：工作区根惰性取（两次调用各按当时的服务值）",
+      before.includes(join(wsRoot, "rel.md")) && after.includes(join(pluginDir, "rel.md")),
+      `${before || "(空)"} | ${after || "(空)"}`,
+    );
   } finally {
     rmSync(pluginDir, { recursive: true, force: true });
     rmSync(wsRoot, { recursive: true, force: true });
+  }
+}
+
+// HS-6（2026-12-09）：服务缺失 → 状态行报原因（不猜），守卫拒相对写/编辑并给出三要素。
+async function testWorkspaceRootFailClosed() {
+  const root = freshRoot("hs6-missing");
+  const root2 = freshRoot("hs6-present");
+  try {
+    const missing = makeHarness(root, undefined);
+    const text = missing.status();
+    check("工作区根：服务缺失时状态行报原因", text.includes("工作区根：不可用") && text.includes("workingDirectory"), text);
+    check("工作区根：不再出现「路径基准」", !text.includes("路径基准"), text);
+    check("工作区根：不再打印推断出来的树", !text.includes("插件树上三层"), text);
+    const denied = missing.guard({ name: "write", arguments: { file_path: "记忆系统/手册.md" } });
+    checkHas("工作区根：守卫拒相对写（原因/修法/未执行 三要素）", denied, [
+      "工作区根不可用（原因",
+      "修法",
+      "本次未执行",
+    ]);
+    const deniedEdit = missing.guard({ name: "edit", arguments: { file_path: "记忆系统/手册.md", old_string: "a", new_string: "b" } });
+    checkHas("工作区根：守卫拒相对 edit（三要素）", deniedEdit, ["工作区根不可用（原因", "修法", "本次未执行"]);
+
+    // 服务在：用假 workingDirectory 注入，状态行不再报不可用（值来自服务，不是树推断）。
+    // 2026-12-10（M-01）：宿主契约里 get 恒返回字符串（回退在 get 内部发生）——
+    // 旧夹具的 `get: () => undefined` 在新契约下等于「没有目录」，正确结果就是报不可用。
+    // 状态行没有 execution，会话从 agents.currentInitiator 取：假宿主必须让 ctx.get("agents") 看得见它。
+    const statusAgent = { id: "s", session: { id: "s" } };
+    const agentsService = () => ({ currentInitiator: () => statusAgent });
+    const provided = makeHarness(root2, statusAgent, {
+      withHost: true,
+      hostService: (name) => (name === "agents" ? agentsService() : undefined),
+      workingDirectory: { defaultDirectory: join(root2, "ws"), get: (session) => (session?.id === "s" ? join(root2, "ws") : "") },
+    });
+    check("工作区根：服务在时状态行不报警", !provided.status().includes("工作区根：不可用"), provided.status());
+
+    // 反面（M-01）：get 为空时不得退回部署常量 defaultDirectory——那正是 m_c88d19e6 的分叉。
+    const emptyAgent = { id: "s2", session: { id: "s2" } };
+    const emptyDir = makeHarness(root2, emptyAgent, {
+      withHost: true,
+      hostService: (name) => (name === "agents" ? { currentInitiator: () => emptyAgent } : undefined),
+      workingDirectory: { defaultDirectory: join(root2, "deploy-only"), get: () => "" },
+    });
+    check(
+      "工作区根：get 为空时状态行报不可用（不退回 defaultDirectory）",
+      emptyDir.status().includes("工作区根：不可用"),
+      emptyDir.status(),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(root2, { recursive: true, force: true });
+  }
+}
+
+// M-01（2026-12-10）：工作区根的基准是会话目录 `get(session)`，不是部署常量 defaultDirectory。
+// 红例：把 hostWorkspaceRootOf 改回读 workingDirectory.defaultDirectory → 第一条必红。
+async function testWorkspaceRootSessionDir() {
+  const root = freshRoot("ws-session");
+  try {
+    const sessionDir = join(root, "会话目录A");
+    const deployDir = join(root, "部署常量B");
+    // 目标文件要存在：write 守卫对**已存在**文件的覆写才会拒并报出解析到的绝对路径。
+    mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(join(sessionDir, "rel.md"), "第一行\n", "utf8");
+    const agent = { id: "s-ws", session: { id: "s-ws" } };
+    const h = makeHarness(root, agent, {
+      withHost: true,
+      workingDirectory: { defaultDirectory: deployDir, get: (session) => (session?.id === "s-ws" ? sessionDir : "") },
+    });
+    // 用「没读过就覆写」的拒话术读出实际解析到的绝对路径（与 testWriteGuardWorkspaceRoot 同法）。
+    // execution 带 agent（真实守卫调用总有）——这样钉的正是 execution.agent.session 这条路径。
+    // 先过一次召回门：write 是写类工具，没检索时 recall-gate 会先于 write-guard 拒。
+    await h.call("memory_search", { query: "工作区根会话目录" }, { agent });
+    const reason = String(h.guard({ name: "write", arguments: { file_path: "rel.md" }, agent }) ?? "");
+    check(
+      "工作区根：相对 file_path 按会话目录（get）解析，不按 defaultDirectory",
+      reason.includes(sessionDir) && !reason.includes(deployDir),
+      reason || "(没有拒绝话术——守卫放行了，读不到解析基准)",
+    );
+
+    // provider 必须把 execution 原样交给 source：六个守卫靠它拿 session。
+    let seen = null;
+    const provider = workspaceRootProvider((execution) => {
+      seen = execution;
+      return "C:\\ws\\从 execution 取";
+    });
+    const execution = { agent: { session: { id: "s-ws" } } };
+    const value = provider(execution);
+    check(
+      "workspaceRootProvider 把 execution 传给 source",
+      seen === execution && value === "C:\\ws\\从 execution 取",
+      JSON.stringify({ same: seen === execution, value }),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// M-12（2026-12-10）：区定义与记忆标题是两套身份——activeClash 必须排除 kind=area、只认 active。
+// 这条与 lib/contracts.mjs 的 claims 表成对：organs/ledger.mjs「判据与 byKey 索引同源」。
+async function testActiveClash() {
+  const root = freshRoot("m12-clash");
+  try {
+    const archivedId = testId("m12-archived-生物");
+    patchGraph(root, (data) => {
+      data.nodes.push(
+        areaNodeOf({ id: testId("m12-area-生物"), key: "生物", desc: "区定义", recallable: true, keywords: [], ts: "2026-11-30T00:00:00.000Z" }),
+      );
+      data.nodes.push({
+        id: archivedId,
+        key: "生物",
+        summary: "归档的同名记忆",
+        kind: "lesson",
+        status: "archived",
+        scope: "global",
+        ts: "2026-11-30T00:00:00.000Z",
+      });
+    });
+    const ledger = createLedger({ graphPath: join(root, "graph.json") });
+    ledger.healthLine(); // 触发 load（查询面先读一次图；all() 不加载）
+    check("M-12 ledger 导出 activeClash", typeof ledger.activeClash === "function");
+    // 红例：去掉 isAreaNode(node) → 区定义节点会被当成冲突；去掉 status 过滤 → 归档记忆也算冲突。
+    check(
+      "M-12 activeClash 排除区定义、只认 active",
+      ledger.activeClash("global", "生物") === undefined,
+      JSON.stringify(ledger.activeClash("global", "生物")?.key ?? null),
+    );
+    patchGraph(root, (data) => {
+      data.nodes.push({
+        id: testId("m12-live-生物"),
+        key: "生物",
+        summary: "活着的同名记忆",
+        kind: "fact",
+        status: "active",
+        scope: "global",
+        ts: "2026-11-30T00:00:00.000Z",
+      });
+    });
+    const ledger2 = createLedger({ graphPath: join(root, "graph.json") });
+    ledger2.healthLine();
+    check(
+      "M-12 activeClash 找得到同键活记忆",
+      ledger2.activeClash("global", "生物")?.key === "生物",
+      JSON.stringify(ledger2.activeClash("global", "生物")?.key ?? null),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// M-12 行为侧：建区（区名＝某块记忆的 key）后把那块记忆归档，memory_restore 必须成功。
+// 红例：tools/area.mjs 退回自抄全表扫描（不排除 kind=area）→ 还原被区定义节点假冲突拦死。
+async function testRestoreAfterAreaCreate() {
+  const root = freshRoot("m12-restore");
+  try {
+    const h = makeHarness(root, undefined, { maintenance: true });
+    const area = await h.call("memory_area", { action: "create", id: "生物", desc: "区定义" });
+    const written = await h.call("memory_write", { kind: "lesson", key: "生物", summary: "同名记忆" });
+    await h.call("memory_test", { id: written.id, verdict: "broken", note: "归档" });
+    let restored = null;
+    let restoreError = null;
+    try {
+      restored = await h.call("memory_restore", { id: written.id });
+    } catch (error) {
+      restoreError = error;
+    }
+    check(
+      "M-12 建区后同名记忆仍可还原（区定义不算冲突）",
+      restored?.status === "restored",
+      restoreError ? String(restoreError?.message ?? restoreError) : JSON.stringify({ area: area?.id ?? null, restored }),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
@@ -1863,6 +2260,152 @@ async function testDupCallGuard() {
   check("dup-call：旧内容已有同调用不拦", existing === undefined, existing ?? "");
 }
 
+async function testReloadGuardSettle() {
+  // 2026-12-10：reload-guard 的票「只进不出」回归钉。policy 套件只断言「首拒 / 同键重发放行」，
+  // 那时没有 settle——armed 之后没人再看一眼，所以「窗口内重发永远被拒、告警却教人重发」能全绿存活。
+  const dir = mkdtempSync(join(tmpdir(), "reload-ticket-"));
+  try {
+    const patch = join(dir, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+    mkdirSync(dirname(patch), { recursive: true });
+    writeFileSync(patch, "# reload-marker: 0\n", "utf8");
+    const baseline = join(dir, "no-baseline.json");
+    const edit = (filePath) => ({
+      name: "edit",
+      agent: { id: "s-reload-ticket" },
+      arguments: { file_path: filePath, old_string: "# reload-marker: 0\n", new_string: "# reload-marker: 1\n" },
+    });
+    const guardAt = (now) =>
+      createReloadGuard({ baselinePath: baseline, patchPath: patch, currentTree: () => ({}), now: () => now });
+
+    // ① 首拒 → 同键放行 → 成功 settle → 再发回到首拒 → 再发才放行。
+    const g1 = guardAt(1000);
+    check("重载票：首回要求再确认", typeof g1(edit(patch)) === "string");
+    check("重载票：5 分钟内同键重发放行", g1(edit(patch)) === undefined);
+    g1.settle(edit(patch), true);
+    check("重载票：成功后票被删（再发重新首拒）", typeof g1(edit(patch)) === "string");
+    check("重载票：删票后的第二次仍放行", g1(edit(patch)) === undefined);
+
+    // ② 放行后 ok=false → 退回 pending：窗口内重发不再确认（与 pwsh 删除确认同语义）。
+    const g2 = guardAt(2000);
+    check("重载票：失败用例首回要求确认", typeof g2(edit(patch)) === "string");
+    check("重载票：失败用例重发放行", g2(edit(patch)) === undefined);
+    g2.settle(edit(patch), false);
+    check("重载票：失败不清票（退回 pending，重发直接放行）", g2(edit(patch)) === undefined);
+
+    // ③ 同一文件 `/` 与 `\` 两种写法共用一张票：键与 manualPatch 的等值判据同一份归一（pathKey）。
+    const g3 = guardAt(3000);
+    const slash = patch.replace(/\\/g, "/");
+    check("重载票：正斜杠写法首回要求确认", typeof g3(edit(slash)) === "string");
+    check("重载票：反斜杠写法沿用同一张票（放行）", g3(edit(patch)) === undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function testSettleWiring() {
+  // 2026-12-10（审计「settle 接线零测试」）：删除确认的票由 index.js 的 tools/post-execute
+  // 交给 organs/guards.mjs 的 settleExec 结算。守卫自己的 settle 在 protection 套件里测过；
+  // 这里钉的是**接线**——把 index.js 那句 settleExec 删掉，下面两条结论都会红。
+  // 票有三个相位（pending → armed → 删/退回 pending），只看一次调用分不出「删了」和「还 armed」：
+  //   armed 时同键**两次都拒**；被 settle 删票后才是「先拒一次、第二次放行」。
+  const root = freshRoot("settle-wiring");
+  try {
+    const agent = { session: { id: "s-settle-wiring" } };
+    const h = makeHarness(root, agent);
+    // 先过一次召回门：ps 是写类工具，没检索时 recall-gate 会在 pwsh-guard 放行之后自己拒。
+    await h.call("memory_search", { query: "settle 接线测试" }, { agent });
+    const accept = async () => ({ kind: "accept" });
+    const post = (exec, isError) => h.fire("tools/post-execute", exec, { isError }, accept);
+
+    // 成功路径：settle 删票 → 同命令再来按「首次」重新警告，窗口内重发的第二次仍放行。
+    const okExec = { name: "ps", arguments: { command: "Remove-Item .\\settle-ok -Recurse" }, agent };
+    const okFirst = h.guard(okExec);
+    check("settle 接线：首次删除被警告", typeof okFirst === "string" && okFirst.includes("本次未执行"), String(okFirst));
+    check("settle 接线：原样重发放行（票已 armed）", h.guard(okExec) === undefined);
+    await post(okExec, false);
+    check("settle 接线：动作成功后同命令重新警告（票被删）", typeof h.guard(okExec) === "string");
+    check("settle 接线：删票后的第二次仍放行（票真的删了，不是还挂在 armed）", h.guard(okExec) === undefined);
+
+    // 失败路径：明确失败（isError）不清票，退回 pending → 原窗口内重发直接放行、不再警告。
+    const failExec = { name: "ps", arguments: { command: "Remove-Item .\\settle-fail -Force" }, agent };
+    check("settle 接线：失败用例首次被警告", typeof h.guard(failExec) === "string");
+    check("settle 接线：失败用例重发放行（票已 armed）", h.guard(failExec) === undefined);
+    await post(failExec, true);
+    check("settle 接线：失败不清票（退回 pending，窗口内重发直接放行）", h.guard(failExec) === undefined);
+
+    // 手改 patch 的票同一条接线（2026-12-10）：reload-guard 此前只有 confirmed、没有 settle，
+    // 也不在 settleExec 名单里——放行一次就把票挂在 armed，窗口内重发全被拒，而告警还在教人重发。
+    // 用「再发是否还要求确认」判相位：armed 与 pending 的告警文字相同，只有放行/放行后的相位分得开。
+    const patch = join(root, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+    mkdirSync(dirname(patch), { recursive: true });
+    writeFileSync(patch, "# reload-marker: 0\n", "utf8");
+    const editExec = {
+      name: "edit",
+      arguments: { file_path: patch, old_string: "# reload-marker: 0\n", new_string: "# reload-marker: 1\n" },
+      agent,
+    };
+    const confirmText = "5 分钟内把这条再发一次";
+    const asksConfirm = (reason) => typeof reason === "string" && reason.includes(confirmText);
+
+    const patchFirst = h.guard(editExec);
+    check("settle 接线：手改 patch 首回要求确认", asksConfirm(patchFirst), String(patchFirst));
+    const patchArmed = h.guard(editExec);
+    check("settle 接线：手改 patch 重发放行（票已 armed）", !asksConfirm(patchArmed), String(patchArmed));
+    await post(editExec, false);
+    const patchAfterOk = h.guard(editExec);
+    check("settle 接线：手改 patch 成功后票被删（再发重新要求确认）", asksConfirm(patchAfterOk), String(patchAfterOk));
+    const patchAfterOk2 = h.guard(editExec);
+    check("settle 接线：手改 patch 删票后的第二次仍放行", !asksConfirm(patchAfterOk2), String(patchAfterOk2));
+    await post(editExec, true);
+    const patchAfterFail = h.guard(editExec);
+    check(
+      "settle 接线：手改 patch 失败不清票（退回 pending，重发不再要求确认）",
+      !asksConfirm(patchAfterFail),
+      String(patchAfterFail),
+    );
+
+    // 变异守卫同一条接线（2026-12-10）：首次警告、重发放行、settleExec 结算删票/退回 pending。
+    // 判相位同上面：armed 时同键两次都警告；被 settle 删票后才是「先警告一次、第二次放行」。
+    const mutationExec = {
+      name: "ps",
+      arguments: { command: "node tests/mutate-check.mjs --all" },
+      agent,
+    };
+    const asksMutationConfirm = (reason) => typeof reason === "string" && reason.includes("变异被拦了一次");
+
+    const mutationFirst = h.guard(mutationExec);
+    check("settle 接线：手跑变异首回要求确认", asksMutationConfirm(mutationFirst), String(mutationFirst));
+    const mutationArmed = h.guard(mutationExec);
+    check(
+      "settle 接线：手跑变异重发放行（票已 armed）",
+      !asksMutationConfirm(mutationArmed),
+      String(mutationArmed),
+    );
+    await post(mutationExec, false);
+    const mutationAfterOk = h.guard(mutationExec);
+    check(
+      "settle 接线：手跑变异成功后票被删（再发重新要求确认）",
+      asksMutationConfirm(mutationAfterOk),
+      String(mutationAfterOk),
+    );
+    const mutationAfterOk2 = h.guard(mutationExec);
+    check(
+      "settle 接线：手跑变异删票后的第二次仍放行",
+      !asksMutationConfirm(mutationAfterOk2),
+      String(mutationAfterOk2),
+    );
+    await post(mutationExec, true);
+    const mutationAfterFail = h.guard(mutationExec);
+    check(
+      "settle 接线：手跑变异失败不清票（退回 pending，重发不再要求确认）",
+      !asksMutationConfirm(mutationAfterFail),
+      String(mutationAfterFail),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export async function run() {
   await runEach([
     ["testIsUnder", testIsUnder],
@@ -1878,6 +2421,10 @@ export async function run() {
     ["testGuardFace", testGuardFace],
     ["testGuardDepsProbe", testGuardDepsProbe],
     ["testGuardHostRootMatrix", testGuardHostRootMatrix],
+    ["testWorkspaceRootFailClosed", testWorkspaceRootFailClosed],
+    ["testWorkspaceRootSessionDir", testWorkspaceRootSessionDir],
+    ["testActiveClash", testActiveClash],
+    ["testRestoreAfterAreaCreate", testRestoreAfterAreaCreate],
     ["testDupCallGuard", testDupCallGuard],
     ["testNumberSources", testNumberSources],
     ["testPathSources", testPathSources],
@@ -1889,6 +2436,7 @@ export async function run() {
     ["testCodeFreshness", testCodeFreshness],
     ["testDocSync", testDocSync],
     ["testDocMapWarn", testDocMapWarn],
+    ["testDocPathConfig", testDocPathConfig],
     ["testCodeOverviewCoverage", testCodeOverviewCoverage],
     ["testCoversGap", testCoversGap],
     ["testTextIoBoundary", testTextIoBoundary],
@@ -1898,6 +2446,9 @@ export async function run() {
     ["testBackupSelftest", testBackupSelftest],
     ["testSnapshotCliRoot", testSnapshotCliRoot],
     ["testInjectionBudget", testInjectionBudget],
+    ["testInjectionReport", testInjectionReport],
     ["testMutationPreflight", testMutationPreflight],
+    ["testReloadGuardSettle", testReloadGuardSettle],
+    ["testSettleWiring", testSettleWiring],
   ]);
 }

@@ -31,7 +31,7 @@ export function defineTool(definition) {
     parameters: {
       type: "object",
       properties,
-      // 空数组也要给：结构守卫要求每个工具都有 required（2026-11-21，memory_authority 无必填参数）。
+      // 空数组也要给：结构守卫要求每个工具都有 required（2026-11-21）。
       required,
       // 未知参数一律拒（2026-12-02）：`tags` 写成 `tag` 时旧行为是静默丢内容——
       // 写出去的东西少了，却没有任何信号。

@@ -5,38 +5,23 @@
 //
 // 契约：createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write, usage, nearOf }) → 工具定义。
 // 依赖：无（不 import index）。
-import { KEY_MAX, SUMMARY_MAX } from "../lib/limits.mjs";
 import { flat } from "../lib/format.mjs";
 export function createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write, usage, nearOf }) {
   return defineTool({
     name: "memory_write",
     description:
-      "写入一条记忆。kind: decision(选了什么/放弃什么/为什么) | lesson(现象/错误假设/正确做法) | fact(一句话断言+出处) | thread(未验证的猜想+验证方式)。同 scope 下 key 重复会被拒绝并返回已有条目——那不是错误，是提醒你去看它；确实要改就带 supersedes。",
+      "写入一条记忆。kind: decision(选了什么/放弃什么/为什么) | lesson(现象/错误假设/正确做法) | fact(一句话断言+出处) | thread(未验证的猜想+验证方式)。",
     parameters: {
-      kind: { type: "string", required: true, enum: KINDS, description: "记忆类型。" },
-      key: { type: "string", required: true, description: `短标题，用于识别与查重，不超过 ${KEY_MAX} 字。` },
-      summary: { type: "string", required: true, description: `一句话摘要，不超过 ${SUMMARY_MAX} 字。` },
-      body: { type: "string", description: "可选正文。只放这条摘要装不下的东西。" },
-      tags: { type: "array", items: { type: "string" }, description: "检索标签。" },
-      scope: { type: "string", description: "global 或 project:<项目名>。默认 global。" },
-      area: {
-        type: "array",
-        items: { type: "string" },
-        description:
-          "这条属于哪个区，如 [\"用户\"]、[\"系统\",\"插件\"]。省略则自动分拣（项目名 → 区；否则按区表关键词）。",
-      },
-      provenance: {
-        type: "string",
-        enum: PROVENANCES,
-        description: "来源。用户说的=user，我推断的=inferred，文档里的=doc。",
-      },
-      supersedes: { type: "string", description: "被这条取代的旧条目 id。" },
-      revision: {
-        type: "string",
-        enum: ["compact", "keep"],
-        description:
-          "只在带 supersedes 时有意义：compact=旧版被新版完全覆盖、没有独立价值（默认折叠正文）；keep=旧版仍有新版没有、对现在有用的东西（保留可读）。省略按 keep。",
-      },
+      kind: { type: "string", required: true, enum: KINDS, description: "记忆类型" },
+      key: { type: "string", required: true, description: "短标题，用于识别与查重" },
+      summary: { type: "string", required: true, description: "一句话摘要" },
+      body: { type: "string", description: "可选正文。只放这条摘要装不下的东西" },
+      tags: { type: "array", items: { type: "string" }, description: "检索标签" },
+      scope: { type: "string", description: "global 或 project:<项目名>。默认 global" },
+      area: { type: "array", items: { type: "string" }, description: '这条属于哪个区，如 ["用户"]、["系统","插件"]' },
+      provenance: { type: "string", enum: PROVENANCES, description: "来源。用户说的=user，我推断的=inferred，文档里的=doc" },
+      supersedes: { type: "string", description: "被这条取代的旧条目id" },
+      revision: { type: "string", enum: ["compact", "keep"], description: "compact=旧版折叠，keep=保留可读；省略按 keep" },
       weight: {
         type: "number",
         description:
@@ -50,7 +35,7 @@ export function createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write,
           return [
             {
               type: "text",
-              text: `已有同 key 条目：id=${value.existing.id}「${value.existing.key}」——${value.existing.summary}\n（想覆盖它就用 supersedes=${value.existing.id} 重写；想补充就在那条上另开一条更具体的。）`,
+              text: `已有同 key 条目：id=${flat(value.existing.id)}「${flat(value.existing.key)}」——${flat(value.existing.summary)}\n（想覆盖它就用 supersedes=${flat(value.existing.id)} 重写；想补充就在那条上另开一条更具体的。）`,
             },
           ];
         }

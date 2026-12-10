@@ -2,12 +2,12 @@
 //
 // 拥有：<data>/reload-failure.json（最近一次未解决的重载失败）与 <data>/hmr-events.jsonl（流水）。
 // 不拥有：重载触发与判定（gate.mjs、reload.mjs）；读法与话术（lib/reload-monitor.mjs）。
-// 依赖：lib/atomic（覆盖写走 checked 入口）、lib/text-io（追加）、lib/reload-monitor（读）。
+// 依赖：lib/atomic（整份替换走 replaceText）、lib/text-io（追加）、lib/reload-monitor（读）。
 // 契约：createReloadMonitor({ root }) → { failureLine, readFailure, writeFailure, clearFailure, appendEvent }；
 //       写操作失败不抛——观测失败不能反过来让重载失败。
 import { existsSync, rmSync } from "../lib/fs-kernel.mjs";
 import { join } from "node:path";
-import { fileSha, replaceText, writeTextAtomicChecked } from "../lib/atomic.mjs";
+import { replaceText } from "../lib/atomic.mjs";
 import { readText } from "../lib/text-io.mjs";
 import {
   EVENTS_FILE,
@@ -23,11 +23,11 @@ export function createReloadMonitor({ root }) {  const failureLineOf = () => fai
   return {
     failureLine: failureLineOf,
     readFailure: () => readFailureOf(root),
-    // 2a-3（2026-12-08 已归类）：观测面，只关心最新一份；覆盖谁都不影响行为（准 → 整份替换）。
+    // 2a-3（2026-12-08 已归类，2026-12-10 PS-7 合并）：观测面，只关心最新一份；覆盖谁都不影响行为（准 → 整份替换）。
     writeFailure(data) {
       const path = failurePath(root);
       try {
-        writeTextAtomicChecked(path, `${JSON.stringify(data)}\n`, fileSha(path), { backup: false });
+        replaceText(path, `${JSON.stringify(data)}\n`, { backup: false });
       } catch {
         // 标记写不进去，健康行就没有提醒；不阻断重载流程本身。
       }

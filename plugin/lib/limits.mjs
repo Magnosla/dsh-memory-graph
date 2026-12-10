@@ -3,6 +3,13 @@
 // 6000 原来在 lib/inject.mjs（两处）与 organs/injection.mjs 各写一份。这里只放数字，判断留在消费者。
 export const SUMMARY_MAX = 120;
 export const KEY_MAX = 40;
+// scope 是第三个身份（key ≤40、区名 ≤40）：上限同档，含 `project:` 前缀；判据在 lib/scope.mjs。
+// 2026-12-10（EN-5）：原先唯一无上限——`project:` 后任意长串直接进索引与结果行。
+export const SCOPE_MAX = 40;
+// body 的域（2026-12-10 / EN-8）：按现行图里最大 body 1038 字 × 2 余量取 2048，不截断、超了拒。
+// 测于 data/memory/graph.json（621 节点，最大 1038；次大 901）与 tmp/area-proj/graph.json（同值）。
+// 整段散文，换行是正文的一部分；上限只管长度，不按控制字符拒。
+export const BODY_MAX = 2048;
 // 注入总预算：原来 inject-read 定义、inject.mjs 与 organs/injection.mjs 各写死一份 6000。
 export const DEFAULT_BUDGET = 6000;
 

@@ -3,7 +3,7 @@
 // 拥有：每个决定输出的 id / 形状版本 / 归属 / 类型 / 生产者 / 禁止的原始推导（forbid）/
 //       同形同归属时后来者的 distinct 理由 / 消费者。
 // 不拥有：运行时取数、消费者声明（NEEDS 留在消费者同文件）、校验（tests/contracts-check.mjs）。
-// 依赖：无。纯数据。
+// 依赖：lib/paths.mjs（入口文件名）。纯数据。
 // 契约：OUTPUTS[id] → { shape, authority, kind, producer, export?, refs?, forbid?, distinct? }
 //
 // 2026-12-06：status（enforced/planned）已删——契约行只登记已接线的；欠账记 `_AI协作区\待办.md`。
@@ -14,6 +14,8 @@
 // 为什么是 data 边：import 边说“谁能 import 谁”，call 边说“谁调谁”，
 // 但“谁产出哪个值、形状改了谁要跟”没有地方表达——backup-guard 的 workspaceRoot
 // 就是在这条隐式边上漏掉的。表只覆盖携带归属的决定输出，不给每个函数建。
+
+import { entryName } from "./paths.mjs";
 
 export const SHAPES = new Set([
   "abs-path/v1",
@@ -40,13 +42,22 @@ export const OUTPUTS = {
     authority: "host",
     kind: "data",
     producer: "lib/guard-path.mjs",
-    export: "workspaceRootOf",
-    // 2026-12-06（B3）：生产者改登记到真正产出的函数。收口后调 workspaceRootOf 是正路；
-    // 原始推导（自己拼 ..）无法用一条正则安全区分——靠消费者的 NEEDS 与冒烟兜。
-    // 消费者是 organs/guards.mjs（它把 workspaceRootOf 的结果分给五个守卫的 NEEDS）。
-    refs: [{ file: "organs/guards.mjs", what: "把根分给五个守卫的 NEEDS" }],
+    export: "workspaceRootProvider",
+    // 2026-12-09（HS-6）：生产者从「插件树往上三层」（workspaceRootOf，已删）改成宿主服务的**惰性取值器**。
+    // apply 期 ctx.get（workingDirectory）可能返回 undefined（提供者未 ACTIVE），锁一次值 = 整场拿不到；
+    // 取值器每次调用现问宿主。取不到由守卫 fail-closed（WORKSPACE_ROOT_MISSING），不推树、不用 cwd。
+    // 消费者改列六个真正调取值器的守卫；organs/guards.mjs 只原样下发（值或函数），不生产也不推断。
+    refs: [
+      { file: "lib/write-guard.mjs", what: "每次 write/edit/read 现取工作区根" },
+      { file: "lib/backup-guard.mjs", what: "每次 edit/write 现取工作区根" },
+      { file: "lib/docs-backup.mjs", what: "每次 edit/write 现取工作区根" },
+      { file: "lib/doc-guard.mjs", what: "每次 write/edit 现取工作区根" },
+      { file: "lib/changelog-guard.mjs", what: "每次 write/edit 现取工作区根" },
+      { file: "lib/dup-call-guard.mjs", what: "每次 edit/write 现取工作区根" },
+    ],
     forbid: null,
-    distinct: "",
+    distinct:
+      "与 data.root 的区别：工作区根是宿主的会话目录（workingDirectory.get(session)）——基准是会话目录，不是部署常量 defaultDirectory；数据根由 config 决定",
   },
   "data.root": {
     shape: "abs-path/v1",
@@ -60,8 +71,8 @@ export const OUTPUTS = {
       { file: "gate.mjs", what: "用 MEMORY_DIR 作数据根" },
       { file: "reload.mjs", what: "用 MEMORY_DIR 作数据根" },
       { file: "check-injection.mjs", what: "读 inject.json 的根" },
-      { file: "index.js", what: "config?.root 缺省回退 MEMORY_DIR" },
-      { file: "graph-stats.mjs", what: "读 graph.json / areas.json 的根" },
+      { file: entryName(), what: "config?.root 缺省回退 MEMORY_DIR" },
+      { file: "graph-stats.mjs", what: "读 graph.json 的根" },
       { file: "diary.mjs", what: "日记目录 DIARY_DIR" },
     ],
     forbid: null, // env 能力由 switch-check 的 single 核（2026-12-07）：数据根 env 只许 lib/paths.mjs 读
@@ -74,12 +85,13 @@ export const OUTPUTS = {
     producer: "lib/host-text.mjs",
     export: "sessionIdOf",
     refs: [
-      { file: "index.js", what: "sessionIdOf 贯穿 usage/turnkind/守卫注册" },
+      { file: entryName(), what: "sessionIdOf 贯穿 usage/turnkind/守卫注册" },
       { file: "wire/host-edge.mjs", what: "命令通道取 sessionId" },
       { file: "lib/write-guard.mjs", what: "读/写记录键" },
       { file: "lib/recall-gate.mjs", what: "本回合回顾判定" },
       { file: "lib/pwsh-guard.mjs", what: "删除确认键" },
       { file: "lib/reload-guard.mjs", what: "重载确认键" },
+      { file: "lib/mutation-guard.mjs", what: "手跑变异的确认票键" },
     ],
     forbid: /agent\?\.session\?\.id/,
     distinct: "",
@@ -91,7 +103,7 @@ export const OUTPUTS = {
     producer: "lib/paths.mjs",
     export: "profilePatchPath",
     // 根 CLI 不走端口，消费者登记在表里；static-guards 核源码里真的调了这个导出（2026-12-06）。
-    refs: [{ file: "gate.mjs", what: "profilePatchPath 定位 patch" }, { file: "reload.mjs", what: "显式 patch 缺省走 profilePatchPath" }, { file: "index.js", what: "CLI 面 profilePatchPath + rootHintPath" }],
+    refs: [{ file: "gate.mjs", what: "profilePatchPath 定位 patch" }, { file: "reload.mjs", what: "显式 patch 缺省走 profilePatchPath" }, { file: entryName(), what: "CLI 面 profilePatchPath + rootHintPath" }],
     forbid: /PROFILE_RE/,
     distinct:
       "与 workspace.root 的区别：profile patch 是宿主配置面，不是工作目录；运行期由宿主 profileContext 直接给，CLI 面才由 profilePatchPath 推",
@@ -122,6 +134,18 @@ export const OUTPUTS = {
     // （确认键、id 对），那是别的契约，不能误伤。
     forbid: /scope[^\n]{0,40}\\u0000/,
     distinct: "",
+  },
+  "area.field": {
+    // 2026-12-09 结构改造：区不再是独立表，而是图上的 kind=area 节点与节点 area 字段的取值。
+    // 区名的身份（NFKC+trim、长度、空名）只许由 lib/area-table.mjs 的 checkAreaName 归一——
+    // 写 areaDef 的 key 与写节点的 area 数组走同一个函数，否则两种拼法会各造一个区。
+    shape: "key/v1",
+    authority: "plugin",
+    kind: "unique",
+    producer: "lib/area-table.mjs",
+    forbid: /\.normalize\("NFKC"\)\.trim\(\)/,
+    distinct:
+      "与 key.normalized 的区别：这是节点 area 字段与 areaDef.key 的区名身份（NFKC+trim+长度，只归一不改显示），不是记忆标题 key 的比较键（normKey 还要折大小写与标点）",
   },
   "scope.shape": {
     shape: "scope/v1",

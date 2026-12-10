@@ -1,60 +1,29 @@
-// areas：分区表。区的可见性规则与缓存都住在这里。
+// areas：区表的投影与分拣。区不是独立表，而是图上 kind=area 节点的投影。
 //
-// 拥有：areas.json 种子 + 运行期 areaDef/areaUndef 合成出的区表、60 秒缓存、classify。
-// 不拥有：节点本身与 area 事件（节点挂哪个区是 write/area 事件的事），也不拥有重放——
-//       它只读 ledger.areaState() 的只读快照。
-// 依赖：node:fs（种子）、ledger 的 areaState/onAppend。
-// 契约：table() / of(node) / classify(fields) / invalidate()。
+// 拥有：区表投影（lib/area-table.mjs 的唯一实现在这里被调用）、60 秒缓存、classify。
+// 不拥有：节点本身与 area 事件（节点挂哪个区是 write/area 事件的事）、区定义节点的写入
+//       （tools/area.mjs 经 ledger 写 kind=area 节点）。
+// 依赖：ledger 的 all/onAppend/onReload。
+// 契约：table() / of(node) / classify(fields) / invalidate() / counts(nodes) / warnLine()。
 // 失效：订阅 ledger.append；只有 areaDef/areaUndef 改变区表，其它事件不碰缓存。
+//
+// 2026-12-09 结构改造：删掉「areas.json 种子 ∪ areaDef − areaUndef」与降级窗口。
+// 区表读不到已经不可能——它就是同一张图里的一批节点，图读不到时所有记忆工具都会 fail-closed。
 
-import { readJson } from "../lib/text-io.mjs";
-import { checkAreaName, composeAreaTable, pickScoredAreas } from "../lib/area-table.mjs";
+import { checkAreaName, pickScoredAreas, projectAreaTable } from "../lib/area-table.mjs";
 import { FILE_CACHE_MS } from "../lib/limits.mjs";
 
-export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
+export function createAreas({ ledger, now = () => Date.now() }) {
   let cache = null;
 
   /**
-   * 区表：种子 + 运行期 areaDef，再被 areaUndef 压过。
-   * 读不到种子、或种子里有被丢弃的条目时 seedReadable=false：区表不再可信，
-   * 写入侧不再硬拒区名、删区一律停用（2026-12-05 A-1：单条 layer 非法曾让 remove 误判块的归属）。
+   * 区表：扫图上 status=active 的 kind=area 节点。
+   * 缓存只在图已加载时建立：图读不到时不缓存，图恢复后最多 60 秒看不到区定义。
    */
   function table() {
     if (cache !== null && now() - cache.at < FILE_CACHE_MS) return cache.value;
-    // 保证读的是重放完成后的状态；load 幂等，失败时按种子降级。
     ledger.load();
-    const { defs, removed } = ledger.areaState();
-    let seedAreas = [];
-    let defaultValue = [];
-    let seedReadable = false;
-    try {
-      const manifest = readJson(seedPath);
-      // 合法 JSON、错误形状与「读不到」同待遇：否则 seedReadable 会停在 true，
-      // 检索降级为全可见、写入却拿空 byId 硬拒显式区，且状态行不报警。
-      if (!Array.isArray(manifest.areas)) throw new Error("areas.json 的 areas 不是数组");
-      seedReadable = true;
-      seedAreas = manifest.areas;
-      defaultValue = (Array.isArray(manifest.defaultPublic) ? manifest.defaultPublic : []).map(String);
-    } catch {
-      // 读不到或形状不对：清掉半份种子，按「分区表读不到」降级。
-      seedReadable = false;
-      seedAreas = [];
-      defaultValue = [];
-    }
-    const tableValue = composeAreaTable({
-      seedAreas,
-      defaultPublic: defaultValue,
-      defs: [...defs.values()],
-      removed,
-    });
-    // 单条种子非法与被整份读不到同待遇（A-1）：rejected 里每一条都意味着 byId 缺一个真实区名，
-    // 而 remove 正是按 byId 判「块还属不属于别的区」——那会把同属它的活块误归档。
-    const value = {
-      ...tableValue,
-      seedReadable: seedReadable && tableValue.rejected.length === 0,
-      ok: tableValue.byId.size > 0,
-    };
-    // 图读不到时不缓存：否则图恢复后最多 60 秒看不到生长区与区定义。
+    const value = projectAreaTable(ledger.all());
     if (ledger.loaded) cache = { at: now(), value };
     return value;
   }
@@ -64,33 +33,30 @@ export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
   }
 
   /**
-   * 分拣器：显式 area 优先；其次按 scope 的项目名；最后按**公共区**关键词打分，至多取两个。
-   * 自动分拣不落 special 区（special 必须点名）；关键词并列第一时不猜，留空并报告候选。
+   * 分拣器：显式 area 优先；其次按 scope 的项目名；最后按**可召回区**关键词打分，至多取两个。
+   * 自动分拣不落 recallable:false 的区（不可召回区必须点名）；关键词并列第一时不猜，留空并报告候选。
    */
   function classifyDetailed({ area, scope, key, summary, tags }) {
     const current = table();
     if (Array.isArray(area)) {
       // 显式空数组＝明确不分区：白名单校验对空数组自然通过，不退回关键词自动分拣。
-      // 2026-12-08（T5）：每个名字过 NFKC+trim+长度（空名与超长照拒——种子读不到也照拒：
-      // 「区名是否存在」可以降级，名字本身的形状不行）。
+      // 每个名字过唯一的 checkAreaName（NFKC+trim+长度）。
       const wanted = [...new Set(area.map((entry) => checkAreaName(entry, "memory_write 的 area 区名")))];
-      // 种子读不到时区名无从校验：检索侧已降级为「全部可见」，写入侧硬拒就成了读写不对称。
-      if (!current.seedReadable) return { areas: wanted, tie: [] };
       const bad = wanted.filter((id) => !current.byId.has(id));
       if (bad.length > 0) {
         throw new Error(
-          `未知的区：${bad.join("、")}。可用：${[...current.byId.keys()].join(" | ")}。`,
+          `未知的区：${bad.join("、")}。可用：${[...current.byId.keys()].join(" | ") || "（还没有区定义，用 memory_area create 立区）"}。`,
         );
       }
       return { areas: wanted, tie: [] };
     }
     const project = scope.startsWith("project:") ? scope.slice("project:".length) : "";
-    // 2026-12-08（E4）：只让**公共区**吃 scope 的项目名。special 区的契约是「必须点名」，
-    // 但原先按 byId 判——与工程同名的 special 区会把所有 project:<名> 的自动分拣吞掉。
-    if (project.length > 0 && current.publicIds.includes(project)) return { areas: [project], tie: [] };
+    // 只让可召回区吃 scope 的项目名：不可召回区的契约是「必须点名」。
+    const projectDef = project.length > 0 ? current.byId.get(project) : undefined;
+    if (projectDef?.recallable === true) return { areas: [project], tie: [] };
     const hay = `${key} ${summary} ${(tags ?? []).join(" ")}`.toLowerCase();
     const scored = [];
-    for (const id of [...new Set(current.publicIds)]) {
+    for (const id of current.recallableIds) {
       const def = current.byId.get(id);
       if (def === undefined) continue;
       let hits = 0;
@@ -128,22 +94,19 @@ export function createAreas({ seedPath, ledger, now = () => Date.now() }) {
     const current = table();
     let dangling = 0;
     for (const node of nodes) {
-      if (node.status !== "active") continue;
+      if (node.status !== "active" || node.kind === "area") continue;
       const held = of(node);
       if (held.some((id) => !current.byId.has(id))) dangling += 1;
     }
     return { dangling };
   }
 
-  /** 状态行的分区告警：措辞留在 areas，index 不再判 seedReadable。 */
+  /** 状态行的分区告警：投影发现重复/空 key 的区定义时说出来。措辞留在 areas。 */
   function warnLine() {
     const current = table();
-    if (current.seedReadable) return "";
-    if (current.rejected.length > 0) {
-      const ids = current.rejected.map((row) => row.id || "(空 id)").join("、");
-      return `，【分区表种子 ${current.rejected.length} 条非法（${ids}）：已按降级处理，删区已停用】`;
-    }
-    return "，【分区表读不到：已全部可见】";
+    if (current.problems.length === 0) return "";
+    const first = current.problems.slice(0, 2).join("；");
+    return `，【区定义 ${current.problems.length} 处问题（${first}）：修 graph.json 里的 kind=area 节点】`;
   }
 
   return { table, of, classify, classifyDetailed, invalidate, counts, warnLine };

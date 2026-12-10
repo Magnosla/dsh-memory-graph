@@ -11,7 +11,7 @@
 // 不含 backups/、locale/、icon.svg；数据与文档不在这里。
 import { existsSync, mkdirSync, readdirSync, statSync } from "./lib/fs-kernel.mjs";
 import { dirname, join, resolve } from "node:path";
-import { PATCH_FILE } from "./lib/paths.mjs";
+import { PATCH_FILE, clientName, entryName, packageJsonName, packageJsonPath } from "./lib/paths.mjs";
 import { fileURLToPath } from "node:url";
 import { readJson, readText, writeText } from "./lib/text-io.mjs";
 
@@ -60,21 +60,21 @@ function listDir(sub) {
 // 把一份哈希表塞给读者，也让「重生成时 diff 核对」失去意义（2026-12-02）。
 const rootScripts = readdirSync(pluginDir)
   .filter((name) => /\.(mjs|js|json|yml)$/.test(name) && !name.startsWith("."))
-  .filter((name) => !["index.js", "client.js", "package.json", PATCH_FILE].includes(name))
+  .filter((name) => ![entryName(), clientName(), packageJsonName(), PATCH_FILE].includes(name))
   .filter((name) => statSync(join(pluginDir, name)).isFile())
   .sort();
 
 const files = [
-  "index.js",
+  entryName(),
   ...listDir("organs"),
   ...listDir("tools"),
   ...listDir("lib"),
   ...listDir("immunity"),
   ...listDir("domains"),
-  "client.js",
+  clientName(),
   ...listDir("wire"),
   ...rootScripts,
-  "package.json",
+  packageJsonName(),
   PATCH_FILE,
   ...listDir("tests"),
 ].filter((rel) => existsSync(join(pluginDir, rel)));
@@ -97,7 +97,7 @@ function renderEntries(list) {
     .join("\n");
 }
 
-const packageJson = readJson(join(pluginDir, "package.json"));
+const packageJson = readJson(packageJsonPath(pluginDir));
 const now = new Date();
 const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 const totalLines = entries.reduce((sum, entry) => sum + entry.lines, 0);

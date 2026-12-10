@@ -9,14 +9,14 @@
 // 为什么是支撑器官：它的状态（会话分类、日志）不能只靠 events.jsonl 重放出来；
 // 它只在记忆插件内部被消费，所以留在包内，不单独成插件。
 
-import { classifyTurn, normalizeRules, DEFAULT_RULES } from "../lib/turn-kind.mjs";
-import { KIND_LABELS, kindOf } from "../lib/confirm.mjs";
+import { classifyTurn, DEFAULT_RULES, fallbackRules, kindLabel, kindTable, rulesWithOverrides } from "../lib/turn-kind.mjs";
+import { correctableKinds, kindOf } from "../lib/confirm.mjs";
 import { appendText, readJson } from "../lib/text-io.mjs";
 import { FILE_CACHE_MS, MAP_MAX, evictOldest } from "../lib/limits.mjs";
 
-// 纠正标签是 KIND_LABELS 的六类（含继续型与混合型）；混合型记 corrected=unknown + mixed，
-// 因为它表达的是「判不了」，不是第五个协议类型。
-const CORRECTION_RE = new RegExp(`(${Object.values(KIND_LABELS).join("|")})`);
+// 纠正标签是可纠正六类（含继续型与混合型）；混合型记 corrected=unknown + mixed，
+// 因为它表达的是「判不了」，不是第五个协议类型。2026-12-10（P6）：用 correctableKinds() 枚举。
+const CORRECTION_RE = new RegExp(`(${correctableKinds().map((id) => kindLabel(id)).join("|")})`);
 const CORRECTION_ALL_RE = new RegExp(CORRECTION_RE.source, "g");
 
 export function createTurnKind({ rulesPath, logPath, now = () => new Date().toISOString() }) {
@@ -33,21 +33,12 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
     if (Date.now() - rulesCache.at < FILE_CACHE_MS) return rulesCache.value;
     let value = DEFAULT_RULES;
     try {
-      const parsed = readJson(rulesPath);
-      value = normalizeRules(parsed);
-      // E-12（2026-12-05）：合法 JSON 但一条可用规则都没有时，normalizeRules 静默退回内置；
-      // 这里补一句原因，状态行才看得见「规则文件坏了」。
-      const declared = Array.isArray(parsed?.kinds) ? parsed.kinds.length : 0;
-      if (value.fallback === "" && declared === 0) {
-        value = { ...value, fallback: "turn-kind.json 没有 kinds（或形状不对），已回退内置规则" };
-      }
+      // 2026-12-10（P6-C）：读到的 JSON 交给 rulesWithOverrides——合并/校验/回退原因只有那一处。
+      value = rulesWithOverrides(readJson(rulesPath));
     } catch (error) {
       // 文件不存在是正常情形（用内置）；存在却读不了/不是 JSON 要说出来，不能静默。
       if (error?.code !== "ENOENT") {
-        value = {
-          ...DEFAULT_RULES,
-          fallback: `turn-kind.json 读不到（${String(error?.message ?? error).slice(0, 80)}），已回退内置规则`,
-        };
+        value = fallbackRules(`turn-kind.json 读不到（${String(error?.message ?? error).slice(0, 80)}），已回退内置规则`);
       }
     }
     rulesCache = { at: Date.now(), value };
@@ -73,7 +64,7 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
     try {
       return classifyTurn(text, rules());
     } catch {
-      return { kind: "unknown", label: "未判定", budget: "自行判断", confidence: 0, evidence: [] };
+      return { kind: "unknown", label: kindLabel("unknown"), budget: "自行判断", confidence: 0, evidence: [] };
     }
   }
 
@@ -166,12 +157,12 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
       prune(kinds, MAP_MAX);
     }
     if (item.kind === "continuation") {
-      return withRulesNote("本轮：接着上一回合（类型不再重判；本回合仍要查一次）。");
+      return withRulesNote(`本轮：${kindLabel("continuation")}（类型不再重判；本回合仍要查一次）。`);
     }
     if (item.kind === "unknown") {
       // 2026-12-07：混合型是「判不了」，不是「没有关键词」——分开说，否则弃权看起来像漏判。
-      if (item.mixed === true) return withRulesNote("本轮：混合型（验证型与决策型同时命中）；按你的判断走。");
-      return withRulesNote("本轮类型（机器）：未判定（无关键词）；按你的判断走。");
+      if (item.mixed === true) return withRulesNote(`本轮：${item.label}（验证型与决策型同时命中）；按你的判断走。`);
+      return withRulesNote(`本轮类型（机器）：${kindLabel("unknown")}（无关键词）；按你的判断走。`);
     }
     return withRulesNote(`本轮类型（机器）：${item.label}（依据：${item.evidence.join("、")}）；预算：${item.budget}。判错直接说。`);
   }
@@ -182,30 +173,38 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
     return note === "" ? value : `${value}\n${note}`;
   }
 
-  /** 给客户端徽标用：有内存判定就用，没有就用传入的文本补算（不写缓存）。 */
+  /** 给客户端徽标用：有内存判定就用，没有就用传入的文本补算（不写缓存）。
+   *  `kinds` 是下发给客户端的词表（{id,label} 七项）：客户端的徽标、工具提示、判错菜单都从它取，
+   *  所以 label 必须走 kindLabel（turn-kind.json 改名时两端一起变）。 */
   function view({ sessionId, text }) {
     const id = String(sessionId ?? "").trim();
-    if (id.length === 0) return { kind: "unknown", label: "未判定", budget: "", evidence: [] };
+    if (id.length === 0) {
+      return { kind: "unknown", label: kindLabel("unknown"), budget: "", evidence: [], kinds: kindTable(rules()) };
+    }
     const item = kinds.get(id);
     if (item !== undefined) {
       return {
         kind: item.kind,
-        label: item.mixed === true ? "混合型" : item.label,
+        label: item.label,
         budget: item.budget,
         evidence: item.evidence,
         turn: item.turn,
+        kinds: kindTable(rules()),
         ...(item.mixed === true ? { mixed: true } : {}),
       };
     }
     const value = String(text ?? "");
-    if (value.trim().length === 0) return { kind: "unknown", label: "未判定", budget: "", evidence: [] };
+    if (value.trim().length === 0) {
+      return { kind: "unknown", label: kindLabel("unknown"), budget: "", evidence: [], kinds: kindTable(rules()) };
+    }
     const result = safeClassify(value);
     return {
       kind: result.kind,
-      label: result.mixed === true ? "混合型" : result.label,
+      label: result.label,
       budget: result.budget,
       evidence: result.evidence,
       turn: 0,
+      kinds: kindTable(rules()),
       ...(result.mixed === true ? { mixed: true } : {}),
     };
   }

@@ -15,9 +15,14 @@
 //   不是用户说的话；拿它分类会把回合类型判成「未判定」（2026-12-01 实测）。
 //   2026-12-05（低18）：也跳过我们自己的 memory-graph 状态消息（index 注入的 user 消息）——
 //   否则下一轮会把上一轮的类型行当成本轮用户输入，分类自我循环。
+//   2026-12-09（HS-1）：判据导出成 isInternalSource（投影折叠用的内部源判定）。
 
-/** 宿主或自家插件注入的 reminder：不是用户说的话。 */
-function isInternalSource(source) {
+/**
+ * 宿主或自家插件注入的 reminder：不是用户说的话。
+ * 2026-12-09（HS-1）：导出——wire/host-edge 的投影折叠也要这一条判据。
+ * 同一决定两处写会漂（投影那边抄一份就漏了 memory-graph）。
+ */
+export function isInternalSource(source) {
   return source?.kind === "runtime-context" || source?.kind === "memory-graph";
 }
 

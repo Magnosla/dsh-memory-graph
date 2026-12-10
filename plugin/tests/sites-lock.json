@@ -1,0 +1,137 @@
+{
+  "$howTo": [
+    "这张表只登记「唯一生产者决定」的消费者（一个决定只有一处生产、其余人调用它）。tests/suites/sites-selftest.mjs 拿它和实际调用点双向对账。",
+    "红了两类：① 实况里多出未登记的消费者 → 先确认它该不该共用这个决定。该 → 在对应 sites 项的 consumers 里加 {file, why}（why 写为什么它合法地消费同一决定，一句话）；不该 → 改调用方去调生产者，参数化，别自己再推一遍。② 登记的消费者不再调用（文件删了/改名了/改走别处了）→ 把这条从表里删掉，别让表漂。",
+    "why 不是装饰：只有清单没有判断的表，下一个人只会照着加行。",
+    "加一条**新的**被锁函数：在 sites 里加一项 {producer, decision, consumers}，decision 写清它唯一生产的是哪个判断。"
+  ],
+  "scope": "生产代码：插件根 *.mjs/*.js + GATED_DIRS（lib domains organs tools wire immunity）下的 .mjs。tests/ 与 backups/ 不算消费者——测试直接调函数是验证实现，不是第二个决定；算进来会让每次加测试都改锁表，红就不再是信号。生产者文件自己不登记（它内部复用同一份实现，不是第二个出处）。",
+  "sites": {
+    "dataDirFrom": {
+      "producer": "lib/paths.mjs",
+      "decision": "数据目录参数 → 盘上绝对路径的唯一推导：空则回退默认，非空则 resolve；调用方不得自己 resolve/join 数据根。",
+      "consumers": [
+        {
+          "file": "index.js",
+          "why": "组合根从宿主配置取数据根；宿主给什么就以什么为基，别处只读 lib/paths.mjs 导出的常量。"
+        }
+      ]
+    },
+    "parseParams": {
+      "producer": "lib/cli-params.mjs",
+      "decision": "CLI 参数表的唯一实现：未知/重复/缺值一律 exit 2，`--` 开头的值算缺值。",
+      "consumers": [
+        {
+          "file": "changelog.mjs",
+          "why": "发版记录的 CLI 参数表（--check/--version/--notes/--date）；--check 是只读闸门、其余是写入，拼错一个字就会从检查滑进写入。"
+        },
+        {
+          "file": "release.mjs",
+          "why": "发版 CLI 的参数表（--version/--notes/--date）。"
+        },
+        {
+          "file": "sync-docs.mjs",
+          "why": "文档同步的 CLI 参数表（--check/--doc/--file-map）；拼错一个字就从只读闸门滑进写盘模式，正需要这份严格解析。"
+        },
+        {
+          "file": "diary.mjs",
+          "why": "全部子命令的参数表（add/archive/migrate 等的 --dir/--body/--why/--dry-run/--author/--limit）：拼错一个字会静默落默认，migrate --dryrun 会真迁移。"
+        },
+        {
+          "file": "backup.mjs",
+          "why": "备份 CLI 的参数表（--root/--apply）：拼错 --root 会静默落到默认根并真删批次，所以它必须共用这份严格解析。"
+        },
+        {
+          "file": "immunity/snapshot.mjs",
+          "why": "快照 CLI 的参数表（--root/--backups）：重复参数旧版 last-wins，会拍到调用者没想到的目录。"
+        }
+      ]
+    },
+    "flat": {
+      "producer": "lib/format.mjs",
+      "decision": "给人看的文本折叠空白：换行能伪造一条结果行，所以 key/summary/note 一律先过 flat；调用方不得自己写正则。",
+      "consumers": [
+        {
+          "file": "tools/area.mjs",
+          "why": "区幂等回显（已改区/已还原）要折叠模型给的 key。"
+        },
+        {
+          "file": "tools/read.mjs",
+          "why": "检索结果的渲染文本。"
+        },
+        {
+          "file": "tools/test.mjs",
+          "why": "检验/归档结果的渲染文本。"
+        },
+        {
+          "file": "tools/write.mjs",
+          "why": "写入回显（同 key 已有条目、列表行）。"
+        }
+      ]
+    },
+    "localIso": {
+      "producer": "lib/diary-write.mjs",
+      "decision": "本地时区 ISO 时间戳的唯一格式（带偏移）；日记正文的「时间」与文件名日期同源，换实现会让本地凌晨的条目落到前一天。",
+      "consumers": [
+        {
+          "file": "diary.mjs",
+          "why": "日记 CLI 写正文时间与索引 ts。"
+        },
+        {
+          "file": "organs/diary-write.mjs",
+          "why": "器官写日记条目的时间戳。"
+        }
+      ]
+    },
+    "budgetOf": {
+      "producer": "lib/inject-read.mjs",
+      "decision": "注入总预算的唯一解析：budgetChars 优先、兼容 budgetBytes；0/负数/非数字不在这里兜默认值（NaN 交上层判非法，别让 Number(true)=1 把预算截成 1 字）。",
+      "consumers": [
+        {
+          "file": "check-injection.mjs",
+          "why": "体检读清单总预算。"
+        },
+        {
+          "file": "organs/injection.mjs",
+          "why": "注入器官读清单总预算；与体检必须同口径。"
+        }
+      ]
+    },
+    "resolveWorkdir": {
+      "producer": "lib/shell-workdir.mjs",
+      "decision": "model 给的 workdir → 执行目录的唯一解析：相对路径按 session cwd、绝对路径原样、没给就用 session cwd；pwsh 守卫与 ps 工具必须落在同一个目录上。",
+      "consumers": [
+        {
+          "file": "index.js",
+          "why": "组合根把解析函数交给 shell 工具；宿主边界只在这里接线一次。"
+        },
+        {
+          "file": "lib/pwsh-guard.mjs",
+          "why": "守卫要判断命令会在哪个目录执行；与工具侧同一判据，否则守卫放行、工具拒收（或反过来）。"
+        },
+        {
+          "file": "tools/ps.mjs",
+          "why": "ps 工具解析实际执行目录。"
+        }
+      ]
+    },
+    "checkAreaName": {
+      "producer": "lib/area-table.mjs",
+      "decision": "区名的唯一归一与校验：NFKC+trim 后判身份、上限 40 字、控制字符硬拒、非字符串不替调用方 String()。",
+      "consumers": [
+        {
+          "file": "organs/areas.mjs",
+          "why": "区节点写入路径的入参校验。"
+        },
+        {
+          "file": "lib/field-rules.mjs",
+          "why": "字段域的唯一出口转调生产者：areaNameOf 复用区名归一，不另写一份。"
+        },
+        {
+          "file": "tools/area.mjs",
+          "why": "区工具（memory_set_area / memory_area）的区名入参校验。"
+        }
+      ]
+    }
+  }
+}

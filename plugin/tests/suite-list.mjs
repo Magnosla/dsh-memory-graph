@@ -29,6 +29,8 @@ import * as grep_summary from "./suites/grep-summary-selftest.mjs";
 import * as release from "./suites/release-selftest.mjs";
 import * as p1 from "./suites/p1-selftest.mjs";
 import * as p4 from "./suites/p4-selftest.mjs";
+import * as ps from "./suites/ps-selftest.mjs";
+import * as sites from "./suites/sites-selftest.mjs";
 import { SUITE_NAMES } from "../lib/suite-names.mjs";
 
 // 名字 → 模块。键是名字把连字符换成下划线后的形态（host-boundary → host_boundary）。
@@ -62,6 +64,8 @@ const MODULES = {
   release,
   p1,
   p4,
+  ps,
+  sites,
 };
 
 export const SUITES = SUITE_NAMES.map((name) => {

@@ -12,12 +12,17 @@
 import { readdirSync, statSync } from "./fs-kernel.mjs";
 import { join, posix } from "node:path";
 import { readText } from "./text-io.mjs";
+import { RUNTIME_DIRS } from "./layers.mjs";
 
 /** 闭集定义文件：它们存在的意义就是被别处读。 */
 export const SET_FILES = ["lib/node-tables.mjs", "lib/links.mjs"];
 
-/** 生产目录：读者只可能出现在这些位置（tests/ 与 backups/ 一律不算）。 */
-const PRODUCTION_DIRS = ["lib", "organs", "domains", "tools", "wire"];
+/**
+ * 生产目录：读者只可能出现在这些位置（tests/ 与 backups/ 一律不算）。
+ * 目录清单来自 lib/layers.mjs 的 RUNTIME_DIRS（2026-12-10 / E-02）：这里只是别名。
+ * 导出是为了让「集合相等」能被断言，不是为了给别处当第二份清单用。
+ */
+export const PRODUCTION_DIRS = RUNTIME_DIRS;
 
 const CHECKER_RE = /(^|\/)[^/]*(?:check|validate)[^/]*\.mjs$/i;
 

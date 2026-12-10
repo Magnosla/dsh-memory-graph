@@ -6,29 +6,18 @@
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { snapshot } from "../lib/backup.mjs";
+import { parseParams } from "../lib/cli-params.mjs";
 import { setMarker } from "./state.mjs";
 
 const HERE = dirname(dirname(fileURLToPath(import.meta.url)));
-const KNOWN = new Set(["--root", "--backups"]);
-const values = new Map();
-const argv = process.argv.slice(2);
-// 参数表闭合：拼错不再静默退回自身树。
-for (let i = 0; i < argv.length; i += 1) {
-  const token = argv[i];
-  if (!KNOWN.has(token)) {
-    console.error(`不认识的参数：${token}（可用：--root、--backups）`);
-    process.exit(2);
-  }
-  const value = argv[i + 1];
-  if (typeof value !== "string" || value.startsWith("--")) {
-    console.error(`${token} 缺值`);
-    process.exit(2);
-  }
-  values.set(token, value);
-  i += 1;
-}
-const ROOT = values.has("--root") ? resolve(values.get("--root")) : HERE;
-const BACKUPS = values.has("--backups") ? resolve(values.get("--backups")) : join(ROOT, "backups");
+// 参数表唯一出口 lib/cli-params.mjs（2026-12-10 M-11）：原先手写循环只查「认不认识」，
+// 重复给的参数 last-wins（`--backups a --backups b` 静默只认 b）；现在未知/重复/缺值一律 exit 2。
+const params = parseParams(process.argv.slice(2), {
+  known: new Set(["--root", "--backups"]),
+  usage: "node immunity/snapshot.mjs [--root <插件树>] [--backups <目录>]",
+});
+const ROOT = params.has("--root") ? resolve(String(params.get("--root"))) : HERE;
+const BACKUPS = params.has("--backups") ? resolve(String(params.get("--backups"))) : join(ROOT, "backups");
 
 try {
   snapshot({ pluginDir: ROOT, backupsDir: BACKUPS });

@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-graph",
-  "version": "2.24.21",
+  "version": "2.27.5",
   "description": "像一部书的眉批：写下的判断留在页边，被推翻的退成注脚，用不到的，就沉在旧页里。",
   "license": "MIT",
   "type": "module",
@@ -28,6 +28,7 @@
     "diary.mjs",
     "backup.mjs",
     "migrate.mjs",
+    "migrate-areas.mjs",
     "code-overview.mjs",
     "sync-docs.mjs",
     "graph-stats.mjs",

@@ -4,7 +4,8 @@
 // 除 from / import / ( 之后的字符串外一律空白化（长度不变）。这样两头的病一起治：
 //   模板字符串里的 import 文本、`opt:// note; import …` 不再误报；
 //   多行静态 import（最常见 ESM 排版）不再漏检。
-export const NET_MODULES = ["node:http", "node:https", "node:http2", "node:net", "node:tls", "node:dns", "undici"];
+// 2026-12-10（P6）：网络模块名单只在本文件用，删导出（0 生产消费者）。
+const NET_MODULES = ["node:http", "node:https", "node:http2", "node:net", "node:tls", "node:dns", "undici"];
 
 /**
  * 去注释 + 空白化非模块说明的字符串；返回可直接跑 IMPORT_RE 的代码。
@@ -189,4 +190,24 @@ export function checkAtomicWriters(entries, whitelist) {
     .filter(({ src }) => ATOMIC_IMPORT_RE.test(sanitize(String(src))))
     .map(({ rel }) => rel)
     .filter((rel) => !allowed.has(rel));
+}
+
+// 工具层字段闸（2026-12-10 / EN-5、EN-7、EN-8）：长度上限与控制字符只许由 lib/limits.mjs +
+// lib/field-rules.mjs 的能力函数判。工具自己抄一份 → 改一处漂一处；这里把它变成会红的断言。
+// 判据是「直接拿字面量/常量卡 length」与「直接写控制字符范围」；`.length > 0` 只判非空，不算域。
+const NAKED_LENGTH_RE = /\.length\s*(?:>=?|<=?)\s*(?:[2-9]\d*|[A-Z][A-Z0-9_]*)/;
+const NAKED_CONTROL_RE = /\\u00(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
+
+/** entries: [{ rel, src }] → tools/ 下自己写字段闸的位置。 */
+export function nakedFieldChecks(entries) {
+  const hits = [];
+  for (const { rel, src } of entries) {
+    if (!rel.startsWith("tools/")) continue;
+    const code = sanitize(String(src), { keepStrings: true, keepRegex: true });
+    code.split("\n").forEach((line, index) => {
+      if (NAKED_LENGTH_RE.test(line)) hits.push(`${rel}:${index + 1} 长度上限`);
+      if (NAKED_CONTROL_RE.test(line)) hits.push(`${rel}:${index + 1} 控制字符`);
+    });
+  }
+  return hits;
 }

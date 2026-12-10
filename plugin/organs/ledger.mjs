@@ -10,7 +10,7 @@
 //   使用计数（cite/miss/touch）只改内存，由调用方在回合结束时 flush()。
 //   这样大多数回合一次盘都不写；写入回合重写 ~190 KB。
 //
-// 契约：查询 get/live/has/values/size/byKeyOf/outLinks/incoming/chain；
+// 契约：查询 get/live/has/values/size/byKeyOf/activeClash/outLinks/incoming/chain；
 //       结构写入 append(op)（唯一入口，op 仍是内部动词，不落盘）；
 //       计数写入 bump(id, field)；落盘 flush()；生命周期 load/requireLoaded/onAppend/healthLine。
 
@@ -21,12 +21,15 @@ import { bytesSha, fileSha, readChecked, textSha, writeTextAtomicChecked } from 
 import { decodeUtf8, readBytes, readText } from "../lib/text-io.mjs";
 import { KEY_MAX } from "../lib/limits.mjs";
 import { parseGraph, serializeGraph } from "../lib/graph-file.mjs";
-import { successionProblems, validateGraph, validateNode } from "../lib/graph-check.mjs";
+import { countDangling, successionProblems, validateGraph, validateNode } from "../lib/graph-check.mjs";
+import { pidAlive } from "../lib/mutation-lock.mjs";
 import { coerceStats, keyIndex, normalizeNode } from "../lib/model.mjs";
-import { LINK_ORDER, LINK_TYPES, linkEndpointProblem } from "../lib/links.mjs";
-import { STATUSES } from "../lib/node-tables.mjs";
+import { isLinkType, linkEndpointProblem, linkRank } from "../lib/links.mjs";
+import { isStatus } from "../lib/node-tables.mjs";
+import { areaNodeOf, isAreaNode } from "../lib/area-table.mjs";
+import { areaDescOf, areaNameOf } from "../lib/field-rules.mjs";
 
-const STATUS_SET = new Set(STATUSES);
+// 2026-12-10（P5）：状态判据走 lib/node-tables 的 isStatus，不再自己建 Set(STATUSES)。
 // 三态转移白名单（2026-12-07）：工具面只走得到 archived→active（restore），但 migrate / CLI
 // 能直发 status——在器官这里拒绝非法转移，别让被取代的条目借 status 复活。
 const STATUS_TRANSITIONS = {
@@ -36,22 +39,10 @@ const STATUS_TRANSITIONS = {
 };
 const COUNTERS = new Set(["cite", "miss", "touch"]);
 
-/** 进程是否还活着：kill(pid, 0) 不投递信号，只探存在（EPERM 也算在）。 */
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
-
+/** 进程是否还活着：唯一实现与 Windows 上 ESRCH/EPERM 的区分见 lib/mutation-lock.mjs（E-17，2026-12-10 收口）。 */
 export function createLedger({ graphPath, now = () => new Date().toISOString(), isAlive = pidAlive }) {
   const nodes = new Map();
   const byKey = new Map();
-  const areaDefs = new Map();
-  const areaRemoved = new Set();
 
   let loaded = false;
   let loadError = "";
@@ -90,15 +81,6 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   function snapshot() {
     return {
       nodes: [...nodes.values()],
-      areas: {
-        defs: Object.fromEntries(
-          [...areaDefs].map(([id, def]) => [
-            id,
-            { layer: def.layer, desc: def.desc, ts: def.ts },
-          ]),
-        ),
-        removed: [...areaRemoved],
-      },
       savedAt: now(),
     };
   }
@@ -132,7 +114,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   }
 
   /** E-7（2026-12-05）：续期写权——每次成功结构写后把 owner 的 startedAt 刷成现在。
-   *  读端用「心跳年龄」判活写者，pid 被复用时旧文件不会一直挡到 10 分钟。 */
+   *  2026-12-10：心跳退成辅助——读端判活只看 pid；startedAt 只用来识别「pid 活着但可能卡死」。 */
   function touchOwner() {
     if (ownerToken === "") return;
     try {
@@ -164,9 +146,19 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   // 「读入后被改过」，挡不住两边都通过校验、再先后 rename 的窗口。写权记在 `<data>/graph.owner`：
   // { pid, token, startedAt }。结构写前校验：活着的是别人 → 显式拒绝（不是静默重试）；死 pid → 接管。
   // 2026-12-05（E-7）：startedAt 是「最近一次写权确认」——每次成功结构写后续期（心跳）。
-  // 活 pid 但心跳超过 OWNER_HEARTBEAT_MS 也接管：pid 被系统复用时，旧文件不会因此占库 10 分钟。
+  // 2026-12-10：判活改成**优先看 pid**（process.kill(pid, 0)）。原先把 startedAt 当心跳判活，
+  //   而心跳只在结构写时刷新，于是「宿主活着但只读」时心跳永远很旧：
+  //   ① 活着的写者被误判成死写者，外部 CLI 白等到窗口过期才敢接管（实测被挡 9 分钟）；
+  //   ② 死写者留下的 owner 也可能刚写过（心跳新鲜），同样白等。
+  //   现在：pid 活着 → 无论心跳多旧都先拒绝；pid 死了 → 立刻接管，不再等窗口。
+  // 心跳退成辅助：只有「pid 活着、但心跳超过 OWNER_STUCK_MS」才按「写者可能已卡死」允许接管。
+  //   OWNER_STUCK_MS = 24 小时。取这么长的理由：startedAt 只在成功结构写后刷新，一个活着的空闲宿主
+  //   本来就可以一天不写结构——10 分钟这种窗口把正常空闲误判成卡死。反过来，「活 pid + 心跳一整天
+  //   不动」更可能是 pid 被复用（旧文件挂在无关进程上）或进程卡死，这时接管才合理；而且接管不是
+  //   静默的：被接管的会话下次结构写会收到 OWNER_BUSY。不取更长（如一周）是因为卡死的活 pid 会
+  //   因此占库那么久。
   // 它不是 OS 锁——认领与 rename 之间仍有毫秒窗口，兜底仍是 sha 校验 + 写后回读（WRITE_LOST 留痕）。
-  const OWNER_HEARTBEAT_MS = 10 * 60 * 1000;
+  const OWNER_STUCK_MS = 24 * 60 * 60 * 1000;
   function readOwner() {
     try {
       const data = JSON.parse(readText(ownerPath));
@@ -198,9 +190,11 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     }
   }
 
-  function ownerBusyError(owner) {    const error = new Error(
-      `另一个 DSH 会话正在写这个记忆库（pid ${owner.pid}，最近一次写于 ${owner.startedAt || "未知"}）：本次写入没有执行。` +
-        "同一个库同一时间只允许一个写者——等那个会话结束（或关掉它）再写。读取与检索不受影响。",
+  function ownerBusyError(owner) {
+    const error = new Error(
+      `另一个 DSH 会话正持有这个记忆库的写权（pid ${owner.pid} 仍活着；最近一次结构写于 ${owner.startedAt || "未知"}）：本次写入没有执行。` +
+        "判活看 pid 不看心跳——那个会话即使闲着没写，只要进程还在就仍然持有写权。" +
+        "等那个会话结束（或关掉它）再写。读取与检索不受影响。",
     );
     error.code = "OWNER_BUSY";
     return error;
@@ -221,18 +215,12 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     if (current !== null && ownerToken !== "" && current.pid === process.pid && current.token === ownerToken) {
       return false;
     }
-    // 2026-12-05（M-2）：活 pid 也要有年龄上限——挂起/崩溃边缘的会话会一直占着写权。
-    // 判据是 OWNER_HEARTBEAT_MS（**10 分钟**，不是变异飞行锁的 2 小时——2026-12-08 / E5 修注释）；
-    // 超龄即按死写者处理，接管后照样重载。
-    if (
-      current !== null &&
-      current.pid !== process.pid &&
-      isAlive(current.pid) &&
-      ownerAgeMs(current) <= OWNER_HEARTBEAT_MS
-    ) {
-      throw ownerBusyError(current);
+    // 2026-12-10：判活优先看 pid。活着的别人 → 立刻拒绝（心跳旧不旧都不算死）。
+    // 只有心跳超过 OWNER_STUCK_MS 才按「写者可能已卡死 / pid 被复用」允许接管（下面继续走认领）。
+    if (current !== null && current.pid !== process.pid && isAlive(current.pid)) {
+      if (ownerAgeMs(current) <= OWNER_STUCK_MS) throw ownerBusyError(current);
     }
-    // 没有 owner、owner 的进程已死、或本进程的新实例（重载/重新 apply）：接管。
+    // 没有 owner、owner 的进程已死、pid 活着但心跳超长、或本进程的新实例（重载/重新 apply）：接管。
     // 不能信旧内存——上一个写者可能刚写过后就死了，调用方认领后必须重载。
     const token = randomUUID();
     // 基准 = 读到 owner 的那次读（当初决定「可以接管」所依据的版本）。
@@ -252,8 +240,6 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   function applySnapshot(data) {
     nodes.clear();
     byKey.clear();
-    areaDefs.clear();
-    areaRemoved.clear();
     badNodes = 0;
     duplicateKeys = 0;
     duplicateIds = 0;
@@ -266,7 +252,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
         badNodes += 1;
         continue;
       }
-      if (!STATUS_SET.has(node.status)) {
+      if (!isStatus(node.status)) {
         // 旧文件/手改：状态非法时按 active 收留并报出来，不让整库因为一个字段读不出来。
         badStatus += 1;
         node.status = "active";
@@ -279,7 +265,8 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     // 2026-12-07：同 id 双行时 nodes 被后一行覆盖，但先出现那行的 key 索引还留着——它会让
     // byKeyOf 返回一条 key 对不上的节点，之后同 key 写入被假冲突拒。按最终 nodes 重建。
     for (const node of nodes.values()) {
-      if (node.status !== "active") continue;
+      // 区定义节点不占记忆的 key 槽：区名与记忆标题是两套身份（graph-check 同口径）。
+      if (node.status !== "active" || isAreaNode(node)) continue;
       const index = keyIndex(node.scope, node.key);
       // 缺 key 的坏节点不进索引：否则会占住 ""/"undefined" 槽，让查重失真。
       if (index === "") continue;
@@ -287,26 +274,8 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       if (byKey.has(index) && byKey.get(index) !== node.id) duplicateKeys += 1;
       byKey.set(index, node.id);
     }
-    for (const node of nodes.values()) {
-      for (const edge of node.edges) {
-        if (!nodes.has(String(edge?.to ?? ""))) danglingEdges += 1;
-      }
-      if (typeof node.replaces === "string" && !nodes.has(node.replaces)) danglingReplaces += 1;
-    }
-    const defs = data.areas?.defs;
-    if (defs !== null && typeof defs === "object") {
-      for (const [id, def] of Object.entries(defs)) {
-        areaDefs.set(String(id), {
-          id: String(id),
-          layer: def?.layer === "public" ? "public" : "special",
-          desc: String(def?.desc ?? ""),
-          ts: String(def?.ts ?? ""),
-        });
-      }
-    }
-    if (Array.isArray(data.areas?.removed)) {
-      for (const id of data.areas.removed) areaRemoved.add(String(id));
-    }
+    // E-15（2026-12-10）：悬空计数与 migrate 共用 lib/graph-check.mjs 的一份（原先两处逐字抄）。
+    ({ danglingEdges, danglingReplaces } = countDangling(nodes));
   }
 
   // 读失败时内存图是空的，写操作会在空图上算「同 key 不存在」，落盘后把旧图整个盖掉。
@@ -414,7 +383,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       if (node === undefined || typeof node.id !== "string" || node.id.length === 0) {
         throw new Error("write 操作缺少合法的 node.id");
       }
-      if (!STATUS_SET.has(node.status)) {
+      if (!isStatus(node.status)) {
         // 写路径必须拒：非法 status 被「收留」成 active，等于把一条写坏的记录变成活块（2026-12-02）。
         throw new Error(`write 的 status 非法：${JSON.stringify(node.status)}（只能 active | superseded | archived）`);
       }
@@ -434,7 +403,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
         }
       }
       nodes.set(node.id, node);
-      if (node.status === "active") {
+      if (node.status === "active" && !isAreaNode(node)) {
         const index = keyIndex(node.scope, node.key);
         if (index !== "") {
           const holder = nodes.get(byKey.get(index));
@@ -455,7 +424,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     if (op.t === "status") {
       const node = nodes.get(String(op.id ?? ""));
       if (node === undefined) throw new Error(`status 指向不存在的节点：${String(op.id)}`);
-      if (!STATUS_SET.has(op.status)) {
+      if (!isStatus(op.status)) {
         throw new Error(`status 只能是 active | superseded | archived，收到 ${JSON.stringify(op.status)}`);
       }
       // 2026-12-07：转移表在改状态之前判——非法转移不能先 dropKeyPointer 再抛。
@@ -485,7 +454,9 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     if (op.t === "area") {
       const node = nodes.get(String(op.id ?? ""));
       if (node === undefined) throw new Error(`area 指向不存在的节点：${String(op.id)}`);
-      node.area = Array.isArray(op.area) ? op.area.map(String) : [];
+      // 2026-12-10（EN-7）：器官是 migrate / CLI 的侧门，区名在这里再 `map(String)` 原样落盘就绕过了
+      // 品牌函数（控制字符/超长/全角拼法都会进图）。与工具同走 lib/field-rules.mjs 的 areaNameOf。
+      node.area = Array.isArray(op.area) ? op.area.map((entry) => areaNameOf(entry, "area 的区名")) : [];
       return op;
     }
     if (op.t === "retitle") {
@@ -512,21 +483,47 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       return op;
     }
     if (op.t === "areaDef") {
-      const id = String(op.id ?? "");
-      if (id.length === 0) throw new Error("areaDef 缺少 id");
-      areaDefs.set(id, {
-        id,
-        layer: op.layer === "public" ? "public" : "special",
-        desc: String(op.desc ?? ""),
-        ts: String(op.ts ?? ""),
+      // 区定义就是图上的一个节点（kind=area）：create/update 都落到这里，没有独立区表。
+      // 区名归一只有一份（lib/area-table.mjs 的 checkAreaName）——写 areaDef 与写节点的 area 字段共用。
+      const key = areaNameOf(op.id, "areaDef 的区名");
+      if (typeof op.recallable !== "boolean") {
+        throw new Error(`areaDef 的 recallable 必须是布尔：${JSON.stringify(op.recallable)}`);
+      }
+      // 2026-12-10（EN-7）：desc 也过品牌（长度/控制字符），不再 String() 后原样落盘。
+      const desc = op.desc === undefined ? "" : areaDescOf(op.desc, "areaDef 的 desc");
+      const keywords = Array.isArray(op.keywords) ? op.keywords.map(String) : [];
+      // 同名 active → 更新；只剩 archived（区被移除）→ 复活同一条，不另造一条同名节点。
+      const all = [...nodes.values()].filter((node) => isAreaNode(node) && node.key === key);
+      const existing = all.find((node) => node.status === "active") ?? all.find((node) => node.status === "archived");
+      if (existing !== undefined) {
+        existing.desc = desc;
+        existing.recallable = op.recallable;
+        existing.keywords = keywords;
+        existing.status = "active";
+        return op;
+      }
+      const ts = now();
+      const node = areaNodeOf({
+        id: `m_${randomUUID()}`,
+        key,
+        desc,
+        recallable: op.recallable,
+        keywords,
+        ts,
       });
-      areaRemoved.delete(id);
+      const problems = validateNode(node, "areaDef");
+      if (problems.length > 0) throw new Error(`拒绝写入区定义：${problems.join("；")}`);
+      nodes.set(node.id, node);
       return op;
     }
     if (op.t === "areaUndef") {
-      const id = String(op.id ?? "");
-      areaDefs.delete(id);
-      areaRemoved.add(id);
+      // 移除区＝把定义节点归档（不是删掉）：历史还在图里，重建同名区时复活它。
+      const key = areaNameOf(op.id, "areaUndef 的区名");
+      const existing = [...nodes.values()].find(
+        (node) => isAreaNode(node) && node.key === key && node.status === "active",
+      );
+      if (existing === undefined) throw new Error(`没有这个区：${key}`);
+      existing.status = "archived";
       return op;
     }
     if (op.t === "link" || op.t === "unlink") {
@@ -539,7 +536,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       if (type === "supersedes") {
         throw new Error("supersedes 不能由 link 建：它只能通过 memory_write 的 supersedes/replaces 产生。");
       }
-      if (!LINK_TYPES.includes(type)) {
+      if (!isLinkType(type)) {
         throw new Error(`${op.t} 的关系类型不在四种关系里：${JSON.stringify(op.type)}`);
       }
       // 2026-12-04（审计·批 3）：关系端点必须在**提交这一刻**是 active。域里查过一次，但撞 STALE
@@ -813,6 +810,24 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     return id === undefined ? undefined : nodes.get(id);
   }
 
+  /**
+   * 同 scope、同 key 的**活着的记忆**（2026-12-10 / M-12）。
+   * 判据与 byKey 索引同源：排除区定义节点（区名与记忆标题是两套身份）、只认 status==="active"；
+   * 归一走 keyIndex，不另写一份 normKey 比较。
+   * 为什么收在这里：tools/area.mjs 的「还原时冲突」原先自抄一份全表扫描，且不排除 kind=area——
+   * 建区（区名＝某块记忆的 key）后把那块记忆归档，memory_restore 会被区定义节点假冲突拦死。
+   * 返回第一条命中的节点（同 key 双活是坏图，加载时已在 healthLine 报过）。
+   */
+  function activeClash(scope, key) {
+    const index = keyIndex(scope, key);
+    if (index === "") return undefined;
+    for (const node of nodes.values()) {
+      if (isAreaNode(node) || node.status !== "active") continue;
+      if (keyIndex(node.scope, node.key) === index) return node;
+    }
+    return undefined;
+  }
+
   function get(id) {
     return nodes.get(id);
   }
@@ -850,7 +865,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
         });
       }
     }
-    found.sort((a, b) => (LINK_ORDER[a.type] ?? 9) - (LINK_ORDER[b.type] ?? 9) || a.from.localeCompare(b.from));
+    found.sort((a, b) => linkRank(a.type) - linkRank(b.type) || a.from.localeCompare(b.from));
     return found;
   }
 
@@ -894,6 +909,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     has: (id) => nodes.has(id),
     healthLine,
     byKeyOf,
+    activeClash,
     outLinks,
     incoming,
     chain: supersedesChain,
@@ -909,9 +925,5 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     get dirty() {
       return countersDirty;
     },
-    areaState: () => ({
-      defs: new Map([...areaDefs].map(([id, def]) => [id, { ...def }])),
-      removed: new Set(areaRemoved),
-    }),
   };
 }

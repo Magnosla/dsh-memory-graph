@@ -1,5 +1,5 @@
 // 召回门：本回合没检索过，不许动**会改状态**的工具——
-// write / edit / pwsh，memory_* 的写工具，以及 diary_write。
+// write / edit / shell 类工具（pwsh、ps），memory_* 的写工具，以及 diary_write。
 //
 // 为什么做成守卫而不是协议文字：协议是"我会不会做"，守卫是"做不做得到"。
 // 用户原话（2026-11-21）："一个人不可能不去检索自己脑子里的东西，就开始大摇大摆地说出一堆东西"。
@@ -15,15 +15,21 @@
 //
 // 这台门不判断"搜得好不好"，只判断"搜没搜"。搜得敷衍由人看调用记录发现（用户 2026-11-21 明确接受）。
 //
-// 名单：宿主三件手写在 HOST_GATED；**插件自己的工具由 lib/tool-face.mjs 的 requiresRecall 派生**，
-// 不在这里手抄。两条历史决定写成数据而不是漏项：memory_cite（记账）与 memory_review（回顾按钮的
-// 等价物）都是 requiresRecall:false；plugin_reload 自 2026-11-30 起进门。
+// 名单：hostGatedNames() 是**工具名集合**（门只看名字，不看参数形状）；宿主三件手写，其中 shell 类
+// 工具的名字从 lib/shell-tools.mjs 派生——pwsh 隐身、ps 上线时不用回来改这里。
+// **插件自己的工具由 lib/tool-face.mjs 的 requiresRecall 派生**，不在这里手抄。
+// 历史决定写成数据而不是漏项：memory_cite（记账）是 requiresRecall:false；
+// 回顾请求 2026-12-09 起只由输入框下方的按钮登记（工具下线）；plugin_reload 自 2026-11-30 起进门。
+import { shellToolNames } from "./shell-tools.mjs";
 import { recallGatedNames } from "./tool-face.mjs";
 import { sessionIdOf } from "./host-text.mjs";
 
-export const HOST_GATED = ["write", "edit", "pwsh"];
+/** 宿主侧手写 + shell 类的门名单（工具名）。2026-12-10（P6）：只导出能力。 */
+export function hostGatedNames() {
+  return ["write", "edit", ...shellToolNames()];
+}
 
-export const DEFAULT_GATED = [...HOST_GATED, ...recallGatedNames()];
+export const DEFAULT_GATED = [...hostGatedNames(), ...recallGatedNames()];
 
 export const SUBAGENT_TOOLS = ["subagent", "subagent_fork"];
 

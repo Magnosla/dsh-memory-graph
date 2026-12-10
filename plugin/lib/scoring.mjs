@@ -2,6 +2,7 @@
 // 从 index.js 抽出来（2026-11-08）：评分口径只该有一处，参数见手册 §10。
 
 import { coerceStats } from "./model.mjs";
+import { foldText } from "./text.mjs";
 
 export function daysSince(iso) {
   const t = Date.parse(iso);
@@ -9,18 +10,19 @@ export function daysSince(iso) {
   return Math.max(0, (Date.now() - t) / 86400000);
 }
 
-// 2026-12-05（M-7）：文档侧与查询侧同口径——tokenize 入口折了 NFKC，这里不折就会让
-// 全角字母/数字（ＡＰＩ）建了索引却匹配不上。字段一律先 NFKC 再剥 \p{Cf}（C-1：零宽字符）
-// 再小写；剥零宽只在这里，别让查询侧与文档侧各走一路。
-const fold = (value) => String(value ?? "").normalize("NFKC").replace(/\p{Cf}/gu, "").toLowerCase();
+// 2026-12-10（E-08）：字段文本折叠不再自带一份——NFKC / 剥 \p{Cf} / 小写的顺序只在
+// lib/text.mjs 的 foldText 里定义。查询侧 tokenize 与这里的文档侧若各走一路，全角字母/数字
+// （ＡＰＩ）与零宽字符就会让同一段文本在两侧折成两个词形（2026-12-05 M-7 的成因）。
+// 注意 foldText 保留标点与空白（只折词形）：用 normKey 会把 `a-b` 与 `ab` 折成同一个 token，
+// 命中密度算错。它不决定任何东西是不是同一个实体。
 
 export function fieldMap(node) {
   const tagList = Array.isArray(node.tags) ? node.tags : [];
   return {
-    key: fold(node.key),
-    tags: fold(tagList.join(" ")),
-    summary: fold(node.summary),
-    body: fold(node.body),
+    key: foldText(node.key),
+    tags: foldText(tagList.join(" ")),
+    summary: foldText(node.summary),
+    body: foldText(node.body),
   };
 }
 

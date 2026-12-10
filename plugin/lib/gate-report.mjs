@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { readText } from "./text-io.mjs";
 import { catalog } from "./verify/catalog.mjs";
-import { mutationObjects } from "./mutation-table.mjs";
+import { mutationObjects, parseMutationTable } from "./mutation-table.mjs";
 import { expectProblems } from "./verify/expects.mjs";
 import { MUTATION_TIMEOUT_MS, VERIFY_TIMEOUT_MS, timedOut } from "./verify/timeouts.mjs";
 
@@ -27,14 +27,10 @@ export function expectNameProblems(pluginDir, selftestOutPath) {
     return []; // 没有变异表（夹具/副本）：没有可核的东西，不是漂移。
   }
   const objects = mutationObjects(table);
-  const mutations = [];
-  for (const raw of objects) {
-    try {
-      mutations.push(JSON.parse(raw));
-    } catch {
-      // 解析不了的对象由下面的哨兵点名，这里不再静默跳过。
-    }
-  }
+  // 2026-12-10（E-19）：解析只走 mutation-table.parseMutationTable（它内部就是同一套括号配平扫描，
+  // 坏对象跳过）。这里再手写一遍 JSON.parse 循环＝第二处实现：一行两条、坏行处理都会分家。
+  // 保留 objects 计数是为了下面的「解析不出」哨兵——格式漂移不能静默变绿。
+  const mutations = parseMutationTable(table);
   // 2026-12-02（C-9）：没有哨兵时，格式一漂移就解析出 0 条，这道闸返回空 = 静默变绿。
   if (objects.length > 0 && mutations.length !== objects.length) {
     return [`变异表解析不出：${objects.length} 个像变异对象的块，只解析出 ${mutations.length} 条（格式漂移会让 expect 核对静默失效）`];
@@ -46,11 +42,24 @@ export function expectNameProblems(pluginDir, selftestOutPath) {
   if (anchors > 0 && objects.length !== anchors) {
     return [`变异表起点标记漂移：${anchors} 个 name 字段只识别出 ${objects.length} 个对象（格式漂移会让 expect 核对静默失效）`];
   }
-  let assertions = [];
+  // 2026-12-10（GA-3）：读不到/解不出 ≠ 一条 expect 都不存在。返回一条自成一体的「清单读不到」，
+  // 不再拿空清单去 expectProblems 逐条判「不存在」——那会把真因说成断言改名（且 gate 红得没方向）。
+  // 没有变异条目时没有名字要核：空清单不是问题（夹具/副本里常见），别把它变成 gate 的失败。
+  let assertions;
   try {
     assertions = catalog({ selftestText: readText(selftestOutPath) }).assertions;
-  } catch {
-    assertions = []; // 读不到本轮断言清单：核不了名，但别把它变成 gate 的失败。
+  } catch (error) {
+    if (mutations.length === 0) return [];
+    return [
+      `断言清单读不到（${selftestOutPath}）：${String(error?.code ?? error?.message ?? error).slice(0, 160)}` +
+        "——变异 expect 名本回合核不了；先修 selftest 输出，别按「名字不存在」改断言。",
+    ];
+  }
+  if (assertions.length === 0 && mutations.length > 0) {
+    return [
+      `断言清单是空的（${selftestOutPath}）：变异 expect 名本回合核不了（输出形状变了或 selftest 没跑）` +
+        "——先修 selftest 输出，别按「名字不存在」改断言。",
+    ];
   }
   return expectProblems({ mutations, assertions });
 }

@@ -11,7 +11,8 @@ import { dirname, basename, join } from "node:path";
 import { localStamp } from "./stamp.mjs";
 import { readBytes, readText, writeText } from "./text-io.mjs";
 import { diffCount, treeHash } from "./change-set.mjs";
-import { PATCH_FILE } from "./paths.mjs";
+import { baselinePathOf } from "./state-read.mjs";
+import { PATCH_FILE, clientName, entryName } from "./paths.mjs";
 
 const KEEP_BATCHES = 2;
 const BATCH_RE = /^\d{8}-\d{4,6}$/;
@@ -20,14 +21,15 @@ const TEMP_PREFIX = ".tmp-";
 const STALE_TEMP_MS = 6 * 60 * 60 * 1000;
 // backups\ 下还有两类常住子目录：docs（文档逐文件版本）、atomic（原子写的 .bak）。
 // 它们不是批次，也绝不能被 clean 当旧格式条目递归删掉——2026-11-29 加这道豁免。
-export const RESERVED_DIRS = new Set(["docs", "atomic"]);
+// 2026-12-10（P6）：保留目录名单只在本文件用，删导出（0 生产消费者）。
+const RESERVED_DIRS = new Set(["docs", "atomic"]);
 
 // 快照覆盖插件代码；数据与文档不在这里（数据有 append-only 账本，文档改动另存）。
 // 这张表主要给"根文件必须登记进备份"的自检用；实际收集走 collectTree。
 export const CODE_FILES = [
-  "index.js",
+  entryName(),
   "gate.mjs",
-  "client.js",
+  clientName(),
   "diary.mjs",
   "graph-stats.mjs",
   "graph-report.mjs",
@@ -43,6 +45,7 @@ export const CODE_FILES = [
   "covers-gap.mjs",
   "sync-docs.mjs",
   "migrate.mjs",
+  "migrate-areas.mjs",
   "tables.mjs",
   PATCH_FILE,
 ];
@@ -226,7 +229,9 @@ export function snapshot({ pluginDir, backupsDir, now = new Date() }) {
   // 备份标记不在这里置：快照是 lib 引擎，置标归工作台（immunity/snapshot.mjs）。
   // 提醒（不阻断）：距上次 gate 还有改动时，交付前该再跑一次闸门。
   try {
-    const baseline = JSON.parse(readText(join(pluginDir, ".gate-baseline.json")));
+    // 2026-12-10（E-14）：baseline 路径的唯一出处是 lib/state-read.mjs 的 baselinePathOf，
+    // 别在这里 join 第二份（同一条路径两处拼，改名/换位置时会漂）。
+    const baseline = JSON.parse(readText(baselinePathOf(pluginDir)));
     const dirty = diffCount(treeHash(pluginDir), baseline?.files);
     if (dirty > 0) console.warn(`提示：距上次 gate 有 ${dirty} 个文件改动，交付前跑 node gate.mjs`);
   } catch {

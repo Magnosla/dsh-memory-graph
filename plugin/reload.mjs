@@ -7,13 +7,12 @@
 // 为什么要有它：宿主只在 patch 变动时重组合，而 plugin_manager 的写操作被禁；
 // 手改注释既能误删配置、又会写出假时间戳。这里把"改"收窄成一行、时间戳由 Date.now() 生成。
 import { existsSync } from "./lib/fs-kernel.mjs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readText } from "./lib/text-io.mjs";
-import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { readChecked, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { planReload, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
 import { treeHash } from "./lib/change-set.mjs";
-import { readBaseline } from "./lib/state-read.mjs";
+import { baselineDiff, baselinePathOf, readBaseline } from "./lib/state-read.mjs";
 import { MEMORY_DIR, profilePatchPath } from "./lib/paths.mjs";
 import { activationFailureLine, readLoadState, waitForActivation } from "./lib/load-state.mjs";
 import { runtimeFiles } from "./lib/change-set.mjs";
@@ -31,7 +30,7 @@ if (patch === "" || !existsSync(patch)) {
 // 与 reload-guard 同一条判据：树没跑过 gate，CLI 也不许把磁盘代码上线。
 const pluginDir = dirname(fileURLToPath(import.meta.url));
 const reloadMonitor = createReloadMonitor({ root: MEMORY_DIR });
-const baselinePath = join(pluginDir, ".gate-baseline.json");
+const baselinePath = baselinePathOf(pluginDir);
 const baseline = readBaseline(baselinePath);
 // 文件在、却读不出（坏 JSON / 坏形状）= 不知道树是否 gate 过：拒绝，不 fail-open（2026-12-04）。
 if (baseline === null && existsSync(baselinePath)) {
@@ -39,11 +38,9 @@ if (baseline === null && existsSync(baselinePath)) {
   process.exit(1);
 }
 if (baseline !== null && baseline.files !== null && typeof baseline.files === "object") {
-  const current = treeHash(pluginDir);
-  const dirty =
-    Object.keys(current).some((file) => baseline.files[file] !== current[file]) ||
-    Object.keys(baseline.files).some((file) => !(file in current));
-  if (dirty) {
+  // 与 reload-guard 同一条判据（lib/state-read.mjs 的 baselineDiff）：树没跑过 gate，CLI 也不许把磁盘代码上线。
+  const { changed, removed } = baselineDiff(baseline.files, treeHash(pluginDir));
+  if (changed.length + removed.length > 0) {
     console.error("未重载：代码树与最近一次 gate 不一致；先跑 node gate.mjs（绿了会自动重载）。");
     process.exit(1);
   }
@@ -60,10 +57,17 @@ if (baseline !== null && baseline.files !== null && typeof baseline.files === "o
   }
 }
 
-// 2a-3（2026-12-08 已归类）：sha 在决策读之前取——期间文件被改，checked 写会判 STALE 拒绝
-// （fail-closed）；不会拿旧内容静默覆盖别人。
-const patchSha = fileSha(patch);
-const plan = planReload(readText(patch), Date.now());
+// 2a-3（2026-12-08 已归类）：决策用的文本与提交用的 sha 必须来自同一次读。
+// 2026-12-09（PS-1）：原先先 fileSha 再 readText 是两次读——并发写落在中间时 sha 属于旧内容、
+// 决策却基于新文本，checked 写必然误报 STALE（fail-closed，方向安全但行为错）；反过来写成
+// 「先读文本后取 sha」就是恒过覆盖。readChecked 一次读同时给出两者。
+const checked = readChecked(patch);
+if (checked.missing) {
+  console.error(`未重载：patch 不存在：${patch}`);
+  process.exit(1);
+}
+const patchSha = checked.sha;
+const plan = planReload(checked.text, Date.now());
 if (!plan.ok) {
   console.error(`未重载：${plan.error}`);
   process.exit(1);

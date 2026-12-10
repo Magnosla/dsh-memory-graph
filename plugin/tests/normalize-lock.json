@@ -1,0 +1,42 @@
+{
+  "$howTo": [
+    "这张表回答一个问题：谁有权实现「同一个名字」的归一。NFKC 折叠与 trim+toLowerCase 各写一遍，两处口径一分家，同一个名字就按写入路径变成两个身份（区名 A 与 Ａ、key 折标点后相等但检索判不等）。",
+    "tests/suites/policy-selftest.mjs 扫活树里每一处 .normalize(\"NFKC\") 与 .trim().toLowerCase()；命中文件不在本表 = 红。文案：「新增归一实现：改调用方去用生产者的那一个；不认可就在登记表里说明为什么必须有第二处」。",
+    "登记一条：文件 → { patterns, decision, why }。why 不是装饰：写清它归一的到底是哪个身份；若它必须有第二处，写清为什么不能调现成的生产者。",
+    "判定面是活树（插件根 *.mjs/*.js + GATED_DIRS 下的 *.mjs）。tests/ 与 backups/ 不在面内：测试里写死归一期望值是验证实现，不是第二个出处；备份是旧树快照。",
+    "本表只判「归一调用出现在哪个文件」，不判调用形态：同一个文件里再写一处不会被这张表挡住（那归 lib/contracts.mjs 的 forbid 与 tests/sites-lock.json）。",
+    "pendingReview 不是授权面：它是「已经存在、但还没决定」的第二实现清单，每条写清它为什么是第二实现、谁收口。它只在「还确实存在」时挡住红——修好后不删记录，policy-selftest 一样红。"
+  ],
+  "patterns": {
+    "nfkc": ".normalize(\"NFKC\")",
+    "trimLower": ".trim().toLowerCase()"
+  },
+  "pendingReview": [],
+  "sites": {
+    "lib/area-table.mjs": {
+      "patterns": ["nfkc"],
+      "decision": "区名身份：NFKC + trim（normalizeAreaName / checkAreaName）",
+      "why": "生产者：区名身份的唯一归一。写 areaDef 的 key 与写节点的 area 字段都走它；消费者由 tests/sites-lock.json 的 checkAreaName 项对账，第二生产者由 lib/contracts.mjs 的 area.field.forbid 扫。"
+    },
+    "lib/model.mjs": {
+      "patterns": ["nfkc"],
+      "decision": "记忆 key 身份：NFKC + 剥 Cf + 小写 + 剥标点空白（normKey / keyIndex）",
+      "why": "生产者：同 key 的唯一判据。检索、写入、存储三处都调它；key.normalized 契约的 forbid 抓「scope\\0key」手拼。"
+    },
+    "lib/text.mjs": {
+      "patterns": ["nfkc"],
+      "decision": "分词入口 + 字段文本折叠生产者：foldText 一处实现（NFKC + 剥 Cf + 小写）；查询侧 tokenize 与文档侧 scoring.fieldMap 都调它",
+      "why": "生产者：foldText 的唯一实现。tokenize 与 fieldMap 都调它，不再各写一份折叠；它与 normKey 是两个决定——foldText 保留标点/空白（检索词口径），normKey 剥标点（key 身份），用 normKey 会把 `a-b` 与 `ab` 折成同一个 token。"
+    },
+    "lib/turn-kind.mjs": {
+      "patterns": ["trimLower"],
+      "decision": "回合类型判定：本轮文本 trim + 小写后比对触发词",
+      "why": "必须有第二处：这里折的是本轮文本，用来找关键词出现位置，不是名字身份；用 normKey 会把标点也剥掉，「a-b」会当成「ab」触发。"
+    },
+    "domains/recall.mjs": {
+      "patterns": ["nfkc"],
+      "decision": "精确 key（标题字面等值）：trim + NFKC + 小写，保留分隔符",
+      "why": "这是与 lib/model.mjs 的 normKey **不同的决定**，不是第二实现：它判「查询串就是这条标题」（展示文本等值），normKey 判「存储身份」（剥 Cf、剥标点与空白）。两者若合并，查询 `abc` 会把 key `a-b-c` 判成精确命中并置顶——两条不同的记忆被当成同一条标题。不许互借，由 recall-selftest 的「精确 key 不借 normKey 的口径（a-b-c 不是 abc）」钉住。"
+    }
+  }
+}

@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { isDateRow } from "./changelog.mjs";
 import { readText } from "./text-io.mjs";
 import { parseArgs, pathArg } from "./guard-args.mjs";
-import { pathKey, resolveTarget } from "./guard-path.mjs";
+import { WORKSPACE_ROOT_MISSING, pathKey, resolveTarget, workspaceRootProvider } from "./guard-path.mjs";
 
 /** 消费者声明：根由组合根注入（data 边，见 lib/contracts.mjs）。 */
 export const NEEDS = [{ id: "workspace.root", key: "workspaceRoot", shape: "abs-path/v1" }];
@@ -24,14 +24,19 @@ export function createChangelogGuard({ changelogPath, workspaceRoot = "", read =
   if (workspaceRoot === "") {
     throw new Error("createChangelogGuard 需要 workspaceRoot：根由组合根注入（organs/guards）。");
   }
+  // 2026-12-09（HS-6）：每次调用现取宿主工作区根，不在构造期锁值、不推插件树。
+  const root = workspaceRootProvider(workspaceRoot);
   const target = resolve(changelogPath);
   return function changelogGuard(execution) {
     if (execution?.name !== "edit" && execution?.name !== "write") return undefined;
     const args = parseArgs(execution.arguments);
     const raw = pathArg(args);
-    // 相对路径按工作区根解析（宿主口径）。之前只认绝对路径，写法一换整层跳过。
-    const abs = resolveTarget(raw, { workspaceRoot });
-    if (abs === null || pathKey(abs) !== pathKey(target)) return undefined;
+    if (raw.trim() === "") return undefined;
+    // 相对路径按工作区根解析（宿主口径；2026-12-10 / M-01：＝会话目录 get(session)）。
+    // 之前只认绝对路径，写法一换整层跳过。
+    const abs = resolveTarget(raw, { workspaceRoot: root(execution) });
+    if (abs === null) return WORKSPACE_ROOT_MISSING; // 相对路径且服务缺失：fail-closed
+    if (pathKey(abs) !== pathKey(target)) return undefined;
     if (process.env.CHANGELOG_MANUAL === "1") return undefined;
     if (execution.name === "write") return DENY;
     const oldString = typeof args.old_string === "string" ? args.old_string : "";

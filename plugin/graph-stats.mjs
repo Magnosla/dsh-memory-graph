@@ -1,14 +1,14 @@
 // 图的数字：节点数、状态分布、区、关系、教训检验。派生视图，只读 graph.json。
 // 盘上只有一份记录；这里直接读它，不再经过重放。
 import { statSync } from "./lib/fs-kernel.mjs";
-import { join } from "node:path";
 import { parseGraph } from "./lib/graph-file.mjs";
-import { MEMORY_DIR } from "./lib/paths.mjs";
-import { readJson, readText } from "./lib/text-io.mjs";
+import { MEMORY_DIR, graphFilePath } from "./lib/paths.mjs";
+import { readText } from "./lib/text-io.mjs";
 import { coerceStats } from "./lib/model.mjs";
+import { projectAreaTable } from "./lib/area-table.mjs";
 
 const R = String(process.argv[2] ?? MEMORY_DIR);
-const graphPath = join(R, "graph.json");
+const graphPath = graphFilePath(R);
 let data;
 try {
   data = parseGraph(readText(graphPath));
@@ -24,18 +24,11 @@ const by = (status) => all.filter((node) => node.status === status).length;
 const lessons = all.filter(
   (node) => node.kind === "lesson" && node.status !== "archived" && node.status !== "superseded",
 );
-let seed = { areas: [] };
-try {
-  seed = readJson(join(R, "areas.json"));
-} catch {
-  // 种子缺失不是错误：区表退化为只有运行期立出来的那些。
-}
-const seedIds = new Set((seed.areas ?? []).map((area) => String(area.id)));
-const runtimeDefs = data.areas?.defs ?? {};
-const runtimeRemoved = new Set((data.areas?.removed ?? []).map(String));
-const areaIds = new Set([...seedIds, ...Object.keys(runtimeDefs)].filter((id) => !runtimeRemoved.has(id)));
-const pending = Object.keys(runtimeDefs).filter((id) => !seedIds.has(id) && !runtimeRemoved.has(id));
-const live = all.filter((node) => node.status === "active");
+// 区表是图上 kind=area 节点的投影（2026-12-09）；没有独立区文件、没有种子/生长之分。
+const areaTable = projectAreaTable(all);
+const areaIds = new Set(areaTable.byId.keys());
+// 区定义节点不是记忆：可召回数、未分区、悬空区都只数知识节点。
+const live = all.filter((node) => node.status === "active" && node.kind !== "area");
 const know = [];
 const chains = [];
 for (const node of all) {
@@ -77,7 +70,7 @@ console.log(
       教训: lessons.length,
       教训已检验: lessons.filter((node) => node.tested === true).length,
       区: areaIds.size,
-      生长区: pending.length,
+      可召回区: areaTable.recallableIds.length,
       未分区: live.filter((node) => (node.area ?? []).length === 0).length,
       悬空区: live.filter((node) => (node.area ?? []).some((id) => !areaIds.has(id))).length,
       知识关系: know.length,

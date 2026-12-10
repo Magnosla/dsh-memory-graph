@@ -17,7 +17,7 @@ import { readText } from "./text-io.mjs";
 import { downstream, importsOf, walkSource } from "./import-graph.mjs";
 import { testScriptOwner } from "./test-owners.mjs";
 
-export { computeAffected, downstream, ENTRY_FILES, exportSurface, forwardClosure, importersOf } from "./import-graph.mjs";
+export { computeAffected, downstream, exportSurface, forwardClosure, importersOf } from "./import-graph.mjs";
 export { buildGraph } from "./import-graph.mjs";
 export { importsOf, walkSource } from "./import-graph.mjs";
 export {

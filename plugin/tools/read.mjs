@@ -6,27 +6,38 @@
 //
 // store 是循环系统（账本 + 重放 + 索引），这个文件只是把管子的一头接上去：
 // 参数形状、渲染、presentCall 在这里；取血的动作全在 store 里。
+import { flat } from "../lib/format.mjs";
 
-export function createReadTool({ defineTool, formatNode, ledger, usage }) {
+export function createReadTool({ defineTool, formatNode, ledger, usage, recall }) {
   return defineTool({
     name: "memory_read",
     description:
-      "读取一条记忆的全文（含正文、标签、出边与入边）。先用 memory_search 拿到 id。被「压实」版本取代的旧版默认折叠正文，加 includeBody:true 展开。",
+      "读取一条记忆的全文（含正文、标签、出边与入边）。先用 memory_search 拿到 id。被「压实」版本取代的旧版默认折叠正文，加 includeBody:true 展开",
     parameters: {
-      id: {
-        type: "string",
-        required: true,
-        description: "memory_search 返回的完整 id（m_加 uuid）。",
-      },
-      includeBody: {
-        type: "boolean",
-        description: "被压实取代的旧版默认不返回正文；设为 true 才展开原文。",
-      },
+      id: { type: "string", required: true, description: "memory_search 返回的完整 id（m_加 uuid）" },
+      includeBody: { type: "boolean", description: "被压实取代的旧版默认不返回正文；设为 true 才展开原文" },
     },
     output: {
       schema: { type: "object" },
-      render: (_args, value) =>
-        [
+      render: (_args, value) => {
+        // 2026-12-09（suggest 下沉）：「相近未连」候选附在正文之后，最多 3 条；没有就零输出。
+        const near = Array.isArray(value.near) ? value.near : [];
+        const nearText =
+          near.length === 0
+            ? ""
+            : `\n\n相近未连：\n${near
+                .map(
+                  (item) =>
+                    `- [${flat(item.kind)}${item.kind === "lesson" && item.tested !== true ? "·未检验" : ""}] ${flat(item.key)} (id=${flat(item.id)})${
+                      typeof item.summary === "string" && item.summary !== "" ? ` ${flat(item.summary)}` : ""
+                    }`,
+                )
+                .join("\n")}\n${
+                near.some((item) => item.kind === "lesson" && item.tested !== true)
+                  ? "要连用 memory_link；那条 lesson 若正被这条支持或推翻，用 memory_test 记一笔。"
+                  : "要连用 memory_link（targets 传数组）。"
+              }`;
+        return [
           {
             type: "text",
             text:
@@ -38,9 +49,11 @@ export function createReadTool({ defineTool, formatNode, ledger, usage }) {
               ) +
               (value.bodyHidden
                 ? "\n\n（正文已折叠：这条被一个「压实」版本取代。加 includeBody:true 可展开原文。）"
-                : ""),
+                : "") +
+              nearText,
           },
-        ],
+        ];
+      },
     },
     async execute(args, port) {
       const sessionId = port?.sessionId;
@@ -74,6 +87,9 @@ export function createReadTool({ defineTool, formatNode, ledger, usage }) {
             ? { supersedesTo: "", supersedesKind: "", replacedBy: "", replacedByKind: "" }
             : ledger.chain(node);
         const bodyHidden = chain.replacedByKind === "compact" && args.includeBody !== true;
+        // 2026-12-09：读一条是「正在细看这条」的语境时刻，候选最可行动。
+        // 口径复用 recall.near（写完后给的「相近未连」是同一个打分器）；只对 active 给。
+        const near = live !== undefined && live.status === "active" && node !== undefined ? recall.near(node) : [];
         return {
           node: bodyHidden ? { ...node, body: "" } : node ?? null,
           out: node === undefined ? [] : ledger.outLinks(node),
@@ -82,6 +98,7 @@ export function createReadTool({ defineTool, formatNode, ledger, usage }) {
           supersedesTo: chain.supersedesTo,
           replacedBy: chain.replacedBy,
           bodyHidden,
+          near,
         };
       });
     },

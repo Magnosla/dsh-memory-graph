@@ -2,6 +2,7 @@
 // 从 lib/replay.mjs 抽出来（2026-11-14，存储改为 graph.json 记录）：重放没有了，
 // 但这些"入口归一"的规则仍然是唯一的，检索、写入、存储三处必须同源。
 import { normalizeAreaName } from "./area-table.mjs";
+import { KEY_MAX } from "./limits.mjs";
 
 /**
  * 同 key 归一化：只比「是不是同一个 key」，不改变显示。
@@ -57,16 +58,27 @@ export function coerceStats(stats, ts) {
 }
 
 /**
- * key 的形状判据（2026-12-08 批 2b-2b / T3 写入侧）：非空、无控制字符。
+ * key 的形状判据（2026-12-08 批 2b-2b / T3 写入侧）：非空、无控制字符、不超过 KEY_MAX 字。
  * 换行能伪造结果行（渲染层已经在折叠，但写入端也该拒）；NUL 能撕裂索引行。
- * intake（写入口）与 graph-check（盘上不变量）共用这一份，别再各写一条。
+ * 2026-12-10（EN-2）：盘上不变量（graph-check）也吃这一份——它原先只判空串，控制字符与超长都漏了。
+ * 两个导出：写入口用 assertKeyShape（抛错）、检查器用 keyShapeProblems（返回问题清单）。
  */
 const KEY_CONTROL_RE = /[\u0000-\u001f\u007f]/;
-export function assertKeyShape(raw) {
-  if (typeof raw !== "string" || raw.trim() === "") return raw;
+/** 不合形状就返回问题（空数组 = 合规）；空串不在这里报——「key 为空」由调用方按自己的话术报。 */
+export function keyShapeProblems(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return [];
   if (KEY_CONTROL_RE.test(raw)) {
-    throw new Error(`key 不能含控制字符（换行、制表符、NUL 之类）：${JSON.stringify(raw).slice(0, 80)}。`);
+    return [`key 不能含控制字符（换行、制表符、NUL 之类）：${JSON.stringify(raw).slice(0, 80)}。`];
   }
+  const length = [...raw].length;
+  if (length > KEY_MAX) {
+    return [`key 不能超过 ${KEY_MAX} 字；收到 ${length} 字：${JSON.stringify(raw).slice(0, 40)}。`];
+  }
+  return [];
+}
+export function assertKeyShape(raw) {
+  const problems = keyShapeProblems(raw);
+  if (problems.length > 0) throw new Error(problems[0]);
   return raw;
 }
 

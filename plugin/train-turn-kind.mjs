@@ -5,7 +5,8 @@
 import { existsSync } from "./lib/fs-kernel.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyTurn, DEFAULT_RULES } from "./lib/turn-kind.mjs";
+import { classifyTurn, DEFAULT_RULES, PROTOCOL_KIND_IDS, kindLabel } from "./lib/turn-kind.mjs";
+import { kindOfLabel as labelToKind, protocolLabels } from "./lib/confirm.mjs";
 import { FEATURE_VERSION, FEATURE_BUCKETS, featuresFor } from "./lib/turn-kind-features.mjs";
 import { MEMORY_DIR } from "./lib/paths.mjs";
 import { readText, writeText } from "./lib/text-io.mjs";
@@ -19,22 +20,23 @@ const SEED_JSONL = join(DATA, "turn-kind-seed.jsonl");
 const CANDIDATE = join(DATA, "turn-kind-model.candidate.json");
 const MODEL = join(DATA, "turn-kind-model.json");
 
-const CLASSES = ["verification", "decision", "production", "divergence", "continuation"];
-const LABEL_TO_KIND = {
-  验证型: "verification",
-  决策型: "decision",
-  产出型: "production",
-  发散型: "divergence",
-  继续型: "continuation",
-};
-const KIND_TO_LABEL = Object.fromEntries(Object.entries(LABEL_TO_KIND).map(([label, kind]) => [kind, label]));
+// 2026-12-10（M-06）：类别 id 与标签表都从 lib/turn-kind.mjs 取——训练脚本此前各写一份，
+// 加/改一个类型要改四处。显示名走 kindLabel，不能用 LABEL_TO_KIND 反查：那张表里还有旧标签
+// 「继续型」别名，反查会让 continuation 的显示名变回别名（最后写入者胜）。
+const CLASSES = PROTOCOL_KIND_IDS;
+const KIND_TO_LABEL = Object.fromEntries(CLASSES.map((kind) => [kind, kindLabel(kind)]));
 const CLASS_INDEX = new Map(CLASSES.map((kind, index) => [kind, index]));
+// 种子表里「- 改判为 X」的 X：只认能落到五类协议 id 的标签（别名「继续型」也算）。
+// 2026-12-10（P5）：标签清单由 lib/confirm.mjs 的 protocolLabels() 给，不再 import 数据表；
+// mixed 不在协议五类里，自然被排除——它混进训练集会让 labelIndex 变成 undefined。
+const SEED_LABEL_RE = new RegExp(`(${protocolLabels().join("|")})`);
 
 // 2026-12-05（M-6）：两个来源写法不同——种子表写中文标签，聊天纠正日志的 corrected 记的是协议 id。
 // 双向兼容，别让其中一边整批静默丢样本（229 条 correction 曾因此全被丢）。
+// 2026-12-10（P5）：标签→id 走 confirm 的 kindOfLabel；id 原样认可这一步仍留在本脚本（能力组合，不是表）。
 function kindOfLabel(value) {
   const key = String(value ?? "");
-  return LABEL_TO_KIND[key] ?? (CLASSES.includes(key) ? key : undefined);
+  return labelToKind(key) ?? (CLASSES.includes(key) ? key : undefined);
 }
 
 function parseSeed(markdown) {
@@ -59,7 +61,7 @@ function parseSeed(markdown) {
       if (line.includes("**未验证**") || line.includes("不建议这条写入类型")) {
         pending.excluded = true;
       } else {
-        const label = /(验证型|决策型|产出型|发散型|继续型)/.exec(line);
+        const label = SEED_LABEL_RE.exec(line);
         if (label !== null) pending.changed = label[1];
       }
     }

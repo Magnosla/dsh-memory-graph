@@ -2,6 +2,8 @@
 // 为什么单独成文件：这张清单原来抄在五处（change-set / doc-sync / arch-projection /
 // guards 备份循环 / 手册文字），加 domains 时漏了最关键的 change-set——只改 domain 的改动
 // gate 报「无改动」。清单只能有一个出处，消费者全从这里读。
+import { isEntryFile } from "./paths.mjs";
+
 export const LAYERS = [
   { dir: "lib", role: "无状态叶子", gated: true, imports: [] },
   { dir: "domains", role: "无状态域", gated: true, imports: ["lib"] },
@@ -20,7 +22,8 @@ export const RUNTIME_DIRS = LAYERS.filter((layer) => layer.gated && layer.runtim
 
 // R3：lib 只准读。2026-11-25 收口：review-requests / diary-write 搬进 organs/，doc-sync 的写搬进
 // sync-docs.mjs，名单只剩 atomic（唯一写实现本身，豁免）。新增写点一律算违规。
-export const LIB_WRITERS = ["lib/atomic.mjs"];
+// 2026-12-10（P6）：写盘冻结名单只在本文件用，删导出（0 生产消费者）。
+const LIB_WRITERS = ["lib/atomic.mjs"];
 
 export function libWriteProblems(files) {
   const problems = [];
@@ -71,13 +74,15 @@ export function moduleNameProblem(name) {
   return /^[a-z0-9]+(-[a-z0-9]+)*\.mjs$/.test(name) ? null : `${name} 不是 kebab-case`;
 }
 
-export const HOST_WHITELIST = ["index.js", "client.js"];
+/** 宿主访问白名单 = 两个入口文件；名字从 lib/paths.mjs 取（E-03：不再自己拼那对名字）。 */
+// 2026-12-10（P6）：不再导出 HOST_WHITELIST——宿主面白名单就是「入口文件」这个判据本身，
+// 调用方问 paths.isEntryFile(rel)，别再 import 一份名字数组。
 
 /** R2：只有 index 碰宿主对象；wire 按 D9 例外。非这两处的文件出现任何 `ctx.`/`ctx?.`/`ctx[` 或
  *  `{…} = ctx` 解构都算违规——它们该拿注入的端口（`{ sessionId }`），不该摸宿主；
  *  白名单只该列"允许的人"，不该列"知道的宿主成员"。 */
 export function hostAccessProblem(rel, src) {
-  if (HOST_WHITELIST.includes(rel) || rel.startsWith("wire/")) return null;
+  if (isEntryFile(rel) || rel.startsWith("wire/")) return null;
   // 2026-12-04：`ctx?.` / `ctx["x"]` / 解构 同样是摸宿主——旧的 `\bctx\.` 把这三类全放过去了。
   const hit = src.match(/\bctx\s*(?:\.|\?\.|\[)/) ?? src.match(/\{[^}]*\}\s*=\s*ctx\b/);
   return hit === null ? null : `${rel} 直接访问宿主（${hit[0]}）`;

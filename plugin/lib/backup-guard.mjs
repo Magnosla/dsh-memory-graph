@@ -5,7 +5,7 @@
 // 两者各有自己的守卫。把范围写成整个"记忆系统"，会让改文档时拍一张
 // 不含被改文件的插件批次——那种"备份"回滚不了任何东西。
 import { parseArgs, pathArg } from "./guard-args.mjs";
-import { resolveTarget } from "./guard-path.mjs";
+import { WORKSPACE_ROOT_MISSING, resolveTarget, workspaceRootProvider } from "./guard-path.mjs";
 import { markerExists } from "./state-read.mjs";
 
 /** 消费者声明：根由组合根注入，守卫不自己推（data 边，见 lib/contracts.mjs）。 */
@@ -24,10 +24,11 @@ export function createBackupGuard({
       "createBackupGuard 需要 workspaceRoot：根由组合根注入（organs/guards），守卫不自己推（lib/contracts.mjs 的 data 边）。",
     );
   }
-  // 相对路径按工作区根解析（与宿主的 edit/write 同一基准）。
+  // 相对路径按工作区根解析（与宿主的 edit/write 同一基准）；取值器每次调用现问宿主（2026-12-09 / HS-6）。
   // 2026-12-07：插件树边界由组合根注入谓词（insidePluginTree），守卫不拿 pluginDir——
   // 「自己拼 ..」没有原料。
-  const targetOf = (raw) => resolveTarget(raw, { workspaceRoot });
+  const root = workspaceRootProvider(workspaceRoot);
+  const targetOf = (raw, rootValue) => resolveTarget(raw, { workspaceRoot: rootValue });
 
   return function backupGuard(execution) {
     if (execution?.name !== "edit" && execution?.name !== "write") return undefined;
@@ -35,7 +36,10 @@ export function createBackupGuard({
     if (args === undefined) return undefined;
     const raw = pathArg(args);
     if (raw.trim() === "") return undefined;
-    const target = targetOf(raw);
+    // 2026-12-09（HS-6）：相对路径拿不到工作区根就 fail-closed——原先 target=null 时
+    // insidePluginTree(null) 为假、整道守卫静默跳过，写照常放行。
+    const target = targetOf(raw, root(execution));
+    if (target === null) return WORKSPACE_ROOT_MISSING;
     if (!insidePluginTree(target)) return undefined;
     if (markerExists(markerPath)) return undefined;
     // fail-closed：快照失败就不放行。备份没做成还写下去，是这次改动最坏的结局。

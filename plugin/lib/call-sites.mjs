@@ -8,10 +8,17 @@ import { sanitize } from "./policy-scan.mjs";
 
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** 源码里对某个导出函数的调用点。注释与字符串先由 sanitize 剥掉，避免文档/文案冒充调用。 */
-export function callersOf(exportName, files) {
+/**
+ * 源码里对某个导出函数的调用点。注释与字符串先由 sanitize 剥掉，避免文档/文案冒充调用。
+ *
+ * options.methodCalls === false：不计 `x.name(` 这类方法调用（2026-12-10，站点锁加入）。
+ * 为什么需要：按名字扫，`owners.flat()` 与 `flat(value)` 一模一样，但前者是 Array#flat、
+ * 不是 lib/format 的决定。默认 true——arch-report / callSiteProblems 的口径不变（宁可多报）。
+ */
+export function callersOf(exportName, files, options = {}) {
   const name = String(exportName ?? "");
   if (name === "") return [];
+  const skipMethods = options.methodCalls === false;
   const pattern = new RegExp(`\\b${escapeRe(name)}\\s*\\(`, "g");
   const out = [];
   for (const item of Array.isArray(files) ? files : []) {
@@ -19,6 +26,8 @@ export function callersOf(exportName, files) {
     // 整串剥掉会漏；注释仍被 sanitize 的注释分支剥掉。代价：字符串里写出 `<export>(` 也会算调用点。
     const code = sanitize(String(item?.source ?? ""), { keepStrings: true });
     for (const hit of code.matchAll(pattern)) {
+      // 前一个字符是 `.`（含 `?.`）＝方法调用，不是这个导出函数的调用点。
+      if (skipMethods && code[hit.index - 1] === ".") continue;
       const line = code.slice(0, hit.index).split("\n").length;
       out.push({ file: String(item?.file ?? "?"), line });
     }

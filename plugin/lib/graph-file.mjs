@@ -10,15 +10,15 @@ import { validateGraph } from "./graph-check.mjs";
 
 /**
  * 稳定序列化：节点按传入顺序（Map 插入序）逐行输出。
+ * 区定义也在 nodes 里（kind=area），盘上不再有独立的 areas 段——区是图上的投影，不是第二份表。
  * strict=true 时先跑盘上不变量（validateGraph），不合法就拒——写路径必须用这个；
  * 默认 false 只给夹具与纯序列化用（夹具会造假 id，那是故意的）。
  */
-export function serializeGraph({ nodes, areas, savedAt }, { strict = false } = {}) {
+export function serializeGraph({ nodes, savedAt }, { strict = false } = {}) {
   // 2026-12-04 审计：非数组 nodes 原先静默写成 "nodes": []——一个形状错误会顶掉整张图。
   if (!Array.isArray(nodes)) throw new Error(`serializeGraph：nodes 必须是数组，收到 ${typeof nodes}。`);
   const list = nodes;
-  const areaState = areas && typeof areas === "object" ? areas : { defs: {}, removed: [] };
-  const graph = { version: GRAPH_VERSION, savedAt: savedAt ?? "", areas: areaState, nodes: list };
+  const graph = { version: GRAPH_VERSION, savedAt: savedAt ?? "", nodes: list };
   if (strict) {
     const problems = validateGraph(graph);
     if (problems.length > 0) {
@@ -31,7 +31,6 @@ export function serializeGraph({ nodes, areas, savedAt }, { strict = false } = {
     "{\n" +
     `  "version": ${GRAPH_VERSION},\n` +
     `  "savedAt": ${JSON.stringify(graph.savedAt)},\n` +
-    `  "areas": ${JSON.stringify(areaState)},\n` +
     `  "nodes": [${body}]\n` +
     "}\n"
   );

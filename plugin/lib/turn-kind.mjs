@@ -11,35 +11,63 @@
 //   ④ 续做要求命中在开头，或整句 ≤6 字（否则「也许可以再想想」这类判断会被吃掉）；
 //   ⑤ 验证型与决策型同时强命中（「评估一下，是否应该继续？」）→ 混合型弃权（2026-12-07）。
 
+import { UNKNOWN_LABEL, kindLabel as builtinKindLabel } from "./confirm.mjs";
+
+// 2026-12-10（M-06）：中文标签的唯一入口是下面的 kindLabel。DEFAULT_RULES 的 label、下发给
+// 客户端的 kinds、训练脚本的控制台显示名都从它取；标签文字只在 lib/confirm.mjs 的 KIND_LABELS
+// 里写一次，客户端不再自带任何中文标签（颜色留在客户端，按 id 查调色板）。
+// 2026-12-10（P5）：LABEL_TO_KIND 的 re-export 已删——标签能力的出口是 confirm 的
+// kindOfLabel / protocolLabels；这里不再交出那张表。
+
+/**
+ * 中文标签的取法：规则里的 label 优先（turn-kind.json 可改名），否则内置表兜底，
+ * 再不然把 id 原样给出去——客户端缺 kinds 字段时的显示与这里同一个口径。
+ */
+export function kindLabel(kind, rules) {
+  const id = String(kind ?? "");
+  const kinds = Array.isArray(rules?.kinds) ? rules.kinds : [];
+  const custom = kinds.find(
+    (item) =>
+      item !== null &&
+      typeof item === "object" &&
+      item.id === id &&
+      typeof item.label === "string" &&
+      item.label.length > 0,
+  );
+  if (custom !== undefined) return custom.label;
+  if (id === "unknown") return UNKNOWN_LABEL;
+  return builtinKindLabel(id);
+}
+
 export const DEFAULT_RULES = {
   kinds: [
     {
       id: "verification",
-      label: "验证型",
+      label: kindLabel("verification"),
       budget: "5 步上限（协议）",
       keywords: ["审查", "检查", "诊断", "找 bug", "找bug", "复盘", "验证", "核对", "查错", "评估", "评审", "核验", "盘点", "review", "debug"],
     },
     {
       id: "decision",
-      label: "决策型",
+      label: kindLabel("decision"),
       budget: "可逆先做；不可逆比前两名 + 翻转点",
       keywords: ["选", "选哪个", "选哪", "要不要", "该不该", "取舍", "方案", "决定", "权衡", "可逆", "不可逆", "哪个更好", "是否应该", "应不应该", "值不值得", "请讨论", "需要讨论"],
     },
     {
       id: "production",
-      label: "产出型",
+      label: kindLabel("production"),
       budget: "按交付物收敛、交付即停",
       keywords: ["写", "改", "生成", "润色", "翻译", "构思", "分析", "讨论", "评价", "文学", "哲学", "历史", "政治", "总结", "解释"],
     },
     {
       id: "divergence",
-      label: "发散型",
+      label: kindLabel("divergence"),
       budget: "发散就是工作、不设预算",
       keywords: ["发散", "随便聊", "闲聊", "聊聊", "头脑风暴", "脑暴", "想到哪", "brainstorm", "open-ended"],
     },
     {
       id: "continuation",
-      label: "接着上一回合",
+      label: kindLabel("continuation"),
       budget: "不沿用预算（本回合仍要查一次）",
       keywords: ["继续", "接着", "就按这个", "可以", "好的"],
     },
@@ -54,6 +82,16 @@ const A_NOT_A = /(.)不\1/;
 
 /** 五个协议类型 id：分类、训练标签与状态行都按这五个走，不是可扩展的分类体系。 */
 export const PROTOCOL_KIND_IDS = ["verification", "decision", "production", "divergence", "continuation"];
+
+/** 下发词表的 id 顺序：五个协议类型 + 判错菜单里的「不确定/混合」+ 未判定。
+ *  mixed 不是协议类型（判不了的一种说法），unknown 是「没有关键词/弃权」；两者都要让客户端
+ *  显示得出，所以进同一个词表。顺序即菜单顺序。 */
+export const KIND_TABLE_IDS = [...PROTOCOL_KIND_IDS, "mixed", "unknown"];
+
+/** 下发给客户端的词表：[{id, label}]。label 走 kindLabel，turn-kind.json 改名时两端一起变。 */
+export function kindTable(rules) {
+  return KIND_TABLE_IDS.map((id) => ({ id, label: kindLabel(id, rules) }));
+}
 
 /** 单条规则至少要有非空字符串 id；其余字段缺失按“没有关键词”处理，不抛。 */
 function isValidKind(kind) {
@@ -97,6 +135,22 @@ export function normalizeRules(rules) {
     priority: priority.length > 0 ? priority : DEFAULT_RULES.priority,
     fallback: "",
   };
+}
+
+/** 规则文件读到的 JSON → 规则（合并 + 校验 + 回退原因一处，2026-12-10 / P6-C）。
+ *  合法 JSON 但一条可用规则都没有时补一句原因：状态行才看得见「规则文件坏了」。 */
+export function rulesWithOverrides(parsed) {
+  const rules = normalizeRules(parsed);
+  const declared = Array.isArray(parsed?.kinds) ? parsed.kinds.length : 0;
+  if (rules.fallback === "" && declared === 0) {
+    return { ...rules, fallback: "turn-kind.json 没有 kinds（或形状不对），已回退内置规则" };
+  }
+  return rules;
+}
+
+/** 读失败/坏 JSON 时的内置规则 + 一句原因（与 rulesWithOverrides 同一出口）。 */
+export function fallbackRules(reason) {
+  return { ...DEFAULT_RULES, fallback: String(reason ?? "") };
 }
 
 /** 标签或协议 id → 协议 id；两种写法都认（训练语料与纠正日志来源不同，2026-12-05 M-6）。 */
@@ -147,7 +201,7 @@ function result(kind, hits) {
 export function classifyTurn(text, rules = DEFAULT_RULES) {
   const source = String(text ?? "").trim().toLowerCase();
   if (source.length === 0) {
-    return { kind: "unknown", label: "未判定", budget: "自行判断", confidence: 0, evidence: [] };
+    return { kind: "unknown", label: kindLabel("unknown"), budget: "自行判断", confidence: 0, evidence: [] };
   }
   const normalized = normalizeRules(rules);
   const kinds = normalized.kinds;
@@ -239,7 +293,7 @@ export function classifyTurn(text, rules = DEFAULT_RULES) {
   }
 
   if (candidates.length === 0) {
-    return { kind: "unknown", label: "未判定", budget: "自行判断", confidence: 0, evidence: [] };
+    return { kind: "unknown", label: kindLabel("unknown"), budget: "自行判断", confidence: 0, evidence: [] };
   }
   candidates.sort((a, b) => rank(a.kind.id) - rank(b.kind.id) || b.hits.length - a.hits.length);
   return result(candidates[0].kind, candidates[0].hits.map((hit) => hit.keyword));

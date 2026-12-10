@@ -1,4 +1,4 @@
-// 关系与图结构：建边、扇出、活性、展开、建议、取代链、渲染回退。
+// 关系与图结构：建边、扇出、活性、取代链、渲染回退。
 //
 // 拥有：本套件的断言；跨域断言只在这里留一份。
 // 不拥有：夹具（../harness.mjs）、其他套件的断言、场景编排（../selftest.mjs）。
@@ -55,43 +55,7 @@ async function testGraphStructure() {
       inText,
     );
 
-    // ② 展开：层数、排序、上限、过滤
-    const one = await h.call("memory_expand", { id: a.id });
-    const ids1 = one.nodes.map((n) => n.id);
-    check("展开默认只走一层", ids1.includes(b.id) && ids1.includes(c.id) && !ids1.includes(d.id), ids1.join(","));
-    check("同层内反证排在支持前面", one.nodes[0]?.id === c.id, one.nodes.map((n) => n.type).join(","));
-    const two = await h.call("memory_expand", { id: a.id, depth: 2 });
-    check("depth=2 能走到二阶", two.nodes.some((n) => n.id === d.id));
-    const capped = await h.call("memory_expand", { id: a.id, depth: 2, limit: 1 });
-    check(
-      "limit 真的截断并报出来",
-      capped.nodes.length === 1 && capped.truncated === true && capped.hiddenNeighbors > 0,
-      JSON.stringify({ n: capped.nodes.length, t: capped.truncated, h: capped.hiddenNeighbors }),
-    );
-    check(
-      "截断字段叫 hiddenNeighbors（不再有 hiddenByLimit）",
-      capped.hiddenByLimit === undefined && capped.hiddenNeighbors !== undefined,
-      JSON.stringify(Object.keys(capped)),
-    );
-    // 2026-12-05：域层不再夹取。非法值只能由工具层硬拒，不能静默变成 1/10。
-    for (const [name, args, needle] of [
-      ["expand：depth 0 硬拒而不是夹成 1", { id: a.id, depth: 0 }, "depth"],
-      ["expand：depth 越界硬拒而不是夹成上限", { id: a.id, depth: 3 }, "depth"],
-      ["expand：limit 0 硬拒而不是夹成 1", { id: a.id, limit: 0 }, "limit"],
-      ["expand：limit 越界硬拒而不是夹成上限", { id: a.id, limit: 21 }, "limit"],
-    ]) {
-      let message = "";
-      try {
-        await h.call("memory_expand", args);
-      } catch (error) {
-        message = String(error?.message ?? error);
-      }
-      check(name, message.includes(needle), message || "没有报错（参数被接受了）");
-    }
-    const filtered = await h.call("memory_expand", { id: a.id, types: ["contradicts"] });
-    check("types 过滤生效", filtered.nodes.length === 1 && filtered.nodes[0].id === c.id);
-
-    // ③ 批量扇出与逐条校验
+    // ② 批量扇出与逐条校验
     const e = await add("扇出终点己", "扇出测试的目标己");
     const f = await add("扇出终点庚", "扇出测试的目标庚");
     const g = await add("扇出终点辛", "扇出测试的目标辛");
@@ -113,40 +77,7 @@ async function testGraphStructure() {
     const fanAgain = await h.call("memory_link", { from: e.id, targets: [f.id], type: "related_to" });
     check("批量重连已存在的边不重复记", fanAgain.status === "exists" && fanAgain.linked.length === 0);
 
-    // ④ 发现：suggest 给候选，连上后不再出现
-    const s1 = await h.call("memory_write", {
-      kind: "fact",
-      key: "相似甲：沙箱管道",
-      summary: "沙箱里管道捕获失败",
-      tags: ["gr"],
-      provenance: "doc",
-    });
-    const s2 = await h.call("memory_write", {
-      kind: "fact",
-      key: "相似乙：沙箱管道",
-      summary: "沙箱里管道捕获报错",
-      tags: ["gr"],
-      provenance: "doc",
-    });
-    const sug = await h.call("memory_suggest", { id: s1.id });
-    check(
-      "suggest 给出相似但未连的节点",
-      (sug.suggestions ?? []).some((item) => item.id === s2.id),
-      JSON.stringify((sug.suggestions ?? []).map((item) => item.id)),
-    );
-    await h.call("memory_link", { from: s1.id, targets: [s2.id], type: "related_to", note: "都在讲沙箱管道" });
-    const sug2 = await h.call("memory_suggest", { id: s1.id });
-    check("suggest 排除已连的节点", !(sug2.suggestions ?? []).some((item) => item.id === s2.id));
-
-    // 2026-12-05（低13）：与 memory_expand 同口径——非整数/越界硬拒，不夹取回落。
-    let badLimit = null;
-    try {
-      await h.call("memory_suggest", { id: s1.id, limit: 0 });
-    } catch (error) {
-      badLimit = String(error?.message ?? error);
-    }
-    check("suggest：limit 0 硬拒而不是夹成 1", badLimit !== null && badLimit.includes("1..20"), String(badLimit));
-
+    // 逐条校验建边：自连、空处、未知类型、缺 note
     for (const [name, args, needle] of [
       ["自连被跳过", { from: a.id, targets: [a.id], type: "related_to" }, "不能连自己"],
       ["指向不存在的 id 被跳过", { from: a.id, targets: [testId("m_deadbeef")], type: "related_to" }, "不存在"],
@@ -165,7 +96,7 @@ async function testGraphStructure() {
       badType = error;
     }
     check("未知关系类型被拒", badType !== null, badType?.message ?? "没有报错");
-    // 新建边必须写 note：不写理由的边会跟着每次 expand 被读到，等于噪声。
+    // 新建边必须写 note：不写理由的边会跟着每次读取被读到，等于噪声。
     const noNote = await h.call("memory_link", { from: a.id, targets: [d.id], type: "supports" });
     check(
       "新建边缺 note 被拒",
@@ -189,11 +120,6 @@ async function testGraphStructure() {
     // h2 之后一律走 h2：两个实例各持一份内存图，混用会让后写的节点在另一个实例里"不存在"。
     const add2 = (key, summary, extra = {}) =>
       h2.call("memory_write", { kind: "fact", key, summary, tags: ["gr"], provenance: "doc", ...extra });
-    const deadExpand = await h2.call("memory_expand", { id: a.id });
-    check("归档后死纤维默认不走", !deadExpand.nodes.some((n) => n.id === b.id));
-    const withDead = await h2.call("memory_expand", { id: a.id, includeDead: true });
-    const deadRow = withDead.nodes.find((n) => n.id === b.id);
-    check("includeDead 能拿到死纤维并标出来", deadRow?.dead === true, JSON.stringify(deadRow ?? null));
     const readA = await h2.call("memory_read", { id: a.id });
     check("memory_read 标出断开的出边", (readA.out ?? []).some((e) => e.to === b.id && e.dead === true));
     const linkDead = await h2.call("memory_link", { from: a.id, targets: [b.id], type: "supports" });
@@ -204,25 +130,6 @@ async function testGraphStructure() {
     );
     const restored = await h2.call("memory_restore", { id: b.id });
     check("已归档的块能还原", restored.status === "restored");
-    const afterRestore = await h2.call("memory_expand", { id: a.id });
-    check("还原后纤维复活", afterRestore.nodes.some((n) => n.id === b.id));
-
-    // 入边方向单独钉一次（2026-11-15 补）：上面两条走的是出边分支，入边分支一直没人钉。
-    // X→Y，X 归档后从 Y 展开：默认不出现 X，includeDead 才出现并标死。
-    const inboundFrom = await add2("入边的一端", "这条会被归档");
-    const inboundTo = await add2("入边的终点", "被旧结论指向的那条");
-    await h2.call("memory_link", { from: inboundFrom.id, targets: [inboundTo.id], type: "related_to", note: "入边方向测试" });
-    patchNode(root, inboundFrom.id, { status: "archived" });
-    const h3 = makeHarness(root, undefined);
-    const inExpand = await h3.call("memory_expand", { id: inboundTo.id });
-    check(
-      "已归档的块从入边方向也走不进来",
-      !inExpand.nodes.some((n) => n.id === inboundFrom.id),
-      JSON.stringify(inExpand.nodes.map((n) => n.id)),
-    );
-    const inDeadExpand = await h3.call("memory_expand", { id: inboundTo.id, includeDead: true });
-    const inDeadRow = inDeadExpand.nodes.find((n) => n.id === inboundFrom.id);
-    check("入边的死纤维标成断", inDeadRow?.dead === true, JSON.stringify(inDeadRow ?? null));
 
     // ④ 还原的边界：被取代的不能还原
     // key 不能含断言里的判据词——否则报错信息里出现「可被取代的」就会让断言假通过（真踩过）。
@@ -267,12 +174,6 @@ async function testGraphStructure() {
     check("取代链单独给出 supersedesTo", readNew.supersedesTo === keeper.id, String(readNew.supersedesTo ?? ""));
     const readOld = await h2.call("memory_read", { id: keeper.id });
     check("旧版本能读出「被谁取代」", readOld.replacedBy === finale.id, String(readOld.replacedBy ?? ""));
-    const staleExpand = await h2.call("memory_expand", { id: a.id });
-    check("指向被取代节点的关系默认不走", !staleExpand.nodes.some((n) => n.id === keeper.id));
-    const staleDead = await h2.call("memory_expand", { id: a.id, includeDead: true });
-    check("被取代那一端标成死纤维", staleDead.nodes.find((n) => n.id === keeper.id)?.dead === true);
-    const finaleDead = await h2.call("memory_expand", { id: finale.id, includeDead: true });
-    check("即使 includeDead 也不把取代链当邻域", !finaleDead.nodes.some((n) => n.id === keeper.id));
     // 不能依赖排名：limit 取满池子，靠它自己的文字必能召回，否则就是自召回坏了。
     const poolSearch = await h2.call("memory_search", { query: "会被取代的结论 取代之后的新结论", limit: 20 });
     const hit = poolSearch.results.find((r) => r.id === finale.id);

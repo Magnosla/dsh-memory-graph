@@ -47,6 +47,12 @@ async function testGateBlocksUntilSearch() {
     check("未检索时 edit / pwsh 也被拒", ["edit", "pwsh"].every(
       (name) => typeof h.guard({ name, ...exec(SESSION), arguments: {} }) === "string",
     ));
+    // 2026-12-09：ps 与 pwsh 同参数形状。门名单从 lib/shell-tools.mjs 派生，
+    // 换工具时不该再靠「记得回来改 HOST_GATED」才被拦。
+    check(
+      "未检索时 ps 也被拒",
+      typeof h.guard({ name: "ps", ...exec(SESSION), arguments: { command: "echo hi" } }) === "string",
+    );
     check("未检索时记忆写工具与 diary_write 也被拒", [
       "memory_write", "memory_test", "memory_link", "memory_unlink", "memory_area", "diary_write",
     ].every((name) => typeof h.guard({ name, ...exec(SESSION), arguments: {} }) === "string"));

@@ -10,7 +10,7 @@ import { existsSync } from "./fs-kernel.mjs";
 import { readText } from "./text-io.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonName, canonPath, pathKey } from "./guard-path.mjs";
+import { canonName, canonPath, pathKey, posixPath } from "./guard-path.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // plugin/lib
 /** 插件根：提示文件要记「这是哪棵树的根」，副本（测试/变异）不能拿真树的提示。 */
@@ -108,4 +108,101 @@ export function requireDataDir() {
   throw new Error(
     `数据目录不存在：${DATA_DIR}。改过目录名就把 DSH_MEMORY_DATA 指过去（例：$env:DSH_MEMORY_DATA="…\\data"），否则见手册 §2 的文件地图。`,
   );
+}
+
+// ── 插件树里五个高频文件名（2026-12-10 收口）────────────────────────────────
+// 这五个名字以前散在活树 24 个文件里，各写各的：改名要逐处追，而最贵的一处是 `package.json`
+// ——插件自己那份和 profile 那份不是同一棵树，写错基准会在守卫里指向另一个对象；`graph.json`
+// 同理，它在数据目录下，不在插件根下。
+//
+// 这里只给「取绝对路径 / 取名字」的**能力函数**，不导出裸常量：裸常量会被拿去拼路径，
+// 而拼的那一步正是基准该写清楚的地方。判据（扫描）在 tests/suites/static-guards-selftest.mjs：
+// 除本文件外，活树的 *.mjs/*.js 里不再允许出现这五个字符串。
+const CHANGELOG_FILE = "变更记录.md";
+const PACKAGE_FILE = "package.json";
+const ENTRY_FILE = "index.js";
+const CLIENT_FILE = "client.js";
+const GRAPH_FILE = "graph.json";
+
+/** 记忆系统根：插件根的上一级，手册与变更记录在这里；数据根不在这里，别拿 DATA_DIR 当基准。 */
+const MEMORY_ROOT = resolve(PLUGIN_ROOT, "..");
+
+/**
+ * 插件自己的 package.json。**不是** profile 的：profile 那份由 isProfilePath 判，
+ * 不要拿 profileContext 拼出一个同为 "package.json" 的路径再交给这里。
+ */
+export function packageJsonPath(pluginDir = PLUGIN_ROOT) {
+  return join(pluginDir, PACKAGE_FILE);
+}
+
+/** 插件入口文件（组合根）：plugin/index.js。 */
+export function entryPath(pluginDir = PLUGIN_ROOT) {
+  return join(pluginDir, ENTRY_FILE);
+}
+
+/** 客户端入口：plugin/client.js；换掉它要刷新页面（见 lib/change-set.mjs 的 needsPageRefresh）。 */
+export function clientPath(pluginDir = PLUGIN_ROOT) {
+  return join(pluginDir, CLIENT_FILE);
+}
+
+/**
+ * 变更记录：记忆系统根（含 变更记录.md 的目录）下的那个文件。参数换基准只在两种情形下用：
+ * 插件根的上一级（默认），或 sync-docs 的 --doc 指到的另一棵文档树。
+ */
+export function changelogPath(memoryRoot = MEMORY_ROOT) {
+  return join(memoryRoot, CHANGELOG_FILE);
+}
+
+/**
+ * 图文件：只接受「含 graph.json 的目录」（默认 MEMORY_DIR = <数据根>/memory）。
+ * 传数据根（含 memory/ 的那一层）是常见错法——那会得到 <数据根>/graph.json，读不到。
+ */
+export function graphFilePath(datasetDir = MEMORY_DIR) {
+  return join(datasetDir, GRAPH_FILE);
+}
+
+/** 五个文件的名字：给身份判据与显示清单用，**不要**拿它们再拼路径（拼路径用上面的函数）。 */
+export function changelogName() {
+  return CHANGELOG_FILE;
+}
+
+/**
+ * 这条相对路径是不是**顶层**的变更记录（2026-12-10 / M-15 收口）：豁免判据的唯一出处。
+ * 变更记录是历史表：只豁免行数上限与「本文件 §N」的引用检查，标签行照样拦（见 lib/doc-guard.mjs）。
+ * 嵌套同名的 `子目录/变更记录.md` **不是**那份文档（身份按顶层路径算，见 lib/doc-refs.mjs 的
+ * docIdentity）——它照常受行数上限与引用检查约束。rel 写 posix 或反斜杠都认。
+ */
+export function isChangelog(rel) {
+  const value = posixPath(String(rel ?? ""));
+  if (value.includes("/")) return false;
+  return canonName(canonPath(value)) === canonName(CHANGELOG_FILE);
+}
+export function packageJsonName() {
+  return PACKAGE_FILE;
+}
+export function entryName() {
+  return ENTRY_FILE;
+}
+export function clientName() {
+  return CLIENT_FILE;
+}
+export function graphFileName() {
+  return GRAPH_FILE;
+}
+
+// ── 入口文件判据（2026-12-10 / E-03）────────────────────────────────────────
+// 宿主访问白名单（layers）、生产 import 图（import-graph）、改动分级（change-set）原先各自写
+// 「rel === 入口名 || rel === 客户端名」这一对判断；现在都问 isEntryFile。
+// entryFileNames() 给副本：调用方拿去拼集合或白名单，改它不会动到这里的常量。
+export function entryFileNames() {
+  return [ENTRY_FILE, CLIENT_FILE];
+}
+
+/**
+ * 是不是插件根的入口文件：只认顶层裸文件名（调用方传的都是 readdir / 改动集里的名字），
+ * 路径与大小写一律不归一——`lib/index.js` 这种不是入口，判 true 会让守卫放错对象。
+ */
+export function isEntryFile(name) {
+  const value = String(name ?? "");
+  return value === ENTRY_FILE || value === CLIENT_FILE;
 }

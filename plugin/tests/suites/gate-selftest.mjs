@@ -1,11 +1,12 @@
 // 闸门分级与调用顺序：用假 runner，不真跑 selftest/变异。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check, PLUGIN } from "../harness.mjs";
-import { classify, coverageLine, createGate, failureLines, runSelftestStep, treeHash, writeFailureDigest } from "../../gate.mjs";
+import { readChecked, textSha, writeTextAtomicChecked } from "../../lib/atomic.mjs";
+import { classify, coverageLine, createGate, failureLines, instanceLoadedAtOf, restoreBaselineAfterReloadFailure, runSelftestStep, treeHash, writeFailureDigest } from "../../gate.mjs";
 import { gatedFiles, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles, stableTreeHash } from "../../lib/change-set.mjs";
-import { PATCH_FILE } from "../../lib/paths.mjs";
+import { PATCH_FILE, clientName, entryFileNames, entryName, isEntryFile } from "../../lib/paths.mjs";
 import { upgradePlan } from "../../lib/upgrade.mjs";
 import { clearMarker, hasMarker, readBaseline, setMarker, writeBaseline } from "../../immunity/state.mjs";
 import { createBackupGuard } from "../../lib/backup-guard.mjs";
@@ -16,10 +17,12 @@ import { MUTATION_TIMEOUT_MS, SELFTEST_TIMEOUT_MS, timedOut } from "../../lib/ve
 import { logicChanged, reloadDecision } from "../../lib/gate-steps.mjs";
 import { FULL, decide } from "../../lib/verify/plan.mjs";
 import { expectNameProblems } from "../../lib/gate-report.mjs";
+import { readLoadState } from "../../lib/load-state.mjs";
+import { isInstanceFresh } from "../../lib/code-freshness.mjs";
 import { protocolAuthority } from "../../lib/inject.mjs";
 import { failureLine } from "../../lib/reload-monitor.mjs";
 
-export const covers = ["gate.mjs", "lib/gate-report.mjs", "lib/gate-steps.mjs", "lib/upgrade.mjs", "lib/reload-monitor.mjs", "organs/reload-monitor.mjs", "immunity/state.mjs", "lib/verify/expects.mjs", "lib/verify/timeouts.mjs"];
+export const covers = ["gate.mjs", "reload.mjs", "lib/gate-report.mjs", "lib/gate-steps.mjs", "lib/upgrade.mjs", "lib/reload-monitor.mjs", "organs/reload-monitor.mjs", "immunity/state.mjs", "lib/verify/expects.mjs", "lib/verify/timeouts.mjs"];
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "memory-gate-"));
@@ -37,6 +40,81 @@ function fixture() {
 }
 
 export async function run() {
+  // 2026-12-10（E-03 / 批 5.5）：入口判据只认 isEntryFile；三处「入口名清单」都是它的派生。
+  // 红例：entryFileNames 返回内部数组本体（不是副本）→ push 污染 → 第一条红；
+  // 把白名单/集合写成字面量数组 → 后两条红；isEntryFile 放宽成认 `lib/index.js` → 第二条红。
+  {
+    const copy = entryFileNames();
+    copy.push("x.mjs");
+    check(
+      "E-03 entryFileNames 是副本（改返回数组不动常量）",
+      entryFileNames().length === 2 && entryFileNames().includes(entryName()) && entryFileNames().includes(clientName()),
+      entryFileNames().join(","),
+    );
+    check(
+      "E-03 入口判据只认两个裸名",
+      isEntryFile(entryName()) &&
+        isEntryFile(clientName()) &&
+        !isEntryFile(`lib/${entryName()}`) &&
+        !isEntryFile("index.mjs") &&
+        !isEntryFile(""),
+      `${entryName()}/${clientName()}`,
+    );
+    // 2026-12-10（P6）：HOST_WHITELIST / ENTRY_FILES 的裸导出已删，消费方问
+    // paths.entryFileNames() + isEntryFile（同一条判据）。
+    check(
+      "E-03 入口名清单就是 isEntryFile 认的那两个",
+      entryFileNames().length === 2 && entryFileNames().every(isEntryFile),
+      entryFileNames().join(","),
+    );
+  }
+  // 2026-12-10（M-05）：load-state 的 loadedAt 只有在 pid 活着时才算当前实例的证据。
+  // 红例：把 instanceLoadedAtOf 改回 `Date.parse(state.loadedAt)` → 死 pid/缺 pid 两条红；
+  // 那会让「根本没有实例」被读成「实例已是最新」，gate 走「无需重载」跳过重载。
+  {
+    const newer = "2099-01-01T00:00:00.000Z";
+    check("M-05 死 pid 的 loadedAt 不认", !Number.isFinite(instanceLoadedAtOf({ pid: 424242, loadedAt: newer }, () => false)));
+    check("M-05 缺 pid 的 loadedAt 不认", !Number.isFinite(instanceLoadedAtOf({ loadedAt: newer }, () => true)));
+    check("M-05 活 pid 的 loadedAt 才认", Number.isFinite(instanceLoadedAtOf({ pid: 424242, loadedAt: newer }, () => true)));
+    check(
+      "M-05 gate 的无需重载分支用 pid 校验后的 loadedAt",
+      readFileSync(new URL("../../gate.mjs", import.meta.url), "utf8").includes("instanceLoadedAtOf(state)"),
+      "",
+    );
+    // 端到端入口（2026-12-10 / 批 5.6）：真写一份 load-state.json（死 pid + 比实例新的 loadedAt），
+    // 走 gate 取实例 loadedAt 的同一入口：instanceLoadedAtOf(readLoadState(root)) 必须是 NaN，
+    // 于是 isInstanceFresh 为 false → gate 不会走「无需重载」分支。
+    // 红例：入口改回 `Date.parse(state.loadedAt)` → 第一条红（NaN 变成 2099 的有限值、fresh=true）。
+    const dir = mkdtempSync(join(tmpdir(), "memory-m05-"));
+    try {
+      const newest = Date.now() - 60_000;
+      writeFileSync(
+        join(dir, "load-state.json"),
+        JSON.stringify({ phase: "loaded", pid: 99999999, loadedAt: newer, version: "9.9.9" }),
+        "utf8",
+      );
+      const deadAt = instanceLoadedAtOf(readLoadState(dir));
+      check(
+        "M-05 死 pid 的 load-state 不走「无需重载」",
+        !Number.isFinite(deadAt) && !isInstanceFresh({ loadedAt: deadAt, newest }),
+        JSON.stringify({ deadAt, fresh: isInstanceFresh({ loadedAt: deadAt, newest }) }),
+      );
+      // 对照：活 pid + 新 loadedAt → 会走「无需重载」（证明上面不是恒 false）。
+      writeFileSync(
+        join(dir, "load-state.json"),
+        JSON.stringify({ phase: "loaded", pid: process.pid, loadedAt: new Date().toISOString(), version: "9.9.9" }),
+        "utf8",
+      );
+      const liveAt = instanceLoadedAtOf(readLoadState(dir));
+      check(
+        "M-05 活 pid 的 load-state 才走「无需重载」（对照）",
+        Number.isFinite(liveAt) && isInstanceFresh({ loadedAt: liveAt, newest }),
+        JSON.stringify({ liveAt, fresh: isInstanceFresh({ loadedAt: liveAt, newest }) }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
   // 2026-12-07：测试期树哈希守卫（selftest 用它判断「测试跑的时候有人改文件」）。
   {
     const dir = fixture();
@@ -104,6 +182,62 @@ export async function run() {
       );
     } finally {
       rmSync(driftDir, { recursive: true, force: true });
+    }
+  }
+  // 2026-12-10（GA-3）：读不到/解不出断言清单 ≠ 每条变异 expect 都不存在。
+  // 后者会 gate 红但把真因说成「断言改名」，人照着改断言；前者必须单独报。
+  {
+    const dir = mkdtempSync(join(tmpdir(), "expect-missing-list-"));
+    try {
+      mkdirSync(join(dir, "tests"), { recursive: true });
+      writeFileSync(
+        join(dir, "tests", "mutate-check.mjs"),
+        '  {"name":"M1 甲","expect":"断言甲"},\n  {"name":"M2 乙","expect":"断言乙"},\n',
+        "utf8",
+      );
+      const noOut = expectNameProblems(dir, join(dir, "out.txt"));
+      check(
+        "断言清单读不到：单独报，不逐条判「不存在」（GA-3）",
+        noOut.length === 1 && String(noOut[0]).includes("断言清单读不到"),
+        JSON.stringify(noOut),
+      );
+      writeFileSync(join(dir, "out.txt"), "这行不是 selftest 输出\n", "utf8");
+      const garbled = expectNameProblems(dir, join(dir, "out.txt"));
+      check(
+        "断言清单解不出：单独报，不逐条判「不存在」（GA-3）",
+        garbled.length === 1 && String(garbled[0]).includes("断言清单是空的"),
+        JSON.stringify(garbled),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  // 2026-12-10（GA-4）：reload 失败回写 baseline 的凭据必须是「读到它那次」的 sha。
+  // 回写点现取 fileSha 与 writeTextAtomicChecked 内部的 now 同刻同源，恒过——别人在 gate 跑动期间
+  // 改过 baseline 也会被无声盖掉。这里模拟「读入后、回写前」另一个写者改了它。
+  {
+    const dir = mkdtempSync(join(tmpdir(), "baseline-restore-"));
+    try {
+      const path = join(dir, ".gate-baseline.json");
+      writeFileSync(path, '{"version":1,"files":{}}\n', "utf8");
+      const checked = readChecked(path);
+      writeFileSync(path, '{"version":1,"files":{"x":1}}\n', "utf8");
+      let conflict = null;
+      try {
+        restoreBaselineAfterReloadFailure({ baselinePath: path, checked });
+      } catch (error) {
+        conflict = error;
+      }
+      check(
+        "baseline 回写用读入时的 sha：别人改过就拒绝（GA-4）",
+        conflict !== null && conflict.code === "STALE_FILE" && readFileSync(path, "utf8").includes('"x":1'),
+        String(conflict?.message ?? "没有报错"),
+      );
+      let removed = false;
+      restoreBaselineAfterReloadFailure({ baselinePath: join(dir, "none.json"), checked: null, remove: () => { removed = true; } });
+      check("baseline 读入时就不存在：删掉而不是凭空写（GA-4）", removed === true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   }
   // 2026-12-02（H-3）：注入总预算 0 曾被 `|| undefined` 兜成默认值，配置错误永不可见。
@@ -492,6 +626,36 @@ export async function run() {
     rmSync(dir, { recursive: true, force: true });
   }
 
+  // 2026-12-09（GA-2）：接受态快照失败会保留 marker，提示「重跑 gate」——但 baseline 已先写，
+  // 重跑是 changed=0 早退，什么也不拍；marker 还在，下一次改前的守卫也不会补。
+  // 组合场景：marker 存在 + changed=0 → 早退前必须补拍接受态快照，拿到回滚点后才清 marker。
+  {
+    const dir = fixture();
+    try {
+      const baselinePath = join(dir, ".gate-baseline.json");
+      writeFileSync(baselinePath, `${JSON.stringify({ version: 1, savedAt: "", files: treeHash(dir) })}\n`, "utf8");
+      writeFileSync(join(dir, ".gate-marker"), "t", "utf8");
+      const gate = createGate({ pluginDir: dir, baselinePath, run: () => 0 });
+      const result = await gate.execute();
+      const backupsDir = join(dir, "backups");
+      const batches = existsSync(backupsDir)
+        ? readdirSync(backupsDir).filter((name) => /^\d{8}-\d{4,6}$/.test(name))
+        : [];
+      check(
+        "GA-2：marker 存在且无改动，早退前仍补拍接受态快照",
+        result.changed.length === 0 && batches.length === 1,
+        `changed=${result.changed.length} batches=${JSON.stringify(batches)}`,
+      );
+      check(
+        "GA-2：补拍成功后清掉 marker（下一轮改前重新备份）",
+        !existsSync(join(dir, ".gate-marker")),
+        "marker 还在：接受态没有回滚点",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   // 0 选中要打到控制台（2026-12-02）：新增/删除文件没有变异条目时，gate 不该只在日志文件里留一句。
   {
     const dir = fixture();
@@ -657,5 +821,57 @@ export async function run() {
     check("gate 转发显式 --allow-full", allowCalls.some(([, args]) => args.split(" ").includes("--allow-full=测试承认")), JSON.stringify(allowCalls));
   } finally {
     rmSync(allowDir, { recursive: true, force: true });
+  }
+
+  // 2026-12-09（PS-1）：patch 的文本与提交凭据必须来自同一次读。
+  // gate / reload.mjs 是 CLI，且硬边界「不跑 gate」——这里断言两件事：
+  //   ① 源码里这两处只有一次读（readChecked），没有「先读文本、后取 sha」或反序的两次读；
+  //   ② readChecked 的 (text, sha) 对同一次读自洽：读后被别人改，checked 写判 STALE 拒绝，
+  //      别人的内容原地保留（这正是修好后 gate/reload 走的路径）。
+  {
+    const twoReadOf = (source, variable) => {
+      const forward = new RegExp(`readText\\(\\s*${variable}\\s*\\)[\\s\\S]{0,300}?fileSha\\(\\s*${variable}\\s*\\)`);
+      const backward = new RegExp(`fileSha\\(\\s*${variable}\\s*\\)[\\s\\S]{0,300}?readText\\(\\s*${variable}\\s*\\)`);
+      return forward.test(source) || backward.test(source);
+    };
+    const gateSource = readFileSync(join(PLUGIN, "gate.mjs"), "utf8");
+    const reloadSource = readFileSync(join(PLUGIN, "reload.mjs"), "utf8");
+    check(
+      "PS-1 gate.mjs 用一次读同时取 patch 文本与 sha",
+      /readChecked\(\s*patchPath\s*\)/.test(gateSource) && !twoReadOf(gateSource, "patchPath"),
+      "gate.mjs 仍在 readText/fileSha 分两次读 patchPath",
+    );
+    check(
+      "PS-1 reload.mjs 用一次读同时取 patch 文本与 sha",
+      /readChecked\(\s*patch\s*\)/.test(reloadSource) && !twoReadOf(reloadSource, "patch"),
+      "reload.mjs 仍在 readText/fileSha 分两次读 patch",
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), "memory-ps1-"));
+    try {
+      const path = join(dir, "cordis.patch.yml");
+      writeFileSync(path, "# reload-marker: 1\n", "utf8");
+      const checked = readChecked(path);
+      check(
+        "PS-1 一次读出来的文本与 sha 是同一份",
+        checked.missing === false && textSha(checked.text) === checked.sha,
+        `${checked.sha} vs ${textSha(checked.text)}`,
+      );
+      // 读之后、提交之前，另一个进程写入了新内容。
+      writeFileSync(path, "# reload-marker: 2\n", "utf8");
+      let stale = false;
+      try {
+        writeTextAtomicChecked(path, `${checked.text}# mine\n`, checked.sha, { backup: false });
+      } catch (error) {
+        stale = error?.code === "STALE_FILE";
+      }
+      check(
+        "PS-1 读后被并发写：判 STALE 拒绝，不用旧文本覆盖新内容",
+        stale && readFileSync(path, "utf8") === "# reload-marker: 2\n",
+        `${stale} / ${JSON.stringify(readFileSync(path, "utf8"))}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 }

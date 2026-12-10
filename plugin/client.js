@@ -8,16 +8,30 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
 
-    // 六个选项的颜色（续做/混合不是协议类型，只用于徽标与判错菜单）：都在白底上过 4.5:1。
-    const KIND_META = {
-      verification: { label: '验证型', color: '#2563eb' },
-      decision: { label: '决策型', color: '#b45309' },
-      production: { label: '产出型', color: '#15803d' },
-      divergence: { label: '发散型', color: '#7c3aed' },
-      continuation: { label: '接着上一回合', color: '#0e7490' },
-      mixed: { label: '不确定/混合', color: '#64748b' },
-      unknown: { label: '未判定', color: '#64748b' },
+    // 颜色留客户端（口味）：按 kind id 查调色板。中文标签一律由宿主下发（投影里的 info.kinds），
+    // 这里一个标签都不写——2026-12-10（M-06）把原来那张带 label 的表删掉了。
+    // 七个 id 在「白底上过 4.5:1」；mixed 与 unknown 同色。
+    const KIND_COLORS = {
+      verification: '#2563eb',
+      decision: '#b45309',
+      production: '#15803d',
+      divergence: '#7c3aed',
+      continuation: '#0e7490',
+      mixed: '#64748b',
+      unknown: '#64748b',
     };
+    const FALLBACK_COLOR = '#64748b';
+
+    // 词表来自宿主：info.kinds = [{id,label}]。缺这个字段就显示 kind id，不自己编标签（同 M-06）。
+    function kindLabelOf(info, kind) {
+      const id = String(kind ?? 'unknown');
+      const kinds = info && Array.isArray(info.kinds) ? info.kinds : [];
+      const hit = kinds.find((entry) => entry && String(entry.id) === id);
+      return hit && typeof hit.label === 'string' && hit.label.length > 0 ? hit.label : id;
+    }
+    function colorOf(kind) {
+      return KIND_COLORS[String(kind ?? 'unknown')] ?? FALLBACK_COLOR;
+    }
 
     const SMALL = {
       padding: '1px 8px',
@@ -30,16 +44,30 @@ window.__ModuleLoader__.load({
       whiteSpace: 'nowrap',
     };
 
+    // 判错命令 = "/" + 宿主下发的前缀 + kind。前缀来自投影（info.correctionPrefix，与 info.kinds
+    // 同一次下发）：client 不持前缀字面量（E-07，2026-12-10）。缺字段或 kind 为空时给空串，
+    // 由调用方拒绝发送——不自己编前缀。
+    function correctionPrefixOf(info) {
+      return info && typeof info.correctionPrefix === 'string' ? info.correctionPrefix : '';
+    }
+    function correctionCommandOf(info, kind) {
+      const prefix = correctionPrefixOf(info);
+      const id = kind === undefined || kind === null ? '' : String(kind);
+      return prefix.length > 0 && id.length > 0 ? `/${prefix}${id}` : '';
+    }
+
     // 纯函数：组件与 selftest 共用同一段判断，测试才算真的测到东西。
-    function confirmArgs(sessionId, kind) {
-      return [sessionId, `/memory-correct-${kind}`, []];
+    function confirmArgs(sessionId, kind, info) {
+      return [sessionId, correctionCommandOf(info, kind), []];
     }
     function badgeLabel(info) {
       const manual = info && info.manual ? info.manual.kind : null;
-      // 混合型在投影里 kind 仍是 unknown，靠 mixed 标记换标签（2026-12-07）。
-      const machineMeta = info && info.mixed === true ? KIND_META.mixed : KIND_META[info && info.kind];
-      const meta = (manual ? KIND_META[manual] : machineMeta) ?? KIND_META.unknown;
-      return manual ? `已确认：${meta.label}` : `本轮：${meta.label}`;
+      // mixed 在投影里 kind 仍是 unknown，靠 mixed 标记换成 'mixed' 这个 id（2026-12-07）；
+      // 显示的文字仍然来自宿主下发的词表。
+      const machineKind = info && info.mixed === true ? 'mixed' : info && info.kind;
+      const kind = manual ?? (machineKind ?? 'unknown');
+      const label = kindLabelOf(info, kind);
+      return manual ? `已确认：${label}` : `本轮：${label}`;
     }
 
     // 纯函数：与 selftest 共用；命令通道的形态与判错按钮一致（sessionId, line, []）。
@@ -145,13 +173,13 @@ window.__ModuleLoader__.load({
       // 只认宿主：投影里出现 manual 才算确认，本地乐观状态已废掉。
       const confirmed = hostConfirmed;
       const displayKind = confirmed ?? machineKind;
-      const meta = KIND_META[displayKind] ?? KIND_META.unknown;
+      const badgeColor = colorOf(displayKind);
 
       const tooltip = [
         `机器：${info.label ?? machineKind}`,
         info.budget ? `预算：${info.budget}` : '',
         Array.isArray(info.evidence) && info.evidence.length > 0 ? `依据：${info.evidence.join('、')}` : '',
-        confirmed ? `已确认：${(KIND_META[confirmed] ?? KIND_META.unknown).label}` : '',
+        confirmed ? `已确认：${kindLabelOf(info, confirmed)}` : '',
         '点击判错；判错直接说也行',
       ]
         .filter((part) => part.length > 0)
@@ -168,14 +196,19 @@ window.__ModuleLoader__.load({
           setFailure('没有会话 id');
           return;
         }
-        const command = `/memory-correct-${kind}`;
+        const command = correctionCommandOf(info, kind);
+        // 缺下发前缀 = 拼不出命令：不发、不编，明确说一句（fail-closed）。
+        if (command === '') {
+          setFailure('宿主未下发命令前缀（correctionPrefix），未发送');
+          return;
+        }
         // client api 层的报错说得很清楚：execute 要 3 个业务参数 + 可选 AbortSignal。
         // 第一个参数直接给 sessionId 字符串（agent 在 wire 上就是 agentId）。
         if (typeof remoteApi !== 'function') {
           setFailure(`请改用 ${command} 提交；没有命令通道`);
           return;
         }
-        remoteApi(...confirmArgs(sessionId, kind), new AbortController().signal)
+        remoteApi(...confirmArgs(sessionId, kind, info), new AbortController().signal)
           .then((execution) => {
             // 2026-12-07：按宿主契约判 result.kind；undefined 是「没到宿主」（admission miss）。
             const outcome = commandOutcome(execution);
@@ -224,7 +257,7 @@ window.__ModuleLoader__.load({
         },
         h('span', {
           'aria-hidden': true,
-          style: { width: 6, height: 6, borderRadius: '50%', background: meta.color, flex: '0 0 auto' },
+          style: { width: 6, height: 6, borderRadius: '50%', background: badgeColor, flex: '0 0 auto' },
         }),
         badgeLabel(info),
       );
@@ -242,14 +275,15 @@ window.__ModuleLoader__.load({
         );
 
       if (pending !== null) {
-        const pendingMeta = KIND_META[pending] ?? KIND_META.unknown;
+        const pendingLabel = kindLabelOf(info, pending);
+        const pendingColor = colorOf(pending);
         const strip = h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 } },
           h(
             'span',
-            { style: { fontSize: 11, fontWeight: 600, color: pendingMeta.color } },
-            `标为${pendingMeta.label}？`,
+            { style: { fontSize: 11, fontWeight: 600, color: pendingColor } },
+            `标为${pendingLabel}？`,
           ),
           h(
             'button',
@@ -272,25 +306,34 @@ window.__ModuleLoader__.load({
       }
       if (!open) return box([badge]);
 
-      // 2026-12-07：续做与「不确定/混合」都进菜单——判不了要能说得出，而不是被逼着选一个。
-      const choices = Object.entries(KIND_META).filter(([kind]) => kind !== 'unknown');
+      // 2026-12-07：续做与「判不了」都进菜单——判不了要能说得出，而不是被逼着选一个。
+      // 2026-12-10（M-06）：选项与文字全部来自宿主下发的 info.kinds；没有这个字段就不给菜单
+      // （此时只有 kind id 可显示，不自己编一套标签）。
+      // 2026-12-10（E-07）：没有下发 correctionPrefix 就拼不出命令，菜单同样不给——不自己编前缀。
+      if (correctionPrefixOf(info).length === 0) return box([badge]);
+      const kindTable = Array.isArray(info.kinds) ? info.kinds : [];
+      const choiceIds = kindTable
+        .map((entry) => (entry && entry.id ? String(entry.id) : ''))
+        .filter((kind) => kind.length > 0 && kind !== 'unknown');
+      const choices = choiceIds.map((kind) => ({ kind, label: kindLabelOf(info, kind), color: colorOf(kind) }));
+      if (choices.length === 0) return box([badge]);
       const menu = h(
         'div',
         { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4, alignSelf: 'flex-start' } },
-        ...choices.map(([kind, item]) =>
+        ...choices.map((item) =>
           h(
             'button',
             {
               type: 'button',
-              key: kind,
+              key: item.kind,
               title: `标为${item.label}`,
-              onClick: () => setPending(kind),
+              onClick: () => setPending(item.kind),
               style: {
                 ...SMALL,
                 color: item.color,
-                borderColor: kind === displayKind ? item.color : 'var(--dsw-alias-border-l1, rgba(0,0,0,0.12))',
-                fontWeight: kind === displayKind ? 600 : 400,
-                background: kind === displayKind ? 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,0.04))' : 'transparent',
+                borderColor: item.kind === displayKind ? item.color : 'var(--dsw-alias-border-l1, rgba(0,0,0,0.12))',
+                fontWeight: item.kind === displayKind ? 600 : 400,
+                background: item.kind === displayKind ? 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,0.04))' : 'transparent',
               },
             },
             item.label,

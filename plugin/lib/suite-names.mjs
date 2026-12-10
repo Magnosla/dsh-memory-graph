@@ -30,4 +30,6 @@ export const SUITE_NAMES = [
   "release",
   "p1",
   "p4",
+  "ps",
+  "sites",
 ];

@@ -11,6 +11,7 @@ import { createBackupGuard } from "./backup-guard.mjs";
 import { createPwshGuard } from "./pwsh-guard.mjs";
 import { createPluginManagerGuard } from "./plugin-manager-guard.mjs";
 import { createReloadGuard } from "./reload-guard.mjs";
+import { createMutationGuard } from "./mutation-guard.mjs";
 import { createRecallGate } from "./recall-gate.mjs";
 import { createDocsBackupGuard } from "./docs-backup.mjs";
 import { createDocGuard } from "./doc-guard.mjs";
@@ -32,7 +33,7 @@ export const GUARD_FACE = [
     needs: ["markerPath", "insidePluginTree", "workspaceRoot", "backupsDir", "snapshotFn"],
     purpose: "改插件树前先拍整批快照",
   },
-  { name: "pwsh-guard", file: "lib/pwsh-guard.mjs", create: createPwshGuard, needs: [], purpose: "拦 pwsh 文本 I/O 与已知 5.1 陷阱" },
+  { name: "pwsh-guard", file: "lib/pwsh-guard.mjs", create: createPwshGuard, needs: ["resolveDir"], purpose: "拦命令位置嵌套 shell 与三种删除形态" },
   {
     name: "plugin-manager-guard",
     file: "lib/plugin-manager-guard.mjs",
@@ -56,6 +57,15 @@ export const GUARD_FACE = [
     create: createRecallGate,
     needs: ["usage", "review"],
     purpose: "本回合没回顾就拦写类工具",
+  },
+  // 2026-12-10：变异守卫是策略性减速（不是安全拦截）：排在 recall-gate 之后——ps 调用未检索时
+  // 先由召回门拒，票不会被下游拒绝白白挂成 armed；也不抢 pwsh-guard 的嵌套 shell / 删除确认位。
+  {
+    name: "mutation-guard",
+    file: "lib/mutation-guard.mjs",
+    create: createMutationGuard,
+    needs: ["resolveDir"],
+    purpose: "手跑 tests/mutate-check.mjs 先警告一次（默认走 gate）",
   },
   {
     name: "docs-backup",

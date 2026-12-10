@@ -8,7 +8,7 @@
 import { check, checkHas, freshRoot, makeHarness, runEach } from "../harness.mjs";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { classifyTurn, DEFAULT_RULES, kindOfLabel, normalizeRules } from "../../lib/turn-kind.mjs";
+import { classifyTurn, DEFAULT_RULES, kindLabel, kindOfLabel, normalizeRules } from "../../lib/turn-kind.mjs";
 import { commandUpdate, kindOf } from "../../lib/confirm.mjs";
 import { createTurnKind } from "../../organs/turn-kind.mjs";
 
@@ -64,6 +64,23 @@ function testTurnKind() {
     "标签与协议 id 双向都认",
     kindOfLabel("验证型") === "verification" && kindOfLabel("verification") === "verification" && kindOfLabel("乱写") === undefined,
     `${kindOfLabel("验证型")}/${kindOfLabel("verification")}/${kindOfLabel("乱写")}`,
+  );
+  // 2026-12-10（M-06 / R3 补缺）：DEFAULT_RULES 的显示标签只能是 kindLabel(id) 的产物。
+  // 红例：把某条 label 写回字面量并改一个字（如「验证型X」）→ 这条红；kindLabel 改回读别的表也红。
+  const labelsFromKindLabel = (rules) => rules.kinds.every((item) => item.label === kindLabel(item.id));
+  check(
+    "DEFAULT_RULES 每项 label 来自 kindLabel（单源）",
+    labelsFromKindLabel(DEFAULT_RULES),
+    DEFAULT_RULES.kinds.map((item) => `${item.id}:${item.label}`).join("、"),
+  );
+  // 判据自身要能红：喂一份「改过一个 label」的合成规则，比较式必须给 false（不是恒真）。
+  const driftedRules = {
+    kinds: DEFAULT_RULES.kinds.map((item, at) => (at === 0 ? { ...item, label: `${item.label}X` } : item)),
+  };
+  check(
+    "DEFAULT_RULES label 单源判据能红（自检）",
+    !labelsFromKindLabel(driftedRules),
+    JSON.stringify(driftedRules.kinds[0]),
   );
   // 2026-12-05（低11）：五个协议 id 缺一不可；缺了回退内置规则并留下可读原因。
   const partial = normalizeRules({ kinds: [{ id: "verification", label: "验证型", keywords: ["检查"] }] });

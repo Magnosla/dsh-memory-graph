@@ -11,9 +11,12 @@
 // 字段：
 //   maintenance    true = 只在 config.maintenance 时注册（省每轮 schema）
 //   requiresRecall true = 没检索过记忆就拒（召回门名单由它派生，不再手抄）
-// 两条判据不重合：memory_cite 写计数、memory_review 写待办标记，但都是「记账动作/按钮等价物」，
+// 两条判据不重合：memory_cite 写计数、回顾请求（按钮）写待办标记，但都是「记账动作」，
 // 故意 requiresRecall:false；别用"会不会写"来推导这道门。
-export const TOOL_FACE = [
+//
+// 2026-12-10（P5）：只导出能力，不导出这张表——消费方按名字要名单时用
+// toolFaceNames() / expectedToolNames();别把字段拼进第二份清单。
+const TOOL_FACE = [
   { name: "memory_search", maintenance: false, requiresRecall: false },
   { name: "memory_read", maintenance: false, requiresRecall: false },
   { name: "memory_write", maintenance: false, requiresRecall: true },
@@ -21,19 +24,28 @@ export const TOOL_FACE = [
   { name: "memory_area", maintenance: false, requiresRecall: true },
   { name: "memory_link", maintenance: false, requiresRecall: true },
   { name: "memory_unlink", maintenance: false, requiresRecall: true },
-  { name: "memory_suggest", maintenance: false, requiresRecall: false },
-  { name: "memory_expand", maintenance: false, requiresRecall: false },
   { name: "memory_cite", maintenance: false, requiresRecall: false },
-  { name: "memory_review", maintenance: false, requiresRecall: false },
   { name: "diary_write", maintenance: false, requiresRecall: true },
+  // 宿主面 shell 工具（替换宿主 pwsh 的模型入口）。它不是记忆工具，但注册在本插件里，
+  // 文档自动区与运行期对账都按这张表走；召回门按名字由 lib/shell-tools.mjs 的
+  // SHELL_TOOLS 派发（HOST_GATED），这里不再重复计入。
+  { name: "ps", maintenance: false, requiresRecall: false },
   { name: "memory_restore", maintenance: true, requiresRecall: true },
   { name: "memory_set_area", maintenance: true, requiresRecall: true },
   { name: "memory_retitle", maintenance: true, requiresRecall: true },
-  // 2026-12-04：权威区按需读的唯一通道，必须常驻——注入里那句「先调 memory_authority」不能指向不存在的工具。
-  { name: "memory_authority", maintenance: false, requiresRecall: false },
 ];
 
 const pick = (predicate) => TOOL_FACE.filter(predicate).map((tool) => tool.name);
+
+/** 全部工具名（副本）：文档自动区与「名单↔实现」对账用。 */
+export function toolFaceNames() {
+  return TOOL_FACE.map((tool) => tool.name);
+}
+
+/** 应注册的工具名：常驻 + （maintenance 为真时）维护工具。index.js 按它核对注册集合。 */
+export function expectedToolNames({ maintenance = false } = {}) {
+  return TOOL_FACE.filter((tool) => tool.maintenance !== true || maintenance === true).map((tool) => tool.name);
+}
 
 /** 常驻工具名（不含维护工具）。 */
 export const residentNames = () => pick((tool) => tool.maintenance !== true);

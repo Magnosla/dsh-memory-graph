@@ -5,23 +5,30 @@
 //   node backup.mjs clean [--apply]   清理旧格式条目（扁平文件/旧目录）
 // 打印文字一律英文：GUI 的 tool 卡片会跑 markdown/KaTeX，中文夹在 `${…}` 的两颗 $
 // 之间会被当成公式、把字吞掉并报 unicodeTextInMathMode（2026-11-20 起）。
+// 唯一例外是参数表的报错：它由 lib/cli-params.mjs 打印（中文），与 changelog/release/sync-docs 同源。
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanLegacy, listBackups, listLegacy, prune, snapshot } from "./lib/backup.mjs";
+import { parseParams } from "./lib/cli-params.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const argv = process.argv.slice(2);
-const action = String(argv[0] ?? "list").trim();
-const rootFlag = argv.indexOf("--root");
-// 2026-12-02（C-8）：--root 缺值时 resolve("") 会落 cwd，snapshot 就把当前目录整树复制进
-// `cwd\backups`。缺值/错位一律报错（sync-docs 12-02 已改成「缺值 exit 2」，兄弟 CLI 跟上）。
-if (rootFlag >= 0 && (argv[rootFlag + 1] === undefined || String(argv[rootFlag + 1]).startsWith("--"))) {
-  console.error("--root 需要一个目录：缺值不会再退回 cwd（那会把当前目录整树拍进 cwd\\backups）。");
-  process.exit(2);
-}
-const pluginDir = rootFlag >= 0 ? resolve(String(argv[rootFlag + 1])) : dirname(SELF);
+const [rawAction, ...rest] = argv;
+const action = String(rawAction ?? "list").trim();
+// 2026-12-10（M-11）：参数表收进 lib/cli-params.mjs——未知/重复/缺值一律 exit 2。
+// 原先手写 indexOf 找 --root、includes 找 --apply，其余一律静默忽略：`--rrot X` 会落到
+// 默认根 plugin\backups 上照样真删，而调用者以为删的是 X\backups。
+// 2026-12-02（C-8）的例外也并进来了：--root 缺值 exit 2，不会退回 cwd
+// （那会把当前目录整树拍进 cwd\backups）。
+const USAGE = "node backup.mjs <snapshot|prune|list|clean> [--apply] [--root <plugin dir>]";
+const params = parseParams(rest, {
+  known: new Set(["--root", "--apply"]),
+  flags: new Set(["--apply"]),
+  usage: USAGE,
+});
+const pluginDir = params.has("--root") ? resolve(String(params.get("--root"))) : dirname(SELF);
 const backupsDir = join(pluginDir, "backups");
-const apply = argv.includes("--apply");
+const apply = params.has("--apply");
 
 function usage() {
   console.log(

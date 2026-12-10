@@ -128,11 +128,12 @@ export function checkContracts({ outputs = {}, modules = [], sources = {}, shape
 }
 
 /**
- * workspaceRootOf 的调用点白名单（2026-12-06）：只有定义处与 organs/guards.mjs 可以调。
- * 器官直接调它 = 绕过宿主给的工作区根（index 的 workingDirectory），属于自己推导；
- * 用白名单而不是 forbid——正则分不清「调用正路」与「原始推导」。
+ * workspaceRootOf 调用点扫描（2026-12-06 白名单 → 2026-12-09 / HS-6 全面禁止）：
+ * 工作区根只许从宿主 workingDirectory 服务惰性取（lib/guard-path.mjs 的 workspaceRootProvider）；
+ * 「插件树往上三层」的推断已删除，任何文件（包括原来的 organs/guards.mjs 与定义处）再出现
+ * workspaceRootOf( 都是退回推断。allowed 默认空集——不再有白名单。
  */
-export function workspaceRootViolations(files, allowed = ["lib/guard-path.mjs", "organs/guards.mjs"]) {
+export function workspaceRootViolations(files, allowed = []) {
   const allowedSet = new Set(allowed);
   return (Array.isArray(files) ? files : [])
     .filter((item) => typeof item?.source === "string")

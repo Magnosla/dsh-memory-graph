@@ -9,13 +9,30 @@
 //
 // 纯查询，不改状态。调用方负责 `requireLoaded()` 与把结果记进回合。
 
-import { tokenize, hitCount, FIELD_WEIGHTS, BM25_K1, BM25_B } from "../lib/text.mjs";
+import { tokenize, hitCount, fieldNames, fieldWeight, BM25_K1, BM25_B } from "../lib/text.mjs";
 import { fieldMap, priorOf } from "../lib/scoring.mjs";
+import { hiddenHintOf } from "../lib/format.mjs";
 import { scopeKeyOf } from "../lib/scope.mjs";
 import { normalizeAreaName } from "../lib/area-table.mjs";
 import { SEARCH_DEFAULT_LIMIT } from "../lib/limits.mjs";
 
 export function createRecall({ ledger, areas, incoming = () => [] }) {
+  // 2026-12-10（EN-8）：fieldMap 每次检索都把每个节点的四个字段重折 NFKC——一条数 MB 的 body
+  // 会让每次检索都重做一次全文折叠。只折查询侧不成立：文档侧不折就召不回全角标题（与
+  // lib/text 的 foldText 同口径，recall-selftest「文档侧折 NFKC」钉着）。所以选缓存：按节点对象
+  // 记折叠结果，结构写/重载后整体作废——retitle/取代会改 key，缓存不能跨写复用。
+  const foldedFields = new Map();
+  const forgetFields = () => foldedFields.clear();
+  if (typeof ledger.onAppend === "function") ledger.onAppend(forgetFields);
+  if (typeof ledger.onReload === "function") ledger.onReload(forgetFields);
+  const fieldsOf = (node) => {
+    let fields = foldedFields.get(node);
+    if (fields === undefined) {
+      fields = fieldMap(node);
+      foldedFields.set(node, fields);
+    }
+    return fields;
+  };
   // limit 的兜底默认与 tools/search.mjs 的 DEFAULT_LIMIT 对齐：工具总会显式传参，
   // 这里只是留给直接调 recall 的内部调用方，两个默认值不能分家。
   function search({ query, terms = [], scope, area, limit = SEARCH_DEFAULT_LIMIT }) {
@@ -24,31 +41,33 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     const requested = Array.isArray(area) ? area.map((entry) => normalizeAreaName(String(entry))) : [];
     const everything = requested.includes("*");
     // 点名的区必须在区表里：拼错的区名会静默变成「没有相关记忆」，方向正好反（2026-12-02）。
-    if (table.ok && table.byId.size > 0) {
-      const unknown = requested.filter((id) => id !== "*" && !table.byId.has(id));
-      if (unknown.length > 0) {
-        throw new Error(`未知的区：${unknown.join("、")}。可用：${[...table.byId.keys()].join(" | ")}。`);
-      }
+    // 2026-12-09：不再有「区表读不到」的降级窗口——区就是图上的节点，图读不到时这里没有候选可判。
+    const unknown = requested.filter((id) => id !== "*" && !table.byId.has(id));
+    if (unknown.length > 0) {
+      throw new Error(
+        `未知的区：${unknown.join("、")}。可用：${[...table.byId.keys()].join(" | ") || "（还没有区定义）"}。`,
+      );
     }
     // scope 先 canon 再比：尾空格、空串都按「没传」或直接拒，别让它们静默变成 0 候选（2026-12-02）。
     const scopeKey = scopeKeyOf(scope, {
       message: `scope 形状不对：${JSON.stringify(scope)}；应是 global 或 project:<名字>（不带空格）。`,
     });
-    const allowed = new Set([...table.publicIds, ...requested.filter((id) => id !== "*")]);
+    const requestedSet = new Set(requested.filter((id) => id !== "*"));
+    const recallable = new Set(table.recallableIds);
     const visible = (node) => {
-      // 区表读不到时一律可见：宁可多搜，不可让记忆凭空消失。
-      // 2026-12-08（E1）：降级窗口里 areas.json 读不到、但图里有运行期 areaDef 时，byId 非空会让
-      // ok=true，于是过滤照常生效、状态行却同时说「已全部可见」——两条信息互相矛盾。
-      // 判据用 seedReadable（种子那份读不读得到），不是 ok（运行期区也算 ok）。
-      if (!table.ok || !table.seedReadable) return true;
       // 只让还在区表里的区参与判断：悬空的区 id 当作"没有区"。
       // 不这样兜底，整模块移除后的残留块会被静默藏起来——删模块反倒让记忆消失，是最坏的反向结果。
       const list = areas.of(node).filter((id) => table.byId.has(id));
       if (list.length === 0) return true;
-      return everything || list.some((id) => allowed.has(id));
+      if (everything) return true;
+      // 显式点名：照旧只要属于其中任一区就可见，且能取到 recallable:false 的区。
+      if (requestedSet.size > 0) return list.some((id) => requestedSet.has(id));
+      // 默认召回（2026-12-09 模型）：所属区**全部** recallable:true 才进；混一个不可召回区就整条挡住。
+      return list.every((id) => recallable.has(id));
     };
+    // 区定义节点不是记忆：不参加检索、冒烟与相近候选（它们只看知识节点）。
     const live = [...ledger.values()].filter(
-      (node) => node.status !== "archived" && node.status !== "superseded",
+      (node) => node.status !== "archived" && node.status !== "superseded" && node.kind !== "area",
     );
     const pool = live.filter(visible);
     // 尾注只在「默认检索」时说：传了 area 的人已经知道自己在查专项区（用户 2026-11-22 定的条件）。
@@ -97,7 +116,7 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
       };
     }
     const docs = scoped.map((node) => {
-      const fields = fieldMap(node);
+      const fields = fieldsOf(node);
       // 加权字符长度当作文档长度：中文二词组与字近等价，字符数是够用的代理，
       // 而且它是 O(1) 的——不必为了归一化把每个节点重新分词。
       const dl = fields.key.length * 4 + fields.tags.length * 3 + fields.summary.length * 2 + fields.body.length;
@@ -108,7 +127,7 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     for (const token of queryTokens) {
       let seen = 0;
       for (const doc of docs) {
-        const hit = Object.keys(FIELD_WEIGHTS).some((field) => hitCount(doc.fields[field], token) > 0);
+        const hit = fieldNames().some((field) => hitCount(doc.fields[field], token) > 0);
         if (hit) seen += 1;
       }
       df.set(token, seen);
@@ -119,16 +138,18 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     // ln(4/3)，只命中标题时 rel≈0.1396，永远够不到 0.15，新装的库冒烟必然红）。
     // 2026-12-05（M-7）：查询侧 tokenize 已折 NFKC，标题等值也必须折——否则全角写法的
     // 标题匹配不上，精确 key 置顶与冒烟都失效。
-    const exactKey = String(query ?? "").trim().normalize("NFKC").toLowerCase();
-    const isExactKey = (node) =>
-      exactKey !== "" && String(node.key ?? "").trim().normalize("NFKC").toLowerCase() === exactKey;
+    // 2026-12-10（E-10）：查询侧与节点侧统一走 exactTitleKey——两边各写一遍 trim/NFKC/小写，
+    // 顺序一漂就分家。这是「展示文本等值」，不是 lib/model 的 normKey：保留分隔符（`a-b-c` 不是 `abc`）。
+    const exactTitleKey = (value) => String(value ?? "").trim().normalize("NFKC").toLowerCase();
+    const exactKey = exactTitleKey(query);
+    const isExactKey = (node) => exactKey !== "" && exactTitleKey(node.key) === exactKey;
     const scored = [];
     for (const doc of docs) {
       let raw = 0;
       for (const token of queryTokens) {
         let tf = 0;
-        for (const [field, weight] of Object.entries(FIELD_WEIGHTS)) {
-          tf += weight * hitCount(doc.fields[field], token);
+        for (const field of fieldNames()) {
+          tf += fieldWeight(field) * hitCount(doc.fields[field], token);
         }
         if (tf === 0) continue;
         const n = df.get(token) ?? 0;
@@ -182,7 +203,9 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
       area: areas.of(item.node),
     }));
     if (results.length === 0) {
-      if (hiddenMatches > 0 && !areaRequested) {
+      // 2026-12-10（E-11）：尾注条件（hidden>0 且没传 area）只定义在 lib/format 的 hiddenHintOf；
+      // 这里拿它的返回值判分支，不另写一份 predicate。
+      if (hiddenHintOf({ hiddenMatches, hiddenMatchAreas, areaRequested }) !== "") {
         return {
           results: [],
           empty: true,
@@ -237,8 +260,8 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
 
   /**
    * 「像它、但还没连」的候选：共享词加稀有词加权的 Jaccard。
-   * `memory_suggest` 与 `memory_write` 共用这一份打分——两处口径若分家，
-   * 写完给的候选会和 suggest 自己给的候选不一致，判断就没法解释。
+   * `memory_write` 与 `memory_read` 的「相近未连」共用这一份打分——两处口径若分家，
+   * 写时给的候选会和 read 自己给的候选不一致，判断就没法解释。
    */
   function similar(root, options = {}) {
     const sharedFloor = Number.isFinite(Number(options.sharedFloor))
@@ -247,7 +270,11 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     const exclude = options.exclude instanceof Set ? options.exclude : new Set();
     const base = tokensOfNode(root);
     const live = [...ledger.values()].filter(
-      (node) => node.id !== root.id && node.status === "active" && !exclude.has(String(node.id)),
+      (node) =>
+        node.id !== root.id &&
+        node.status === "active" &&
+        node.kind !== "area" &&
+        !exclude.has(String(node.id)),
     );
     // 已连的排除：出边（知识关系，取代链不算）与入边都算「已经连着」。
     const linked = new Set();
@@ -291,6 +318,8 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
         key: String(item.node.key ?? "(无标题)"),
         kind: String(item.node.kind ?? "unclassified"),
         tested: item.node.tested === true,
+        // 2026-12-09：memory_read 的「相近未连」段要显示摘要；write 的渲染不动。
+        summary: String(item.node.summary ?? ""),
       }));
     } catch {
       return [];
@@ -305,7 +334,7 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
    */
   function smoke() {
     // 2026-12-05（低20）：先展开再 find——迭代器上的 .find 是 Node 22+ 的 helper，别把兼容性赌在它上面。
-    const first = [...ledger.values()].find((node) => node.status === "active");
+    const first = [...ledger.values()].find((node) => node.status === "active" && node.kind !== "area");
     if (!first) return "冒烟：跳过（空库）";
     // 2026-12-02（Q-3）：key 分不出 token（全角/单字/生僻字）时检索必然空——那是「测不了」，
     // 不是「失败」。原先这会让状态行每回合常驻一条假警报，久了真异常没人看。

@@ -10,6 +10,7 @@
 import { join } from "node:path";
 import { needsPageRefresh, needsReload, pkgRuntimeFingerprint } from "./change-set.mjs";
 import { GATED_DIRS } from "./layers.mjs";
+import { packageJsonName } from "./paths.mjs";
 
 /** 基线 vs 现树 → 改动清单（含删除：基线里有、现树没有）。
  *  2026-12-04 已核「undefined baseline 会抛 TypeError」不成立：唯一调用点 gate.mjs 的 baseline 来自
@@ -43,10 +44,10 @@ export function logicChanged(changed) {
  * package.json 不是变异目标：只改它时显式承认零选中。
  */
 export function mutationArgs({ pluginDir, changed, allowFull = null, selftestOutPath, mutationReportPath }) {
-  const codeTargets = changed.filter((file) => file !== "package.json");
+  const codeTargets = changed.filter((file) => file !== packageJsonName());
   const args = [join(pluginDir, "tests", "mutate-check.mjs")];
   if (codeTargets.length === 0) {
-    args.push("--changed=package.json");
+    args.push("--changed=" + packageJsonName());
     if (allowFull === null) args.push("--allow-full=只改了 package.json（不是变异目标）");
   } else {
     args.push("--changed=" + codeTargets.join(","));
@@ -64,14 +65,14 @@ export function mutationArgs({ pluginDir, changed, allowFull = null, selftestOut
  */
 export function reloadDecision({ changed, baseline, pkgNow, runtime }) {
   const pkgBefore = baseline?.pkgRuntime ?? null;
-  const pkgReload = changed.includes("package.json") && (pkgNow === null || pkgBefore !== pkgNow);
+  const pkgReload = changed.includes(packageJsonName()) && (pkgNow === null || pkgBefore !== pkgNow);
   // 2026-12-04：把「要不要重载、为什么」一次算出来——gate 打印它，省得人从「没重载」猜原因。
-  const runtimeChanged = changed.filter((file) => file !== "package.json" && needsReload(file, runtime));
+  const runtimeChanged = changed.filter((file) => file !== packageJsonName() && needsReload(file, runtime));
   // 2026-12-08：客户端文件也是运行期代码（只是跑在浏览器里）。原先 refreshPage 算了却没打印，
   // 理由还会退化成「运行期代码未变」——用户以为改动已生效，实际不刷新页面就用不到新代码。
   const refreshFiles = changed.filter((file) => needsPageRefresh(file));
   const nonRuntimePkgOnly =
-    changed.includes("package.json") && pkgBefore !== null && pkgNow !== null && pkgBefore === pkgNow;
+    changed.includes(packageJsonName()) && pkgBefore !== null && pkgNow !== null && pkgBefore === pkgNow;
   const reasons = [];
   if (runtimeChanged.length > 0) reasons.push(`运行时文件改动：${runtimeChanged.join("、")}`);
   if (pkgReload) reasons.push("package.json 的运行期字段变了");

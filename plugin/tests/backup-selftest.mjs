@@ -1,8 +1,10 @@
 // 备份管理自检：批次命名/保留、整树快照、保留最近两批、旧格式清理。
 // 只用临时目录，不碰真实 backups/。
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   cleanLegacy,
   isBatchName,
@@ -13,6 +15,8 @@ import {
   snapshot,
   verifySnapshot,
 } from "../lib/backup.mjs";
+
+const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 let passed = 0;
 const failures = [];
@@ -166,6 +170,43 @@ check(
     );
   } finally {
     rmSync(plugin, { recursive: true, force: true });
+  }
+}
+
+// ②b M-11（2026-12-10 / R3 补缺）：CLI 参数表——`prune --rrot X` 必须 exit 2、一个批次都不删。
+// 红例：旧实现手写 indexOf/includes，`--rrot` 被静默忽略 → exit 0 且按默认根删到只剩 2 批
+//（fix-c 探针改前逐字：`RED H backup prune --apply --rrot X → exit 2，4 批一个不少 — exit=0 剩 2 批`）。
+{
+  const dir = mkdtempSync(join(tmpdir(), "backup-cli-"));
+  try {
+    const plugin = join(dir, "plugin");
+    mkdirSync(join(plugin, "backups"), { recursive: true });
+    copyFileSync(join(PLUGIN, "backup.mjs"), join(plugin, "backup.mjs"));
+    cpSync(join(PLUGIN, "lib"), join(plugin, "lib"), { recursive: true });
+    const batchNames = ["20261201-000000", "20261202-000000", "20261203-000000", "20261204-000000"];
+    for (const name of batchNames) mkdirSync(join(plugin, "backups", name), { recursive: true });
+    const run = (args) =>
+      spawnSync(process.execPath, [join(plugin, "backup.mjs"), ...args], {
+        encoding: "utf8",
+        timeout: 60000,
+      });
+    const typo = run(["prune", "--apply", "--rrot", "X"]);
+    const leftAfterTypo = readdirSync(join(plugin, "backups")).filter(isBatchName).sort();
+    check(
+      "backup prune --rrot：exit 2，4 批一个不少（M-11）",
+      typo.status === 2 && leftAfterTypo.length === batchNames.length,
+      `exit=${typo.status} left=${leftAfterTypo.join(",") || "0"} out=${String(typo.stderr ?? typo.stdout ?? "").slice(0, 160)}`,
+    );
+    // 对照：合法 `--root` 仍删到只剩 2 批——证明上一条数的「4 批」不是恒真。
+    const ok = run(["prune", "--apply", "--root", plugin]);
+    const leftAfterOk = readdirSync(join(plugin, "backups")).filter(isBatchName).sort();
+    check(
+      "backup prune --apply --root：exit 0，剩最近两批（对照）",
+      ok.status === 0 && leftAfterOk.length === 2,
+      `exit=${ok.status} left=${leftAfterOk.join(",")}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 

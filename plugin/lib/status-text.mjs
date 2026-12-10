@@ -17,7 +17,6 @@
 // 契约：formatStatus(snapshot) → string（可能是空串：正常且无会话时整行省略）。
 //   nodeCount    库内节点数（只在异常行里出现）
 //   areaCount    区表里的区数（只在异常行里出现）
-//   grownAreas   "生长区"（不在种子里的区）的数量（只在异常行里出现）
 //   areaWarn     区表的告警文本（已带标点），空串表示没有
 //   loadError    ledger 的载入错误码/文本；"" 表示正常
 //   dangling     悬空区条数
@@ -40,8 +39,8 @@ export function patchWarnOf(hostPatch, cliPatch) {
 }
 
 export function formatStatus(s) {
-  const areaNote =
-    s.areaCount > 0 ? `，区 ${s.areaCount} 个${s.grownAreas > 0 ? `（生长 ${s.grownAreas}）` : ""}` : "";
+  // 区数只在异常行里出现；「生长/种子」不再是概念，区就是图上的一批定义节点。
+  const areaNote = s.areaCount > 0 ? `，区 ${s.areaCount} 个` : "";
   const loadWarn =
     s.loadError.length === 0
       ? ""

@@ -7,16 +7,33 @@
 // 拥有：badgeDiag/badgeView（读投影快照）、recordCorrection（写 correction 日志）、
 //       投影注册、五条判错命令、/memory-turn-kind 路由。
 // 不拥有：回合分类（organs/turn-kind）、日志文件、组合根。
-// 依赖：lib/confirm.mjs（commandUpdate/KIND_LABELS）、lib/host-text.mjs（contentText/latestUserTextFromSession）。
+// 依赖：lib/confirm.mjs（CORRECTION_PREFIX/commandUpdate/correctableKinds）、lib/turn-kind.mjs（kindLabel）、
+//       lib/host-text.mjs（contentText/latestUserTextFromSession）。
 // 契约：createBadgeWire({ ctx, turnkind, sessionIdOf, utcIso }) →
 //   { register(), badgeDiag(id), badgeView(id), recordCorrection(kind, invocation), projectionWired }
-//   register() 负责三条注册；宿主服务缺失时静默跳过，但 projectionWired 会说真话（状态行据此报一句）。
-import { KIND_LABELS, commandUpdate } from "../lib/confirm.mjs";
-import { contentText, latestUserTextFromSession } from "../lib/host-text.mjs";
+//   register() 幂等：宿主服务缺失时静默跳过，晚到后由 statusText 再调一次补注册；
+//   projectionWired 会说真话（状态行据此报一句）。
+import { CORRECTION_PREFIX, commandUpdate, correctableKinds } from "../lib/confirm.mjs";
+import { kindLabel } from "../lib/turn-kind.mjs";
+import { contentText, isInternalSource, latestUserTextFromSession } from "../lib/host-text.mjs";
 
 export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review = null }) {
-  const projections = typeof ctx.get === "function" ? ctx.get("sessionProjections") : undefined;
+  // 2026-12-10（接线端口）：宿主服务一律**使用时现取**。apply 期这些服务可能还没 ACTIVE
+  // （宿主把同一棵树的条目放在一个 Promise.all 里并发挂载，m_387e5d74）；锁成值会让投影 /
+  // 命令 / 路由整场缺失，而迟到窗口在测试里也红不了。取不到返回 undefined，调用方照旧降级。
+  function serviceOf(name) {
+    try {
+      return typeof ctx.get === "function" ? ctx.get(name) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   let projectionWired = false;
+  // 每个目标最多注册一次；服务晚到时由 index 的 statusText() 再调 register()——生产里每回合
+  // 第一步都会组装状态行，所以迟到窗口会在第一次组装时补上，而不是整场缺失。
+  let projectionTried = false;
+  let commandsTried = false;
+  let routeTried = false;
 
   /** 给客户端徽标用：有内存判定就用，没有就从 session 的最后一条 user 消息补算。 */
   function turnKindFor(sessionId) {
@@ -37,6 +54,8 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
     }
     try {
       const service = typeof ctx.get === "function" ? ctx.get("sessions") : undefined;
+      // 投影也现取：徽标与修复后的注册读的是同一个服务实例。
+      const projections = serviceOf("sessionProjections");
       const session = service?.get?.(sessionId);
       diag.sessions = session !== undefined;
       diag.projections = projections !== undefined && typeof projections.snapshot === "function";
@@ -68,7 +87,7 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
   function recordCorrection(kind, invocation) {
     // 命令通道的 agent.id 就是 sessionId；统一走 sessionIdOf，先认 session.id。
     const sessionId = sessionIdOf(invocation?.agent);
-    const label = KIND_LABELS[kind] ?? kind;
+    const label = kindLabel(kind);
     const diag = badgeDiag(sessionId);
     const view = diag.view;
     const info = turnkind.info(sessionId);
@@ -109,12 +128,25 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
     return { kind: "success", text: confirmed ? `已确认：${label}` : `已改判：${label}（样本已记录）` };
   }
 
-  /** 三条注册：投影 → 命令 → 路由。顺序在这里可见，不靠阅读位置保证。 */
+  /**
+   * 三条注册：投影 → 命令 → 路由。顺序在这里可见，不靠阅读位置保证。
+   * 幂等：服务已在时只接一次；服务晚到时由下一次 register() 接着试（index 的 statusText 每回合调）。
+   */
   function register() {
+    registerProjection();
+    registerCommands();
+    registerRoute();
+  }
+
+  function registerProjection() {
+    if (projectionTried) return;
+    const projections = serviceOf("sessionProjections");
+    if (projections === undefined) return; // 晚到：留着下次再试
+    projectionTried = true;
     // 只有**注册真的成功**才算挂上（2026-12-02）：原先先置 true，同步抛错或异步 reject 之后
     // 状态行仍说「投影已挂」，而徽标永远是空的。
     projectionWired = false;
-    if (projections !== undefined && typeof projections.register === "function") {
+    if (typeof projections.register === "function") {
       const passthroughSchema = {
         parse: (value) => value,
         safeParse: (value) => ({ success: true, data: value }),
@@ -138,6 +170,12 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
               // 本回合固定：只取 turn/start 后的第一条 user 消息；steering 不改类型。
               if (event?.type === "user/message") {
                 if (state.done) return state;
+                // 2026-12-09（HS-1）：宿主 reminder 与本插件 pre-step 注入的 user 消息不是用户输入。
+                // 判据复用 lib/host-text.mjs 的 isInternalSource——这里抄一份的话，memory-graph 那条
+                // （index 的 agent/pre-step 注入的状态行）就会在「首条外部消息为空文本 + 重载」时
+                // 占住 state.text，把状态行正文当成本轮用户输入分类。
+                const source = event?.data?.message?.source ?? event?.data?.source;
+                if (isInternalSource(source)) return state;
                 const text = contentText(event?.data?.content ?? event?.data?.message?.content);
                 if (text.trim().length === 0) return state;
                 return { ...state, text, done: true };
@@ -156,7 +194,7 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
                     ? {
                         turn: state.confirm.turn,
                         kind: state.confirm.kind,
-                        label: KIND_LABELS[state.confirm.kind] ?? state.confirm.kind,
+                        label: kindLabel(state.confirm.kind),
                       }
                     : null;
                 return {
@@ -166,6 +204,12 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
                   evidence: result.evidence,
                   turn: state.turn,
                   manual: confirm,
+                  // 词表随投影一次下发（2026-12-10 M-06）：客户端的徽标/工具提示/判错菜单都从它取，
+                  // 客户端只剩按 id 查颜色，不再自带任何中文标签。
+                  kinds: result.kinds,
+                  // 判错命令前缀也随投影下发（2026-12-10 E-07）：客户端按 id 拼命令，
+                  // 服务端只由 lib/confirm.mjs 的 CORRECTION_PREFIX 提供，client 不再持字面量。
+                  correctionPrefix: CORRECTION_PREFIX,
                 };
               },
             },
@@ -182,14 +226,21 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
         projectionWired = false; // 注册失败不影响宿主；徽标保持空。
       }
     }
+  }
 
+  function registerCommands() {
+    if (commandsTried) return;
+    const commandsService = serviceOf("commands");
+    if (commandsService === undefined) return; // 晚到：留着下次再试
+    commandsTried = true;
     // 判错按钮：五条无参命令（方案 1），走已确认的 client → host 命令通道。
-    const commandsService = typeof ctx.get === "function" ? ctx.get("commands") : undefined;
-    if (commandsService !== undefined && typeof commandsService.register === "function") {
-      for (const [kind, label] of Object.entries(KIND_LABELS)) {
+    if (typeof commandsService.register === "function") {
+      // 2026-12-10（P6）：命令集合由 correctableKinds() 枚举，标签走 kindLabel。
+      for (const kind of correctableKinds()) {
+        const label = kindLabel(kind);
         try {
           commandsService.register({
-            name: `memory-correct-${kind}`,
+            name: `${CORRECTION_PREFIX}${kind}`,
             description: `记忆纠正：把本回合标为${label}（内部命令）`,
             handler: (invocation) => recordCorrection(kind, invocation),
           });
@@ -220,10 +271,15 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
         // 注册失败不影响宿主。
       }
     }
+  }
 
+  function registerRoute() {
+    if (routeTried) return;
     // 客户端徽标的数据口：只回类型，不回正文；同源 GET、只读、无鉴权数据。
-    const webServer = typeof ctx.get === "function" ? ctx.get("webServer") : undefined;
-    if (webServer !== undefined) {
+    const webServer = serviceOf("webServer");
+    if (webServer === undefined) return; // 晚到：留着下次再试
+    routeTried = true;
+    if (typeof webServer.register === "function") {
       // 2026-12-04 已核「ctx.effect 可能缺失」不成立：effect 是 cordis Context 的核心方法
       // （ReflectService.mixin("fiber", ["runtime", "effect"])），插件 apply 收到的是真 Context；
       // 且 apply 抛错只让本插件 failed，不重试、不崩宿主。

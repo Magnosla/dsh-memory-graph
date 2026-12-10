@@ -5,10 +5,10 @@
 // 区表缓存由 areas 订阅 ledger.append 自动失效（P2），工具不再手动作废——
 // 手工 invalidate 正是"第二份状态"最容易长出来的地方。
 
-import { normKey } from "../lib/model.mjs";
-import { checkAreaName } from "../lib/area-table.mjs";
+import { checkAreaDesc, checkAreaName } from "../lib/area-table.mjs";
+import { flat } from "../lib/format.mjs";
 import { KEY_MAX } from "../lib/limits.mjs";
-import { assertIn, assertShape } from "../lib/validate.mjs";
+import { assertShape } from "../lib/validate.mjs";
 
 export function createAreaTools({ defineTool, ledger, areas, write }) {
   const restore = defineTool({
@@ -23,7 +23,7 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
       render: (_args, value) => [
         {
           type: "text",
-          text: `已还原：${value.id}「${value.key}」回到 active${(value.warnings ?? []).length > 0 ? `\n注意：${value.warnings.join("；")}` : ""}`,
+          text: `已还原：${flat(value.id)}「${flat(value.key)}」回到 active${(value.warnings ?? []).length > 0 ? `\n注意：${value.warnings.join("；")}` : ""}`,
         },
       ],
     },
@@ -40,6 +40,9 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
         if (node === undefined) {
           throw new Error(`没有这个 id：${id}`);
         }
+        if (node.kind === "area") {
+          throw new Error(`${id} 是区定义节点，不是记忆：要恢复被移除的区，用 memory_area { action:"create", id: 区名 }。`);
+        }
         if (node.status !== "archived") {
           throw new Error(
             `只有已归档的块能还原；${id} 当前是 ${node.status}。` +
@@ -50,13 +53,9 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
         }
         // 冲突只认 active：superseded 的替身不会因为这次还原变成活块
         // （A 写 → S 被 A 取代 → A 归档，是「最新版进了归档」的常见形态，S 不该拦住它）。
-        const clash = ledger.all().find(
-          (other) =>
-            other.id !== id &&
-            other.scope === node.scope &&
-            normKey(other.key) === normKey(node.key) &&
-            other.status === "active",
-        );
+        // 2026-12-10（M-12）：判定收进 ledger.activeClash（与 byKeyOf 同源：排除区定义、只认 active）。
+        // 原先这里自抄一份全表扫描且不排除 kind=area：建区 + 同名记忆归档后，还原会被区节点假冲突拦死。
+        const clash = ledger.activeClash(node.scope, node.key);
         if (clash !== undefined) {
           throw new Error(
             `同 scope、同 key 已有活着的记忆：${clash.id}「${clash.key}」（${clash.status}）。先处理它，否则会出现两条同名活记忆。`,
@@ -105,9 +104,9 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
         {
           type: "text",
           text:
-            `已改区：${value.id}「${value.key}」 ` +
-            `${value.from.length > 0 ? value.from.join("、") : "(未分区)"} → ` +
-            `${value.to.length > 0 ? value.to.join("、") : "(未分区)"}`,
+            `已改区：${flat(value.id)}「${flat(value.key)}」 ` +
+            `${value.from.length > 0 ? value.from.map(flat).join("、") : "(未分区)"} → ` +
+            `${value.to.length > 0 ? value.to.map(flat).join("、") : "(未分区)"}`,
         },
       ],
     },
@@ -127,16 +126,16 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
         if (node === undefined) {
           throw new Error(`没有这个 id：${id}`);
         }
+        if (node.kind === "area") {
+          throw new Error(`${id} 是区定义节点，不是记忆：区不挂区，改定义用 memory_area。`);
+        }
         // 2026-12-08（T1+T5）：空白区名与 write 同口径拒；每个名字过 NFKC+trim 归一，
         // 否则 `Ａ` 与 `A` 会写成两个区，而检索侧只认其中一个。
         const wanted = [...new Set(args.area.map((entry) => checkAreaName(entry, "memory_set_area 的区名")))];
         const table = areas.table();
-        // 种子读不到时区名无从校验（与 classify 同一条降级），状态行已有告警。
-        if (table.seedReadable) {
-          const bad = wanted.filter((x) => !table.byId.has(x));
-          if (bad.length > 0) {
-            throw new Error(`未知的区：${bad.join("、")}。可用：${[...table.byId.keys()].join(" | ")}。`);
-          }
+        const bad = wanted.filter((x) => !table.byId.has(x));
+        if (bad.length > 0) {
+          throw new Error(`未知的区：${bad.join("、")}。可用：${[...table.byId.keys()].join(" | ") || "（还没有区定义）"}。`);
         }
         const from = areas.of(node);
         await ledger.append({ t: "area", id, area: wanted });
@@ -154,26 +153,18 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
   const area = defineTool({
     name: "memory_area",
     description:
-      "管理分区（区＝结构模块）。三种动作差别很大，必须用 action 显式选，不设默认值。create＝立区（安全、可撤）：区名应与项目目录同名，layer=public 的区默认参与召回、special 要 area 点名；立区即生效（写一条 areaDef），不需要改 areas.json，也没有后续「定」这一步。update＝改生长区的 layer/desc（种子区由 areas.json 决定，工具拒绝）。remove＝移除（破坏性）：只属于这个区的活块随之归档（维护模式下可 memory_restore 放回），还有别的区的块只摘掉这个区；块从不物理删除，种子里的公共区不许移除。",
+      "管理分区：create 立区（写 kind=area 节点；recallable:true 默认参与召回）/ update 改 desc·recallable / remove 移区（破坏性，级联归档）",
     parameters: {
-      action: {
-        type: "string",
-        required: true,
-        enum: ["create", "update", "remove"],
-        description: "显式三选一：create=立区（安全、可撤）；update=改生长区的 layer/desc；remove=移除（活块会随区归档）。",
-      },
-      id: { type: "string", required: true, description: "区名，如 生物。" },
-      layer: {
-        type: "string",
-        enum: ["public", "special"],
-        description: "默认 special；public 表示默认可见的公共区。create 可省略（缺省 special）；update 时给 layer 或 desc 至少一项。",
-      },
-      desc: { type: "string", description: "一句话：这个区放什么。create 时写；update 时改它（与 layer 至少给一项）。" },
-      force: { type: "boolean", description: "近名冲突时仍然新建。只在 create 时用。" },
+      action: { type: "string", required: true, enum: ["create", "update", "remove"] },
+      id: { type: "string", required: true, description: "区名，如 生物" },
+      recallable: { type: "boolean", description: "默认 false；true = 这个区的条目默认参与召回（显式 area 点名不受限）；update 时与 desc 至少给一项" },
+      desc: { type: "string", description: "一句话：这个区放什么" },
+      force: { type: "boolean", description: "近名冲突时仍然新建" },
     },
     output: {
       schema: { type: "object" },
       render: (_args, value) => {
+        const label = (flag) => (flag === true ? "默认可召回" : "默认不召回");
         if (value.status === "removed") {
           const archived = value.archived ?? [];
           const detached = value.detached ?? [];
@@ -181,11 +172,10 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
             {
               type: "text",
               text:
-                `已移除区：${value.id}。` +
-                `随区归档 ${archived.length} 块${archived.length > 0 ? `（${archived.join("、")}；维护模式下可 memory_restore 放回）` : ""}；` +
-                `摘出但仍活着 ${detached.length} 块${detached.length > 0 ? `（${detached.join("、")}）` : ""}。` +
-                `关系不用动：另一端已归档的纤维自动失效。` +
-                `注意 areas.json 里若还列着这个区，请删掉那一行（事件已经压过它）。`,
+                `已移除区：${flat(value.id)}（定义节点已归档，成员不再挂这个区）。` +
+                `随区归档 ${archived.length} 块${archived.length > 0 ? `（${archived.map(flat).join("、")}；维护模式下可 memory_restore 放回）` : ""}；` +
+                `摘出但仍活着 ${detached.length} 块${detached.length > 0 ? `（${detached.map(flat).join("、")}）` : ""}。` +
+                `关系不用动：另一端已归档的纤维自动失效。`,
             },
           ];
         }
@@ -193,7 +183,7 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
           return [
             {
               type: "text",
-              text: `已改区：${value.id} ${value.from.layer}→${value.to.layer}${value.to.desc ? `——${value.to.desc}` : ""}`,
+              text: `已改区：${flat(value.id)} ${label(value.from.recallable)}→${label(value.to.recallable)}${value.to.desc ? `——${flat(value.to.desc)}` : ""}`,
             },
           ];
         }
@@ -201,7 +191,7 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
           return [
             {
               type: "text",
-              text: `区已存在：${value.id}（${value.layer}）${value.desc ? `——${value.desc}` : ""}${value.warning ? `\n注意：${value.warning}` : ""}`,
+              text: `区已存在：${flat(value.id)}（${label(value.recallable)}）${value.desc ? `——${flat(value.desc)}` : ""}${value.warning ? `\n注意：${value.warning}` : ""}`,
             },
           ];
         }
@@ -209,14 +199,14 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
           return [
             {
               type: "text",
-              text: `没有新建：已有近名区 ${value.existing.join("、")}。要合并就用已有区名；确实不同就给 force:true。`,
+              text: `没有新建：已有近名区 ${value.existing.map(flat).join("、")}。要合并就用已有区名；确实不同就给 force:true。`,
             },
           ];
         }
         return [
           {
             type: "text",
-            text: `已建区：${value.id}（${value.layer}）${value.desc ? `——${value.desc}` : ""}。立即生效：检索、分拣与写入校验按 layer 走，不需要任何后续动作。`,
+            text: `已建区：${flat(value.id)}（${label(value.recallable)}）${value.desc ? `——${flat(value.desc)}` : ""}。立即生效：检索、分拣与写入校验按 recallable 与 keywords 走，不需要任何后续动作。`,
           },
         ];
       },
@@ -227,8 +217,10 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
         // 2026-12-08（T5）：区名走唯一归一（NFKC + trim + 长度）。create/update/remove 共用这一行——
         // 归一化之后「Ａ」与「A」是同一个 id，所以删的也是同一个区（不能只统一建区那一侧）。
         const id = checkAreaName(args.id, "memory_area 的区名");
-        // layer 是闭合两值：落在集合外就拒，别让它一路滑到 ledger 里被当成 special（2026-12-02）。
-        if (args.layer !== undefined) assertIn(["public", "special"], args.layer, "memory_area 的 layer");
+        // recallable 是闭合布尔：字符串/数字一律拒，别让它一路滑成「默认可召回」（2026-12-09 投影模型）。
+        if (args.recallable !== undefined && typeof args.recallable !== "boolean") {
+          throw new Error(`memory_area 的 recallable 必须是布尔；收到 ${JSON.stringify(args.recallable)}。`);
+        }
         // 旧形状（remove:true）必须显式拒绝，不能只删参数：删掉之后多余参数会被忽略，
         // 于是「移除」会静默变成「建区」——错在不可逆的那一侧的反面，但同样没人会发现。
         if (args.remove !== undefined) {
@@ -239,7 +231,7 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
           {
             action: { type: "string" },
             id: { type: "string" },
-            layer: { type: "string" },
+            recallable: { type: "boolean" },
             desc: { type: "string" },
             force: { type: "boolean" },
           },
@@ -250,68 +242,52 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
         const action = String(args.action ?? "").trim();
         if (action !== "create" && action !== "update" && action !== "remove") {
           throw new Error(
-            `memory_area 需要 action：\"create\"（立区）| \"update\"（改生长区的 layer/desc）| \"remove\"（移除，活块随区归档）。收到 ${JSON.stringify(args.action)}。`,
+            `memory_area 需要 action：\"create\"（立区）| \"update\"（改区的 desc/recallable）| \"remove\"（移除，活块随区归档）。收到 ${JSON.stringify(args.action)}。`,
           );
         }
         const table = areas.table();
-        // 种子区的定义只在 areas.json：create/update 都不能改它（2026-12-03，R-3 硬拒）。
-        const isSeed = (areaId) => table.seedIds.has(areaId);
         if (action === "update") {
-          if (!table.byId.has(id)) throw new Error(`没有这个区：${id}。`);
-          if (isSeed(id)) {
-            throw new Error(
-              `「${id}」是种子区：layer/desc 由 areas.json 决定；改它请改文件（区表有 60 秒缓存，或重载插件后生效）。`,
-            );
-          }
-          if (args.layer === undefined && args.desc === undefined) {
-            throw new Error("memory_area update 需要至少一项：layer 或 desc。");
-          }
           const def = table.byId.get(id);
-          const layer = args.layer === undefined ? def.layer : args.layer;
-          // 下面这行是 M34 的锚点：改层必须真的落进 areaDef。
-          const desc = args.desc === undefined ? def.desc : String(args.desc).trim();
-          if (layer === def.layer && desc === def.desc) {
-            return { status: "exists", id, layer, desc };
+          if (def === undefined) throw new Error(`没有这个区：${id}。`);
+          if (args.recallable === undefined && args.desc === undefined) {
+            throw new Error("memory_area update 需要至少一项：recallable 或 desc。");
           }
-          await ledger.append({ t: "areaDef", id, layer, desc });
-          return { status: "updated", id, from: { layer: def.layer, desc: def.desc }, to: { layer, desc } };
+          const nextRecallable = args.recallable === undefined ? def.recallable : args.recallable;
+          const nextDesc = args.desc === undefined ? def.desc : checkAreaDesc(args.desc, "memory_area 的 desc");
+          if (nextRecallable === def.recallable && nextDesc === def.desc) {
+            return { status: "exists", id, recallable: def.recallable, desc: def.desc };
+          }
+          // keywords 不在 update 参数里：工具改的是可见性与说明，不是自动分拣词。
+          await ledger.append({ t: "areaDef", id, recallable: nextRecallable, desc: nextDesc, keywords: def.keywords });
+          return {
+            status: "updated",
+            id,
+            from: { recallable: def.recallable, desc: def.desc },
+            to: { recallable: nextRecallable, desc: nextDesc },
+          };
         }
         if (action === "remove") {
           if (!table.byId.has(id)) throw new Error(`没有这个区：${id}。`);
-          // 2026-12-02（R-1）：分区表读不到的窗口里，table.byId 只有生长区——下面按 byId 判「别的区」
-          // 会把种子区名整片滤掉，同属种子区的活块因此被当成「只属于此区」归档，区归属不可逆地丢失。
-          // remove 是唯一不可逆的动作，这个窗口里宁可不让删。
-          // 2026-12-05（A-1）：单条种子非法现在也会把 seedReadable 置 false（rejected 非空），同一道闸在这里生效。
-          if (table.seedReadable === false) {
-            const rejected = table.rejected ?? [];
-            const why = rejected.length > 0
-              ? `分区表有 ${rejected.length} 条种子非法（${rejected.map((row) => row.id || "(空 id)").join("、")}）`
-              : "分区表读不到";
-            throw new Error(`${why}（降级窗口）：此时删区会误判块的归属，先修好 areas.json 再删。`);
-          }
-          if (isSeed(id) && table.publicIds.includes(id)) {
-            throw new Error(
-              `「${id}」是种子里的公共区：移除它会改变全局可见性，那是规则层的事，请在 areas.json 里改。`,
-            );
-          }
           const archived = [];
           const detached = [];
           const ops = [];
           // 先取快照：批量里节点状态在提交前不变；区表用现在这一刻的。
           const targets = ledger.all();
           for (const node of targets) {
+            // 区定义节点自己不挂区；只处理成员。
+            if (node.kind === "area") continue;
             const held = areas.of(node);
             if (!held.includes(id)) continue;
             const remaining = held.filter((other) => other !== id && table.byId.has(other));
             if (remaining.length > 0) {
-              // 块还在别的模块里：只把它从这个模块摘出去，不动它的死活。
+              // 块还在别的区里：只把它从这个区摘出去，不动它的死活（迁移到剩余区）。
               ops.push({ t: "area", id: String(node.id), area: remaining });
               // 2026-12-05（E-4）：只有 active 才算「摘出但仍活着」——归档/被取代的块不在召回池。
               if (node.status === "active") detached.push(String(node.id));
               continue;
             }
             if (node.status === "active") {
-              // 只属于这个模块的活块：随区归档（不是删除，可 memory_restore 放回）。
+              // 只属于这个区的活块：随区归档（不是删除，可 memory_restore 放回）。
               // 同时摘成未分区：否则归档块会挂着已删区的 id，restore 回来就是悬空区。
               ops.push({ t: "status", id: String(node.id), status: "archived" });
               ops.push({ t: "area", id: String(node.id), area: [] });
@@ -335,38 +311,24 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
           // 关系一个都不用动：另一端被归档后，纤维自动失效（活性是算出来的，不是记出来的）。
           return { status: "removed", id, archived, detached };
         }
-        if (isSeed(id)) {
-          // 硬拒（2026-12-03，R-3）：写了也会被种子/移除标记压过，所以一个字都不写，只如实回。
-          // E-5（2026-12-05）：种子区被 areaUndef 移除后 byId 里没有了，定义要从 seedById 取——
-          // 否则这里回的是空 layer/desc。
-          const def = table.byId.get(id) ?? table.seedById?.get(id);
-          return {
-            status: "exists",
-            id,
-            layer: def?.layer ?? "",
-            desc: def?.desc ?? "",
-            warning:
-              "种子区：layer/desc 由 areas.json 决定，create 不会改变它。被移除的种子区要恢复：先删 areas.json 里那行种子，再 create（areaDef 会把 graph.json 的 areas.removed 里同 id 一并清掉）；只改 areas.json 不删 removal 标记不够。",
-          };
-        }
-        if (table.byId.has(id)) {
-          const def = table.byId.get(id);
-          const requestedDesc = args.desc === undefined ? undefined : String(args.desc).trim();
+        // create：已存在的区只如实回，不改它的字段（改走 update）。
+        const existing = table.byId.get(id);
+        if (existing !== undefined) {
+          const requestedDesc = args.desc === undefined ? undefined : checkAreaDesc(args.desc, "memory_area 的 desc");
           const ignored = [];
-          if (args.layer !== undefined && args.layer !== def.layer) ignored.push("layer");
-          if (requestedDesc !== undefined && requestedDesc !== def.desc) ignored.push("desc");
+          if (args.recallable !== undefined && args.recallable !== existing.recallable) ignored.push("recallable");
+          if (requestedDesc !== undefined && requestedDesc !== existing.desc) ignored.push("desc");
           return {
             status: "exists",
             id,
-            layer: def.layer,
-            desc: def.desc,
+            recallable: existing.recallable,
+            desc: existing.desc,
             ...(ignored.length > 0
-              ? { warning: `请求的 ${ignored.join("/")} 未生效：改生长区用 action:"update"，种子区改 areas.json` }
+              ? { warning: `请求的 ${ignored.join("/")} 未生效：改已有区用 action:"update"` }
               : {}),
           };
         }
         const norm = (s) => String(s).replace(/[《》〈〉\s（）()【】[\]·\-—_、，,。]/g, "");
-        // 2026-12-05（§五②）：删掉 R-3「暂缓」旧注释——硬拒已在上面落地，留着只会让人以为还没做。
         const near = [...table.byId.keys()].filter((key) => {
           const a = norm(key);
           const b = norm(id);
@@ -375,10 +337,10 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
         if (near.length > 0 && args.force !== true) {
           return { status: "near", id, existing: near };
         }
-        const layer = args.layer === "public" ? "public" : "special";
-        const desc = String(args.desc ?? "").trim();
-        await ledger.append({ t: "areaDef", id, layer, desc });
-        return { status: "created", id, layer, desc };
+        const recallable = args.recallable === true;
+        const desc = args.desc === undefined ? "" : checkAreaDesc(args.desc, "memory_area 的 desc");
+        await ledger.append({ t: "areaDef", id, recallable, desc, keywords: [] });
+        return { status: "created", id, recallable, desc };
       });
     },
     presentCall: (args) => ({
@@ -403,7 +365,7 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
       render: (_args, value) => [
         {
           type: "text",
-          text: `已改标题：${value.id}「${value.from || "(无标题)"}」→「${value.to}」`,
+          text: `已改标题：${flat(value.id)}「${flat(value.from) || "(无标题)"}」→「${flat(value.to)}」`,
         },
       ],
     },
@@ -415,6 +377,9 @@ export function createAreaTools({ defineTool, ledger, areas, write }) {
         }
         if (typeof args.key !== "string" || args.key.trim().length === 0) {
           throw new Error("memory_retitle 需要非空的 key。");
+        }
+        if (ledger.live(args.id.trim())?.kind === "area") {
+          throw new Error(`${args.id.trim()} 是区定义节点，不是记忆：区名用 memory_area 改。`);
         }
         return write.retitle(args);
       });

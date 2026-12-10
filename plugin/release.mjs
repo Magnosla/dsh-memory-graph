@@ -1,19 +1,21 @@
 #!/usr/bin/env node
-// 发版 CLI：版本号三处（package.json / locale zh+en）+ 变更记录 + sync-docs，一次做完。
-// 手写的只剩 --notes 与“发不发”；版本号、locale 前缀、变更记录、手册自动区都归脚本。
+// 发版 CLI：只写两处——package.json 的版本号与变更记录；locale 与手册 auto:version 由 sync-docs 派生。
+// 2026-12-10（待办 §一）：版本单一来源＝package.json，单一写者（locale）＝sync-docs.mjs；
+// release 不再写 locale，否则又变成两个写者（手改 locale 是无效动作，下次 sync-docs 会覆盖）。
 //
 //   node release.mjs --version 2.11.34 --notes "一句话" [--date 2026-12-01]
 //
-// 顺序：package → locale → 变更记录 → sync-docs。任一失败即停并报；已写的保持（文件各自原子）。
+// 顺序：package → 变更记录 → sync-docs（locale 与 auto:version 在最后一步同步）。任一失败即停并报。
 // 重载不在这里做：跑 node gate.mjs，绿了且运行期有改时 gate 自己会重载。
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readChecked, writeTextAtomicChecked } from "./lib/atomic.mjs";
-import { insertRow } from "./lib/changelog.mjs";
+import { insertRow, localTodayDate, validDate } from "./lib/changelog.mjs";
 import { parseParams } from "./lib/cli-params.mjs";
-import { bumpLocaleVersion, bumpPackageVersion, compareVersions, validDate, validVersion } from "./lib/release.mjs";
+import { bumpPackageVersion, compareVersions, validVersion } from "./lib/release.mjs";
 import { timedOut, UPGRADE_TIMEOUT_MS } from "./lib/verify/timeouts.mjs";
+import { changelogName, changelogPath, packageJsonName, packageJsonPath } from "./lib/paths.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -23,7 +25,7 @@ const KNOWN_ARGS = new Set(["--version", "--notes", "--date"]);
 const params = parseParams(argv, { known: KNOWN_ARGS, usage: 'node release.mjs --version X.Y.Z --notes "一句话" [--date 2026-12-01]' });
 const version = params.get("--version") ?? "";
 const notes = params.get("--notes") ?? "";
-const date = params.get("--date") ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+const date = params.get("--date") ?? localTodayDate();
 
 if (!version || !notes) {
   console.error('用法：node release.mjs --version X.Y.Z --notes "一句话" [--date 2026-12-01]');
@@ -38,10 +40,16 @@ if (!validDate(date)) {
   process.exit(2);
 }
 
-const pkgPath = join(HERE, "package.json");
+const pkgPath = packageJsonPath(HERE);
 // 2026-12-08（P1）：sha 与文本来自**同一次读**。原先 readText 之后才 fileSha，两次读之间的窗口里
 // 别人写一次，代际校验就恒过——旧文本覆盖新内容。readChecked 把两次读并成一次。
 const pkgChecked = readChecked(pkgPath);
+// 2026-12-10（PS-6）：readChecked 的 missing 必须消费——缺文件与坏内容归因不同，
+// 原先一跤跌进 JSON.parse 的 catch，把「文件不存在」说成「解析失败」，排障方向就错了。
+if (pkgChecked.missing) {
+  console.error(`package.json 不存在：${pkgPath}（发版要读它；这是缺文件，不是解析失败）。`);
+  process.exit(2);
+}
 const pkgText = pkgChecked.text;
 const pkgSha = pkgChecked.sha;
 let current = "0.0.0";
@@ -60,29 +68,22 @@ function writeChecked(path, next, bakPath, expectedSha) {
   writeTextAtomicChecked(path, next, expectedSha, { bakPath });
 }
 
-// 2026-12-04 审计：先把三份文本全部算出来（纯函数），再动手写——原先先写 package/locale、
+// 2026-12-04 审计：先把要写的文本全部算出来（纯函数），再动手写——原先先写 package、
 // 最后才校验变更记录，失败时留下「版本号已改、变更记录没写」的半成品且无回滚。
+// 2026-12-10：locale 不再是这里的目标（sync-docs 派生），要算的只剩 package 与变更记录两份。
 const pkg = bumpPackageVersion(pkgText, version);
 if (!pkg.ok) {
   console.error(`没写 package.json：${pkg.error}`);
   process.exit(2);
 }
-const locales = [];
-for (const locale of ["zh.json", "en.json"]) {
-  const path = join(HERE, "locale", locale);
-  const localeChecked = readChecked(path);
-  const localeText = localeChecked.text;
-  const localeSha = localeChecked.sha;
-  const bumped = bumpLocaleVersion(localeText, version);
-  if (!bumped.ok) {
-    console.error(`没写 locale/${locale}：${bumped.error}`);
-    process.exit(2);
-  }
-  locales.push({ path, text: bumped.text, sha: localeSha, name: locale });
-}
 
-const logPath = join(HERE, "..", "变更记录.md");
+const logPath = changelogPath(dirname(HERE));
 const logChecked = readChecked(logPath);
+// 2026-12-10（PS-6）：同 package.json——缺变更记录是「缺文件」，不是「插入失败」。
+if (logChecked.missing) {
+  console.error(`变更记录不存在：${logPath}（发版要往里插一行；这是缺文件，不是解析失败）。`);
+  process.exit(2);
+}
 const logText = logChecked.text;
 const logSha = logChecked.sha;
 let nextLog;
@@ -93,11 +94,8 @@ try {
   process.exit(2);
 }
 
-writeChecked(pkgPath, pkg.text, join(HERE, "backups", "atomic", "package.json.bak"), pkgSha);
-for (const locale of locales) {
-  writeChecked(locale.path, locale.text, join(HERE, "backups", "atomic", "locale", `${locale.name}.bak`), locale.sha);
-}
-writeChecked(logPath, nextLog, join(HERE, "backups", "atomic", "变更记录.md.bak"), logSha);
+writeChecked(pkgPath, pkg.text, join(HERE, "backups", "atomic", packageJsonName() + ".bak"), pkgSha);
+writeChecked(logPath, nextLog, join(HERE, "backups", "atomic", changelogName() + ".bak"), logSha);
 
 const syncResult = spawnSync(process.execPath, [join(HERE, "sync-docs.mjs")], {
   stdio: "inherit",

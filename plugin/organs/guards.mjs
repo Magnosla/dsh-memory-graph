@@ -1,14 +1,15 @@
 // 守卫收口：一个支撑器官创建全部守卫（顺序、依赖、清单都在这里）。
 //
 // 不拥有：守卫的判定逻辑（lib/*-guard）、注册动作（index）、宿主 ctx（R2：器官不碰 ctx）。
-// 依赖：lib/guard-face 的清单 + workspaceRootOf；快照 CLI 走 spawnSync（与原来 index 里那段一致）。
+// 依赖：lib/guard-face 的清单 + lib/guard-path 的 isUnder/posixPath；快照 CLI 走 spawnSync（与原来 index 里那段一致）。
 //
 // 说明：实现留在 lib 是因为它们是无模块级状态的工厂；这里只按 face 的 needs 裁剪 sources，
 // 再调用 face 的 create。加守卫＝加一行 face，不再手写第二张 creators 表（D21 的“拿什么依赖”）。
 import { spawnSync } from "node:child_process";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { GUARD_FACE } from "../lib/guard-face.mjs";
-import { isUnder, posixPath, workspaceRootOf } from "../lib/guard-path.mjs";
+import { isUnder, posixPath } from "../lib/guard-path.mjs";
+import { changelogPath as changelogPathOf } from "../lib/paths.mjs";
 import { treeHash } from "../lib/change-set.mjs";
 import { mutationInFlight } from "../lib/mutation-lock.mjs";
 import { collectCode } from "../lib/doc-refs.mjs";
@@ -16,12 +17,12 @@ import { baselinePathOf, markerPathOf } from "../lib/state-read.mjs";
 import { timedOut, VERIFY_TIMEOUT_MS } from "../lib/verify/timeouts.mjs";
 
 /**
- * @param {{ pluginDir: string, patchPath?: string, backupEdit?: Function | null,
- *          usage: object, review?: object | null, workspaceRoot?: string, graphPath?: string }} deps
- * @returns {{ root: string, list: () => Function[], byName: (name: string) => Function | undefined,
+ * @param {{ pluginDir: string, patchPath?: string | (() => string), backupEdit?: Function | null,
+ *          usage: object, review?: object | null, workspaceRoot?: string | (() => string), graphPath?: string }} deps
+ * @returns {{ list: () => Function[], byName: (name: string) => Function | undefined,
  *            noteWritten: (exec: object) => void, dropRead: (exec: object) => void }}
  */
-export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usage, review = null, workspaceRoot = "", graphPath = "" } = {}) {
+export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usage, review = null, workspaceRoot = "", graphPath = "", resolveDir = () => "" } = {}) {
   // 快照 CLI 的树必须跟着这里的 pluginDir/backups 走（2026-12-05 B-4）：原先两个参数被忽略，
   // CLI 自己按自身文件位置推树——测试/临时副本拍到的永远是现场插件树。
   const backupsDir = join(pluginDir, "backups");
@@ -35,9 +36,9 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
     if (out.status !== 0) throw new Error(`快照 CLI 退出码 ${out.status}`);
   };
   // 路径归一只有一份（lib/guard-path.mjs）：相对 file_path 的解析基准＝工作区根。
-  // 基准优先由宿主显式给出（index 传 workspaceRoot）；取不到才退回「插件树上三层」——
-  // 这是整个插件里唯一的 root 推断，守卫工厂不再各推一份。
-  const root = workspaceRoot !== "" ? workspaceRoot : workspaceRootOf(pluginDir);
+  // 2026-12-09（HS-6）：基准只从宿主 workingDirectory 服务来，可以是「每次现取」的函数——
+  // 组合根把它原样下发给各守卫，取不到时由守卫 fail-closed。这里**不做任何推断**，
+  // 也不在构造期把服务值读成常量（apply 期服务可能还没 ACTIVE，见 m_387e5d74）。
   // 组合根一次备齐所有端口；每个守卫只拿 face 声明的 needs。
   const sources = {
     pluginDir,
@@ -55,8 +56,13 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
       if (isAbsolute(rel) || rel === "" || rel.startsWith("..")) return "";
       return posixPath(rel);
     },
-    workspaceRoot: root,
+    // 原样下发：字符串＝已确定的基准；函数＝每次使用时现取宿主服务（index 传的就是这个）。
+    workspaceRoot,
+    // pwsh 守卫的票键：session + 解析后的目录 + 命令。index 注入真实的 workingDirectory.get。
+    resolveDir,
     graphPath,
+    // 原样下发：字符串＝已确定的路径；函数＝每次使用时现取（index 传的是取值函数，
+    // apply 期 profileContext 可能还没 ACTIVE）。由 reload-guard 在判定时调用。
     patchPath,
     backupEdit,
     usage,
@@ -67,7 +73,7 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
     baselinePath: baselinePathOf(pluginDir),
     docsRoot: join(pluginDir, "..", ".."),
     docsDir: join(pluginDir, ".."),
-    changelogPath: join(pluginDir, "..", "变更记录.md"),
+    changelogPath: changelogPathOf(dirname(pluginDir)),
   };
   const created = GUARD_FACE.map((entry) => {
     const missing = entry.needs.filter((key) => sources[key] === undefined);
@@ -81,7 +87,6 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
   });
   const byName = (name) => created.find((item) => item.name === name)?.guard;
   return {
-    root,
     list: () => created.map((item) => item.guard),
     byName,
     noteWritten: (exec) => {
@@ -103,7 +108,7 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
      * 随后被下游守卫拒掉」时确认不会被白白消耗。没有 settle 的守卫直接跳过。
      */
     settleExec: (exec, ok = true) => {
-      for (const name of ["pwsh-guard", "dup-call-guard"]) {
+      for (const name of ["pwsh-guard", "dup-call-guard", "reload-guard", "mutation-guard"]) {
         try {
           byName(name)?.settle?.(exec, ok);
         } catch {

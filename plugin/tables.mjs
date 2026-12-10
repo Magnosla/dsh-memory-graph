@@ -2,11 +2,10 @@
 // 金丝雀清单的写盘 CLI。白名单/归因那套已随免疫系统在 2026-11-23 删除。
 //
 //   node tables.mjs self-check   重新生成 tests/self-check.json（金丝雀哈希与条数）
-import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readBytes } from "./lib/text-io.mjs";
-import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { replaceText } from "./lib/atomic.mjs";
+import { canarySha } from "./lib/state-read.mjs";
 import { CANARIES } from "./tests/verify/canaries.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -14,14 +13,13 @@ const SELF_CHECK_PATH = join(HERE, "tests", "self-check.json");
 const argv = process.argv.slice(2);
 
 function runSelfCheck() {
-  const bytes = readBytes(join(HERE, "tests", "verify", "canaries.mjs"));
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  // 金丝雀哈希的口径在 lib/state-read.mjs 的 canarySha（mutate-check 启动自检也调它）。
+  const sha256 = canarySha(join(HERE, "tests", "verify", "canaries.mjs"));
   const body = { canaries: CANARIES.length, sha256 };
-  // 2a-3（2026-12-08 已归类）：唯一写者是本 CLI，内容只由 canaries 哈希决定（准 → 整份替换）。
+  // 2a-3（2026-12-08 已归类，2026-12-10 PS-7 合并）：唯一写者是本 CLI，内容只由 canaries 哈希决定（准 → 整份替换），
+  // 走整份替换的唯一实现 replaceText（写前现取 sha 与自己比不是代际校验）。
   try {
-    writeTextAtomicChecked(SELF_CHECK_PATH, `${JSON.stringify(body, null, 2)}\n`, fileSha(SELF_CHECK_PATH), {
-      backup: false,
-    });
+    replaceText(SELF_CHECK_PATH, `${JSON.stringify(body, null, 2)}\n`, { backup: false });
   } catch (error) {
     // 2026-12-07：STALE_FILE 用一句话说清，不甩堆栈。
     console.error(

@@ -8,7 +8,9 @@ const FILE_RE = /^\d{4}-\d{2}-\d{2}(-[^\\/]+)?\.md$/;
 function safeId(id) {
   return typeof id === "string" && ID_RE.test(id) && !id.includes("..");
 }
-function safeFile(file) {
+/** 日记条目文件名判据（唯一定义）：索引行的 file 与 CLI 的回收站删除判据（diary.mjs 的 purge）都调它。
+ *  形如 `YYYY-MM-DD[-后缀].md`；不带分隔符、不带 ..；写侧生成的 `YYYY-MM-DD-d-<uuid>.md` 也走这里。 */
+export function isDiaryFileName(file) {
   return (
     typeof file === "string" &&
     FILE_RE.test(file) &&
@@ -54,7 +56,7 @@ export function parseDiaryIndex(text) {
       bad += 1;
       continue;
     }
-    if (row === null || !safeId(row.id) || !safeFile(row.file)) {
+    if (row === null || !safeId(row.id) || !isDiaryFileName(row.file)) {
       bad += 1;
       continue;
     }

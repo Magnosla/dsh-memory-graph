@@ -1,41 +1,45 @@
 // 文档守卫：`edit` / `write` 覆盖顶层文档之前，重算一遍文档策略。
 //
 // 只拦**错误**（标签行、日期、勾选、「开放」标题）；行数超限是警告，放行，仍由 gate 打。
-// 变更记录是历史，不受结构规则约束（引用检查也把它排除）。
+// 变更记录不再是整份早退（M-15，2026-12-10）：它照走 checkDocs，标签行照样拦；
+// 只豁免行数上限与引用检查（历史行是事实，判据在 lib/paths.mjs 的 isChangelog）。
 // 依赖：node:fs、node:path、lib/guard-args.mjs、lib/guard-path.mjs、lib/text-io.mjs、
-//       lib/doc-policy.mjs、lib/doc-refs.mjs。
-// 契约：createDocGuard({ docsDir, pluginDir?, workspaceRoot? }) → guard(execution) → 拒绝话术或 undefined。
-// 相对 file_path 按 workspaceRoot（缺省由 pluginDir 推出工作区根）解析——与宿主的 edit/write 同基准。
+//       lib/doc-policy.mjs、lib/doc-refs.mjs、lib/paths.mjs。
+// 契约：createDocGuard({ docsDir, docCode?, workspaceRoot }) → guard(execution) → 拒绝话术或 undefined。
+// workspaceRoot 可传字符串或 (execution) => string（组合根按执行把 session 交给取值器）。
+// 相对 file_path 按 workspaceRoot（宿主 workingDirectory 服务给的值；取不到就 fail-closed）解析，
+// 与宿主的 edit/write 同基准。
 
 import { existsSync } from "./fs-kernel.mjs";
-import { basename, dirname, relative, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
 import { checkDocs, collectDocs } from "./doc-policy.mjs";
 import { checkRefs } from "./doc-refs.mjs";
-import { pathKey, posixPath, resolveTarget } from "./guard-path.mjs";
+import { WORKSPACE_ROOT_MISSING, pathKey, posixPath, resolveTarget, workspaceRootProvider } from "./guard-path.mjs";
 import { isMemoryDoc } from "./docs-backup.mjs";
+import { isChangelog } from "./paths.mjs";
 
 /** 消费者声明：根由组合根注入（data 边，见 lib/contracts.mjs）。 */
 export const NEEDS = [{ id: "workspace.root", key: "workspaceRoot", shape: "abs-path/v1" }];
 
 export function createDocGuard({ docsDir, docCode = () => [], workspaceRoot = "", exists = existsSync, read = readText } = {}) {
   const dir = resolve(docsDir);
-  // 相对路径按工作区根解析（宿主口径）；归一在 lib/guard-path.mjs，五处守卫共用。
+  // 相对路径按工作区根解析（宿主口径）；归一在 lib/guard-path.mjs，六处守卫共用。
+  // 2026-12-09（HS-6）：取值器每次调用现取宿主服务，不在构造期锁值、不推插件树。
   if (workspaceRoot === "") {
     throw new Error("createDocGuard 需要 workspaceRoot：根由组合根注入（organs/guards）。");
   }
-  const root = workspaceRoot;
+  const root = workspaceRootProvider(workspaceRoot);
   return function docGuard(execution) {
     if (execution?.name !== "write" && execution?.name !== "edit") return undefined;
     const args = parseArgs(execution.arguments);
     const raw = pathArg(args);
-    const target = resolveTarget(raw, { workspaceRoot: root });
-    if (target === null) return undefined;
+    if (raw.trim() === "") return undefined;
+    const target = resolveTarget(raw, { workspaceRoot: root(execution) });
+    if (target === null) return WORKSPACE_ROOT_MISSING; // 相对路径且服务缺失：fail-closed
     // 「归我管」与 docs-backup 共用同一个谓词（2026-12-02）：两份定义各写一遍时会漂。
     if (!isMemoryDoc(dir, target)) return undefined;
-    const name = basename(target);
-    if (name === "变更记录.md") return undefined; // 历史：旧节号与旧日期都是事实
 
     let text;
     if (execution.name === "write") {
@@ -66,11 +70,15 @@ export function createDocGuard({ docsDir, docCode = () => [], workspaceRoot = ""
     // 原来的 `entry.rel === name` 永远不成立，新文本没进检查。
     const rel = posixPath(relative(dir, target));
     const { errors } = checkDocs([{ rel, text }]);
-    const docs = collectDocs(dir);
-    const entries = docs.some((entry) => entry.rel === rel)
-      ? docs.map((entry) => (entry.rel === rel ? { rel, text } : entry))
-      : [...docs, { rel, text }];
-    const refProblems = checkRefs([...entries, ...docCode()]);
+    // M-15：变更记录也走 checkDocs（标签行拦），但引用检查跳过——历史行的旧节号是事实。
+    let refProblems = [];
+    if (!isChangelog(rel)) {
+      const docs = collectDocs(dir);
+      const entries = docs.some((entry) => entry.rel === rel)
+        ? docs.map((entry) => (entry.rel === rel ? { rel, text } : entry))
+        : [...docs, { rel, text }];
+      refProblems = checkRefs([...entries, ...docCode()]);
+    }
     const problems = [...errors, ...refProblems];
     return problems.length > 0 ? `文档策略拒绝写入：${problems.join("；")}` : undefined;
   };

@@ -2,12 +2,14 @@
 // supersedes 混进关系，都不会让工具报错——召回只是安静地错。
 // 白名单：与「谁可以写 graph.json」一起用，见 tests/suites/policy-selftest.mjs。
 
-import { NODE_KINDS, REVISION_KINDS, STATUSES } from "./node-tables.mjs";
-import { LINK_TYPES } from "./links.mjs";
+import { REVISION_KINDS, isNodeKind, isStatus } from "./node-tables.mjs";
+import { isManualLinkType, isSupersedes } from "./links.mjs";
 import { keyIndex } from "./model.mjs";
-import { SCOPE_RE } from "./scope.mjs";
+import { AREA_KIND, isAreaNode } from "./area-table.mjs";
+import { bodyProblems, keyShapeProblems, scopeProblems } from "./field-rules.mjs";
 // id 只有一种格式（2026-11-24 迁移后）：m_ + uuid。旧的 m_+8 位十六进制已全部换掉。
-export const ID_FORMAT = /^m_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// id 形状只在这里用：2026-12-10（P6）删导出（0 生产消费者）。
+const ID_FORMAT = /^m_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** 记忆 id 的唯一判据：graph-check 与 memory_cite 共用（2026-12-05；cite 原先用自己的宽松正则）。 */
 export function isMemoryId(value) {
@@ -54,23 +56,42 @@ export function validateGraph(graph) {
       if (!ID_FORMAT.test(node.id)) problems.push(`${at} 的 id=${node.id} 不是 m_+uuid`);
       ids.add(node.id);
     }
+    // EN-2 / 2026-12-10：key 形状判据（控制字符、KEY_MAX）判「active 与缺省」——没写 status 的节点
+    // load 时按 active 收留（ledger.applySnapshot），盘上放过就是同一决定两处口径；archived /
+    // superseded 豁免（历史不返工）。导入/迁移若带进超长 key：active（含缺省）必须当次处理
+    // （retitle 或归档），历史条目允许保留——这是「重复出现」的既定处置，不靠每次现拍。
+    // 新写入有 intake 闸（assertKeyShape），不会长新的；判据仍只有 model.keyShapeProblems 一份。
+    const activeForKey = node.status === "active" || node.status === undefined;
     if (!isText(node.key)) problems.push(`${at}（${node.id ?? "?"}）的 key 为空`);
-    // 2026-12-08（E3 后半）：载入期 trim 之后仍不合形状的 scope 要报出来——否则它只会「安静地搜不到」。
-    if (!SCOPE_RE.test(String(node.scope ?? ""))) {
-      problems.push(`${at}（${node.id ?? "?"}）的 scope 形状不对：${JSON.stringify(node.scope ?? null)}`);
+    else if (activeForKey) {
+      for (const problem of keyShapeProblems(node.key)) problems.push(`${at}（${node.id ?? "?"}）的 ${problem}`);
     }
-    if (node.status === "active" && isText(node.key)) {
+    // 2026-12-08（E3 后半）：载入期 trim 之后仍不合形状的 scope 要报出来——否则它只会「安静地搜不到」。
+    // 2026-12-10（EN-5）：形状与长度都走 lib/field-rules.mjs 的域判据（scope 不再无上限）。
+    for (const problem of scopeProblems(node.scope ?? null)) {
+      problems.push(`${at}（${node.id ?? "?"}）的 ${problem}`);
+    }
+    // 2026-12-10（EN-8）：body 的域与写入口同一条判据；active（含缺省）才判，历史不返工——与 key 同口径。
+    if ((node.status === "active" || node.status === undefined) && typeof node.body === "string") {
+      for (const problem of bodyProblems(node.body)) problems.push(`${at}（${node.id ?? "?"}）的 ${problem}`);
+    }
+    if (node.status === "active" && isText(node.key) && !isAreaNode(node)) {
       // 同 scope 同 canon key 只能有一个 active：写端会拒，盘上没人验过（2026-12-02）。
       // 槽位走 lib/model.mjs 的唯一 keyIndex（2026-12-05：原先在这里手拼 scope\0normKey，与写端口径分家）。
+      // 区定义节点（kind=area）不占记忆的 key 槽：区名与记忆标题是两套身份，故不参与这条不变量。
       const slot = keyIndex(node.scope, node.key);
       if (activeByKey.has(slot)) problems.push(`${at}（${node.id ?? "?"}）与 ${activeByKey.get(slot)} 同 key 且都 active`);
       else activeByKey.set(slot, node.id);
     }
     if (!isText(node.summary)) problems.push(`${at}（${node.id ?? "?"}）的 summary 为空`);
-    if (node.kind !== undefined && !NODE_KINDS.includes(node.kind)) {
-      problems.push(`${at}（${node.id ?? "?"}）的 kind=${JSON.stringify(node.kind)} 不在四类内`);
+    // 2026-12-10（P6）：知识 kind 与区定义 kind 各走各的判据函数（不再 `kind !== AREA_KIND` 裸比较）。
+    if (node.kind !== undefined && !isNodeKind(node.kind) && !isAreaNode(node)) {
+      problems.push(`${at}（${node.id ?? "?"}）的 kind=${JSON.stringify(node.kind)} 不在 decision|lesson|fact|thread|area 内`);
     }
-    if (node.status !== undefined && !STATUSES.includes(node.status)) {
+    if (isAreaNode(node) && typeof node.recallable !== "boolean") {
+      problems.push(`${at}（${node.id ?? "?"}）的 recallable 不是布尔（区定义必须写清默认可不可召回）`);
+    }
+    if (node.status !== undefined && !isStatus(node.status)) {
       problems.push(`${at}（${node.id ?? "?"}）的 status=${JSON.stringify(node.status)} 非法`);
     }
     if (node.area !== undefined && (!Array.isArray(node.area) || node.area.some((a) => !isText(a)))) {
@@ -91,7 +112,7 @@ export function validateGraph(graph) {
       if (twins.length > 1 && (node.edges ?? []).indexOf(edge) === edgeIndex) {
         problems.push(`${where} 与同节点的另一条边重复（to=${edge?.to} type=${edge?.type}）`);
       }
-      if (edge?.type === "supersedes") {
+      if (isSupersedes(edge)) {
         if (!REVISION_KINDS.includes(edge.kind)) {
           problems.push(`${where} 的 revision=${JSON.stringify(edge.kind)} 应在 compact|keep 内`);
         }
@@ -100,7 +121,7 @@ export function validateGraph(graph) {
         }
         continue;
       }
-      if (!LINK_TYPES.includes(edge?.type)) {
+      if (!isManualLinkType(edge?.type)) {
         problems.push(`${where} 的 type=${JSON.stringify(edge?.type)} 不在四种关系内`);
       }
     }
@@ -117,6 +138,24 @@ export function validateGraph(graph) {
     }
   }
   return problems;
+}
+
+/**
+ * 盘上悬空计数（E-15，2026-12-10）：边指向不存在的节点、replaces 指向不存在的节点各几条。
+ * 加载自检（organs/ledger.mjs 的 healthLine）与迁移汇总（migrate.mjs）原先各抄一份逐字相同的循环；
+ * 计数口径不装进 graph.json 不变量（只报不拦），但「一条边指向空处」是同一个事实——只留这一份。
+ * 入参是 id → 节点的 Map（两处调用方本来就这么存），返回纯计数，不改图。
+ */
+export function countDangling(nodes) {
+  let danglingEdges = 0;
+  let danglingReplaces = 0;
+  for (const node of nodes.values()) {
+    for (const edge of Array.isArray(node?.edges) ? node.edges : []) {
+      if (!nodes.has(String(edge?.to ?? ""))) danglingEdges += 1;
+    }
+    if (typeof node?.replaces === "string" && !nodes.has(node.replaces)) danglingReplaces += 1;
+  }
+  return { danglingEdges, danglingReplaces };
 }
 
 /**

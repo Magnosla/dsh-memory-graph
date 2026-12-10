@@ -1,39 +1,45 @@
-// pwsh 守卫：一个词法器 + 三条规则（编码载荷、解释器引号形状、删除/移动二次确认）。
+// pwsh/ps 守卫：命令位置判据 + 删除确认的三种减速形态。
 //
-// 2026-12-08（批 0）：文本 IO 与写文件重定向两族已随 PS7 退役，只剩三条规则；
-// 同时把原来四套「各自解一遍引号态」的扫描器（expandSubexpressions / stripComments /
-// deletingStatements / commandTokens）合流成一个 lex()——引号态、here-string 态、`$()` 展开、
-// 注释剥离、语句切分、命令词切分一次算完，三条规则只读它的输出。
-// 为什么必须合流：G1/G2/G3 三条审计发现全部来自「同一个解析决定在多处实现」，
-// 修单条正则只是把下一个洞往后挪一批。
+// 2026-12-09（批「守卫必须让正确路径更便宜」）：
+//   - 只拦**命令位置**的嵌套 shell（语句首词，或 ; / 换行 / | / & 之后的首词）。
+//     参数里出现 pwsh（`Get-Process pwsh`、`Get-Content .\lib\pwsh-guard.mjs`）放行。
+//   - 删除确认只对三种形态：① -Recurse/-Force（含 -r/-f/-rf）；② 目标含通配符或 $ 变量；
+//     ③ 目标是工作目录外的绝对路径。单文件相对路径删除不拦。
+//   - eval 规则退役：旧环境（PS5.1 argv 重拼）已不存在，继续全局拦的收益不足。
 //
-// 已知盲区（头注声明，别当没有）：`iex '…'` 的单引号载荷不执行、也看不见（G6，本批不修）；
-// 变量拼出来的载荷同样不可见（退回「写临时文件」的自觉）。
+// 已知盲区（不拦及理由）：生僻实现不在用户实际写法范围内，识别它们要付额外的解析成本，
+// 收益不足——例如 [IO.File]::Delete(...)、robocopy /MIR、Start-Process pwsh ...。
+// 变量拼出来的目标同样不可见；这里只做「常见写法减速带」，不是安全边界。
 //
-// 重启条件（仅此一条）：通道回退到 5.1 就不再支持，**重装 PowerShell 7**，不恢复文本 IO 闸。
-import { parseArgs } from "./guard-args.mjs";
-import { createRetryGate } from "./retry-gate.mjs";
+// 注意：MUTATION_VERBS 是已知动词的提示表（收在本文件内部，只经 isMutationVerb 判断），不完备；它不是安全边界。
+import { isAbsolute } from "node:path";
+import { isUnder } from "./guard-path.mjs";
 import { sessionIdOf } from "./host-text.mjs";
+import { isShellCall, shellCommandOf } from "./shell-tools.mjs";
+import { createRetryGate } from "./retry-gate.mjs";
+import { resolveWorkdir } from "./shell-workdir.mjs";
+import { commandWords, rawWorkdirOf, resolvedDirOf, ticketDirOf } from "./ticket-dir.mjs";
 
-// 删除/移动动词。判定不用正则前缀类，而是「把每个命令词按 [\\/] 折末段后整词比较」——
-// 扩前缀类会误伤含动词字样的文件名参数（`Copy-Item D:\a\remove-item-notes.md D:\b\`）。
+// 已知删除/移动动词的减速带，不完备：只给常见写法减速，漏掉生僻实现是可以接受的。
 const MUTATION_VERBS = new Set([
   "remove-item", "move-item", "rm", "ri", "rd", "rmdir", "del", "erase", "mi", "move", "mv", "ren", "rename",
 ]);
-const MUTATION_HINT =
-  "删除/移动被拦了一次（防误删，不是禁止）：确认无误就把这条命令原样再发一次，5 分钟内有效。动文档时优先走 edit（会自动留旧版）。";
-// 编码载荷：`pwsh -EncodedCommand <base64>` / `powershell -enc <base64>` 的载荷不可见。
-// 2026-12-08 新建这条规则（旧清单把它误记成「保留不动」的既有闸，实际从来没有过）。
+
+// 命令位置的 shell 程序词（闭合集）。
+const SHELL_PROGRAMS = new Set([
+  "powershell", "powershell.exe", "pwsh", "pwsh.exe", "cmd", "cmd.exe",
+]);
+
+// -EncodedCommand 的合法缩写前缀：-e/-ec/-en/-enc/… 直到全名。
+const ENCODED_NAME = "encodedcommand";
+const RECURSIVE_FLAGS = new Set(["-recurse", "-r", "-rf"]);
+const FORCE_FLAGS = new Set(["-force", "-f", "-rf"]);
+const WILDCARD_RE = /[*?\[\]]/;
+
 const ENCODED_HINT =
-  "不要把命令编码后塞给另一个 shell（-EncodedCommand / -enc）：载荷不可见，守卫看不见你在删什么。直接把命令写出来。";
-const CODE_RUNNERS = [
-  { program: "node(?:\\.exe)?", flags: ["-e", "--eval", "-p", "--print"] },
-  { program: "(?:python|python3|pythonw|py)(?:\\.exe)?", flags: ["-c"] },
-  { program: "perl(?:\\.exe)?", flags: ["-e", "-E"] },
-  { program: "ruby(?:\\.exe)?", flags: ["-e"] },
-];
-const EVAL_HINT =
-  "把代码直接写在命令行里（node -e/-p、python -c、perl/ruby -e 等）时，PowerShell 会吃掉内层双引号：外层双引号里写 \\\"、或外层单引号里写 \"，实测两种都坏。把代码写成临时文件再跑（.mjs / .py），或只用不含字面双引号的简单表达式。";
+  "不要在命令位置再启动 shell（-EncodedCommand / -enc 的载荷不可见）：直接把命令写成 cmdlet。";
+const NESTED_SHELL_HINT =
+  "命令位置不要再启动 powershell/pwsh/cmd（含 .exe）：嵌套 shell 让载荷不可见。直接把命令写成 cmdlet。";
 
 /** 从 `open`（指向 `(`）找配对的 `)`；跳过引号内文本与反引号转义。没闭合返回 -1。 */
 function matchParen(text, open) {
@@ -105,10 +111,34 @@ function hereStringEnd(text, from, quote) {
 }
 
 /**
+ * 双引号 here-string 正文里会被 PowerShell 执行的 `$()` 段。
+ * 只抽 `$()`（普通正文不当作命令）；`@'` 正文不调用本函数。
+ */
+function hereStringSubexpressions(body) {
+  const out = [];
+  for (let i = 0; i < body.length; i += 1) {
+    if (body[i] === "`") {
+      i += 1;
+      continue;
+    }
+    if (body[i] === "$" && body[i + 1] === "(") {
+      const end = matchParen(body, i + 1);
+      if (end > 0) {
+        for (const inner of lex(body.slice(i + 2, end)).statements) out.push(inner);
+        i = end;
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * 一次扫描：返回 `{ statements, text }`。
- * - 引号/here-string 内不切语句；`$()` 展开成独立语句（PowerShell 会执行它）；
+ * - 引号内不切语句；`$()` 展开成独立语句（PowerShell 会执行它）；
  * - `#` 在命令位置起到行尾是注释，不执行、也不算进语句；
- * - here-string 正文替换成一对引号（不可见，但不影响其后的语句）。
+ * - 单引号 here-string（`@'`）正文不透明；双引号 here-string（`@"`）正文里的 `$()`
+ *   会执行，按双引号规则展开，普通正文仍不可见；
+ * - `;`、换行、`|`、`&` 都切语句，因此每条语句的首词就是命令位置。
  */
 export function lex(command) {
   const text = String(command);
@@ -126,8 +156,16 @@ export function lex(command) {
       if (hs !== null) {
         const end = hereStringEnd(text, hs.bodyStart, hs.quote);
         if (end !== null) {
-          current += text.slice(i, end.bodyStart); // 起始标记（含换行）
-          current += hs.quote + hs.quote; // 正文不可见
+          if (hs.quote === '"') {
+            // 可展开 here-string：只把正文里的 $() 段并入 statements；普通文本不可见。
+            for (const inner of hereStringSubexpressions(text.slice(hs.bodyStart, end.before))) {
+              statements.push(inner);
+            }
+          }
+          // GW-3（2026-12-10）：结束对象是 {before,end}——bodyStart 在起点对象 hs 上。
+          // 拿错对象 = slice 到末尾，后文被内联进同一条语句，无害命令会多一次确认。
+          current += text.slice(i, hs.bodyStart);
+          current += hs.quote + hs.quote;
           current += hs.quote + "@";
           i = end.end - 1;
           continue;
@@ -208,138 +246,165 @@ export function lex(command) {
   return { statements: kept, text: kept.join(" ; ") };
 }
 
-/** 一条语句里的命令词：空白切分（引号内的空白不切），保留引号原样，供动词/程序名判定。 */
-function commandWords(statement) {
-  const words = [];
-  let current = "";
-  let quote = "";
-  for (let i = 0; i < statement.length; i += 1) {
-    const ch = statement[i];
-    if (quote === "") {
-      if (ch === "`") {
-        current += ch + (statement[i + 1] ?? "");
-        i += 1;
-        continue;
-      }
-      if (ch === "'" || ch === '"') {
-        quote = ch;
-        current += ch;
-        continue;
-      }
-      if (/\s/.test(ch)) {
-        if (current !== "") words.push(current);
-        current = "";
-        continue;
-      }
-      current += ch;
-      continue;
-    }
-    current += ch;
-    if (ch === quote) quote = "";
-  }
-  if (current !== "") words.push(current);
-  return words;
-}
-
-/** 一个命令词归一成「可比较的名字」：剥反引号与成对引号、去前导操作符、按 [\\/] 折末段。 */
+/** 一个命令词归一成「可比较的名字」：剥反引号与词中所有引号、去前导操作符、按 [\\/] 折末段。 */
 function verbOf(word) {
   let name = word.replace(/`/g, "");
+  // 词中引号 PS7 接受（`Rem"ove-Item`）：折末段前先全部剥掉，再做整词比较。
+  name = name.replace(/['"]/g, "");
   name = name.replace(/^[({\[%&,]+/, "");
-  name = name.replace(/^(['"])(.*)\1$/, "$2");
   name = name.split(/[\\/]/).pop() ?? name;
   return name.toLowerCase();
 }
 
-/** 返回「带删除/移动动词的语句」。删除确认按语句判，`-WhatIf` 也只豁免自己那一句。 */
-function deletionStatements(statements) {
+/**
+ * 命令词是否是已知的删除/移动动词（折末段、剥引号后整词比较，即 verbOf 的同一口径）。
+ * 这是 MUTATION_VERBS 的唯一读口；表本身留在文件内部，调用方不该另拼一份判据。
+ */
+export function isMutationVerb(word) {
+  return MUTATION_VERBS.has(verbOf(word));
+}
+
+/** 路径 token 清理：去包裹的括号/引号、去尾随操作符。只做文本清理，不解析。 */
+function cleanToken(word) {
+  let text = String(word ?? "").trim();
+  text = text.replace(/^[({\[%&,]+/, "").replace(/[)\]}.,;]+$/, "");
+  const quote = text[0];
+  if ((quote === "'" || quote === '"') && text.endsWith(quote)) {
+    text = text.slice(1, -1);
+    if (quote === "'") text = text.replace(/''/g, "'");
+  }
+  return text;
+}
+
+/** 一个命令词是否是 -EncodedCommand 的缩写前缀（大小写不敏感）。 */
+function isEncodedFlag(word) {
+  const text = String(word ?? "").toLowerCase();
+  if (!text.startsWith("-")) return false;
+  const body = text.slice(1).split(/[=:]/, 1)[0];
+  return body.length > 0 && ENCODED_NAME.startsWith(body);
+}
+
+function flagName(word) {
+  return verbOf(word).split(/[=:]/, 1)[0];
+}
+
+function isShellProgram(word) {
+  return SHELL_PROGRAMS.has(verbOf(word));
+}
+
+/** 能可靠用于路径展示的目录：只认绝对路径（解析结果或原始 workdir）。 */
+function effectiveDirOf(execution, resolveDir) {
+  const resolved = resolvedDirOf(execution, resolveDir);
+  if (isAbsolute(resolved)) return resolved;
+  const raw = rawWorkdirOf(execution);
+  return isAbsolute(raw) ? raw : "";
+}
+
+/**
+ * 一条语句的删除形态。返回 null = 不是删除语句/是 dry-run；否则带 flags 与目标 token。
+ * 只认命令位置（语句首词）的动词；参数里的同名 token 不算。
+ */
+function deletionShape(statement) {
+  const words = commandWords(statement);
+  if (words.length === 0) return null;
+  if (!isMutationVerb(words[0])) return null;
+  const rest = words.slice(1);
+  const flags = rest.map((word) => flagName(cleanToken(word)));
+  // 只认语句末尾的 -WhatIf（-WhatIf:$false 是显式关闭，不是 dry run）。
+  const lastWord = cleanToken(rest[rest.length - 1] ?? "");
+  const dry = /^-whatif$/i.test(lastWord);
+  if (dry) return null;
+  const recursive = flags.some((flag) => RECURSIVE_FLAGS.has(flag));
+  const force = flags.some((flag) => FORCE_FLAGS.has(flag));
+  const whatIf = flags.some((flag) => flag === "-whatif");
+  const targets = rest
+    .filter((word) => !String(word).startsWith("-"))
+    .map(cleanToken)
+    .filter((target) => target !== "");
+  const wildcard = targets.some((target) => WILDCARD_RE.test(target) || target.includes("$"));
+  return { recursive, force, whatIf, targets, wildcard };
+}
+
+/** 删除确认的三种形态；outside 依赖目录，目录为空时不猜。 */
+function deletionProblems(statements, dir) {
   const out = [];
   for (const statement of statements) {
-    const hit = commandWords(statement).some((word) => MUTATION_VERBS.has(verbOf(word)));
-    if (hit) out.push(statement);
+    const shape = deletionShape(statement);
+    if (shape === null) continue;
+    const outside = dir !== "" && shape.targets.some((target) => isAbsolute(target) && !isUnder(dir, target));
+    if (shape.recursive || shape.force || shape.wildcard || outside) out.push(shape);
   }
   return out;
 }
 
-/** 编码载荷：语句里出现 shell 程序名且带 -EncodedCommand / -enc。 */
-function encodedPayloadProblem(statements) {
-  for (const statement of statements) {
-    const words = commandWords(statement).map(verbOf);
-    const shell = words.some(
-      (w) => w === "powershell" || w === "pwsh" || w === "cmd" || w === "powershell.exe" || w === "pwsh.exe" || w === "cmd.exe",
-    );
-    if (!shell) continue;
-    if (words.some((w) => w === "-encodedcommand" || w === "-enc")) return ENCODED_HINT;
-  }
-  return null;
+/** 单目标才拼绝对路径；多目标/通配/变量/管道/目录不确定一律「目标无法确定」。 */
+function targetText(problems, dir) {
+  if (problems.length !== 1) return "目标无法确定";
+  const targets = problems[0].targets;
+  if (targets.length !== 1) return "目标无法确定";
+  const target = targets[0];
+  if (WILDCARD_RE.test(target) || target.includes("$") || target.startsWith("~")) return "目标无法确定";
+  if (isAbsolute(target)) return target;
+  if (isAbsolute(dir)) return resolveWorkdir(target, dir);
+  return "目标无法确定";
 }
 
-function codeEvalProblem(command) {
-  for (const { program, flags } of CODE_RUNNERS) {
-    // 解释器可以写成带引号的完整路径（`& "C:\Program Files\nodejs\node.exe"`），也可以是不带引号的
-    // 相对/绝对路径（`.\node.exe -e …`、`C:\tools\node.exe -e …`）——两种路径前缀都吃（D-5）。
-    const at = new RegExp(
-      `(?:^|[;|&({\\n]|\\$\\()\\s*(?:"[^"\\n]*[\\\\/]|[^\\s;|&(){}"']*[\\\\/])?${program}\\b`,
-      "i",
-    ).exec(command);
-    if (at === null) continue;
-    const after = command.slice(at.index + at[0].length);
-    const flag = new RegExp(`(?:^|\\s)(${flags.join("|")})(?=\\s|$|=)`, "i").exec(after);
-    if (flag === null) continue;
-    let rest = after.slice(flag.index + flag[0].length).trimStart();
-    // --eval=<payload> 的等号形态（2026-12-02 实测漏检：原来看到 "=" 直接跳过）。
-    if (rest.startsWith("=")) rest = rest.slice(1).trimStart();
-    if (rest.length === 0) continue;
-    const quote = rest[0];
-    if (quote === "'") {
-      // PowerShell 的转义单引号是两个连续单引号：'' 不结束字符串（2026-12-02 实测漏检）。
-      let end = 1;
-      while (end < rest.length) {
-        if (rest[end] !== "'") {
-          end += 1;
-          continue;
-        }
-        if (rest[end + 1] === "'") {
-          end += 2;
-          continue;
-        }
-        break;
-      }
-      if (end < rest.length && rest.slice(1, end).includes('"')) return EVAL_HINT;
-      continue;
-    }
-    if (quote === '"' && /\\"/.test(rest)) return EVAL_HINT;
-  }
-  return null;
+function mutationHint(execution, problems, resolveDir) {
+  const resolved = resolvedDirOf(execution, resolveDir);
+  const raw = rawWorkdirOf(execution);
+  const dir = effectiveDirOf(execution, resolveDir);
+  const shownDir = dir !== "" ? dir : resolved !== "" || raw !== "" ? `${resolved || raw}（未解析）` : "不确定";
+  const recursive = problems.some((problem) => problem.recursive);
+  const force = problems.some((problem) => problem.force);
+  const whatIf = problems.some((problem) => problem.whatIf);
+  const flags = recursive && force ? "递归+强制" : recursive ? "递归" : force ? "强制" : "否";
+  const command = shellCommandOf(execution).trim();
+  return [
+    "删除/移动被拦了一次（防误删，不是禁止）。本次未执行。",
+    `工作目录：${shownDir}`,
+    `命令：${command}`,
+    `递归/强制：${flags}`,
+    `-WhatIf：${whatIf ? "是（本次不按 dry-run 处理）" : "否"}`,
+    `目标：${targetText(problems, dir)}`,
+    "确认无误就把这条命令原样再发一次（5 分钟内有效）；动文档优先走 edit（会自动留旧版）。",
+  ].join("\n");
 }
 
-export function createPwshGuard({ now = () => Date.now() } = {}) {
-  // 键 = 原样的命令文本 + 会话：同一条再来一次就放行，5 分钟内有效（窗口判定在 lib/retry-gate.mjs）。
+/**
+ * @param {{now?:()=>number, resolveDir?:(execution:object)=>string}} [options]
+ *   resolveDir 由 index 注入（workingDirectory.get(session) 的同步读取）；测试注入假实现。
+ *   拿不到 service / 解析失败时它返回空串，票键退回 execution.arguments.workdir 原值。
+ */
+export function createPwshGuard({ now = () => Date.now(), resolveDir = () => "" } = {}) {
   const gate = createRetryGate({ now });
-  // 确认与结算必须算出同一个键（2026-12-08 / G4）：两处各拼一遍就等于悄悄换键。
-  const ticketOf = (execution, command) => `${sessionIdOf(execution?.agent)}\u0000${command.trim()}`;
+  // 确认与结算必须算出同一个键：session + 解析后的目录 + 命令原文。
+  const ticketOf = (execution, command) =>
+    `${sessionIdOf(execution?.agent)}\u0000${ticketDirOf(execution, resolveDir)}\u0000${command.trim()}`;
   const guard = function pwshGuard(execution) {
-    if (execution?.name !== "pwsh") return undefined;
-    const args = parseArgs(execution.arguments);
-    const command = typeof args?.command === "string" ? args.command : "";
+    // 入口判据：名字 + 参数形状都从 lib/shell-tools.mjs 来；pwsh/ps 共用。
+    if (!isShellCall(execution)) return undefined;
+    const command = shellCommandOf(execution);
     if (command.trim() === "") return undefined;
-    const { statements, text } = lex(command);
-    const payloadHint = encodedPayloadProblem(statements);
-    if (payloadHint !== null) return payloadHint;
-    const evalHint = codeEvalProblem(text);
-    if (evalHint !== null) return evalHint;
-    const deleting = deletionStatements(statements);
-    // 精确到开关形态：`-WhatIf:$false` 是显式关闭，不是 dry run；只认「语句末尾就是 -WhatIf」。
-    const dryOnly = deleting.length > 0 && deleting.every((statement) => /-whatif\s*$/i.test(statement));
-    if (deleting.length > 0 && !dryOnly) {
-      if (gate.confirmed(ticketOf(execution, command))) return undefined;
-      return MUTATION_HINT;
+    const { statements } = lex(command);
+
+    // 命令位置的嵌套 shell：语句首词（lex 已按 ; 换行 | & 切句）。
+    for (const statement of statements) {
+      const words = commandWords(statement);
+      if (words.length === 0) continue;
+      if (!isShellProgram(words[0])) continue;
+      if (words.slice(1).some(isEncodedFlag)) return ENCODED_HINT;
+      return NESTED_SHELL_HINT;
     }
-    return undefined;
+
+    const dir = effectiveDirOf(execution, resolveDir);
+    const problems = deletionProblems(statements, dir);
+    if (problems.length === 0) return undefined;
+    if (gate.confirmed(ticketOf(execution, command))) return undefined;
+    return mutationHint(execution, problems, resolveDir);
   };
   /** 动作有结果后结算这张票（post-execute 调）：成功删；明确未执行/可重试失败退回 pending。 */
   guard.settle = (execution, ok = true) => {
-    const args = parseArgs(execution?.arguments);
-    const command = typeof args?.command === "string" ? args.command : "";
+    const command = shellCommandOf(execution);
     if (command.trim() === "") return;
     gate.settle(ticketOf(execution, command), ok);
   };

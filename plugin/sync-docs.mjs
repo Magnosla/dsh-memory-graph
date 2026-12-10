@@ -11,12 +11,13 @@
 import { existsSync } from "./lib/fs-kernel.mjs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { fileSha, readChecked, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { createDocSync } from "./lib/doc-sync.mjs";
+import { bumpLocaleVersion } from "./lib/release.mjs";
 import { parseParams } from "./lib/cli-params.mjs";
 import { checkDocs, collectDocs } from "./lib/doc-policy.mjs";
 import { checkRefs, collectCode } from "./lib/doc-refs.mjs";
-import { DATA_DIR } from "./lib/paths.mjs";
+import { DATA_DIR, changelogPath } from "./lib/paths.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -51,7 +52,7 @@ const docSync = createDocSync({
 function skip() {
   // 副本（--doc 指到别处，或插件被整棵拷到 tmp 做变异）没有手册/标记，是正常情形。
   // 判据用「同一目录里有没有 变更记录.md」——现场工作区有，tmp 里只拷了 plugin/ 就没有。
-  const copy = LIVE_DOC !== DOC || !existsSync(join(dirname(LIVE_DOC), "变更记录.md"));
+  const copy = LIVE_DOC !== DOC || !existsSync(changelogPath(dirname(LIVE_DOC)));
   if (!copy) {
     console.error(
       `现场手册没有可用的自动区：${DOC}\n` +
@@ -62,6 +63,39 @@ function skip() {
   console.log(`跳过：找不到 ${DOC}，或里面没有 <!-- auto:* --> 标记（副本里正常）`);
   process.exit(0);
 }
+
+// 2026-12-10（待办 §一「发版三处版本的重复」）：locale 里的版本号是 package.json 的**派生物**，
+// 唯一写者就是本 CLI。手改 locale 会被下一次 sync-docs 覆盖（--check 先把漂移报出来、点名文件）。
+// 改写用 lib/release.mjs 的 bumpLocaleVersion：与 auto:version 同一个来源，不写第二套。
+function localePlan(version) {
+  const drift = [];
+  const writes = [];
+  for (const name of ["zh.json", "en.json"]) {
+    const path = join(HERE, "locale", name);
+    let checked;
+    try {
+      checked = readChecked(path);
+    } catch (error) {
+      drift.push(`locale/${name}：读不到（${String(error?.message ?? error).slice(0, 120)}）`);
+      continue;
+    }
+    if (checked.missing) {
+      drift.push(`locale/${name}：不存在`);
+      continue;
+    }
+    const bumped = bumpLocaleVersion(checked.text, version);
+    if (!bumped.ok) {
+      drift.push(`locale/${name}：${bumped.error}`);
+      continue;
+    }
+    if (bumped.text !== checked.text) {
+      drift.push(`locale/${name}：版本不是 ${version}`);
+      writes.push({ name, path, text: bumped.text, sha: checked.sha });
+    }
+  }
+  return { drift, writes };
+}
+
 function uncomputable(result) {
   console.error(`算不出该写什么：${result.reason ?? "未知原因"}。文档未改动。`);
   process.exit(1);
@@ -88,6 +122,14 @@ if (CHECK) {
   if (errors.length > 0) problems.push(`文档策略错误：\n- ${errors.join("\n- ")}`);
   const refProblems = checkRefs([...docs, ...collectCode(HERE)]);
   if (refProblems.length > 0) problems.push(`引用解析失败：\n- ${refProblems.join("\n- ")}`);
+  // 2026-12-10（待办 §一）：locale 的版本是 package.json 的派生物；漂移在这里点名文件报出来。
+  const locale = localePlan(result.facts.version);
+  if (locale.drift.length > 0) {
+    problems.push(
+      `locale 版本与 package.json 不一致（v${result.facts.version}）：\n- ${locale.drift.join("\n- ")}\n` +
+        "（locale 的版本是派生物：跑 node plugin\\sync-docs.mjs 同步，手改无效）",
+    );
+  }
   for (const warning of warnings) console.log(`⚠ ${warning}`);
   if (problems.length > 0) {
     console.error(
@@ -137,6 +179,22 @@ if (result.drift.length > 0) {
 }
 if (wrote) console.log(`已更新 ${DOC}\n  ${summary}`);
 else console.log(`无需改动：${summary}`);
+// 2026-12-10（待办 §一）：locale 跟着 package.json 走——同一来源（package.json）、同一写者（本 CLI）。
+// 手册没漂移也要同步：两条路各自独立，不能因为文档已一致就跳过 locale。
+const locale = localePlan(result.facts.version);
+let wroteLocale = false;
+for (const item of locale.writes) {
+  try {
+    writeTextAtomicChecked(item.path, item.text, item.sha, {
+      bakPath: join(HERE, "backups", "atomic", "locale", `${item.name}.bak`),
+    });
+    wroteLocale = true;
+  } catch (error) {
+    console.error(`写不进去：locale/${item.name}（${String(error?.message ?? error)}）`);
+    process.exit(1);
+  }
+}
+if (wroteLocale) console.log(`已同步 locale/zh.json、locale/en.json 到 v${result.facts.version}`);
 if (mapChanged) {
   console.log(`文件地图：补全 ${map.filled.length} 条、刷新 ${map.refreshed.length} 条、删除 ${map.removed.length} 条（角色取头注释，改一句更好）`);
 }

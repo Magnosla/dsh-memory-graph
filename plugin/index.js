@@ -3,30 +3,33 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 相对导入合规：这些是文件路径，不是包；零依赖约束只是不许 import "@deepseek-ai/*"。
 // 盘上只有一个 graph.json（节点记录）；节点模型在 lib/model.mjs，读写在 organs/ledger.mjs。
-import { MEMORY_DIR, DIARY_INDEX_PATH, profilePatchPath, rootHintPath, dataDirFrom } from "./lib/paths.mjs";
-import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
-import { formatResults, formatNode, formatExpand } from "./lib/format.mjs";
+import { MEMORY_DIR, DIARY_INDEX_PATH, profilePatchPath, rootHintPath, dataDirFrom, graphFilePath } from "./lib/paths.mjs";
+import { replaceText } from "./lib/atomic.mjs";
+import { formatResults, formatNode } from "./lib/format.mjs";
 import { formatStatus, patchWarnOf } from "./lib/status-text.mjs";
 import { staleCodeLine, pluginVersion } from "./lib/code-freshness.mjs";
 import { runtimeFiles } from "./lib/change-set.mjs";
 import { latestUserText, latestUserTextFromSession, sessionIdOf } from "./lib/host-text.mjs";
 import { createDiaryWrite } from "./organs/diary-write.mjs";
 import { protocolAuthority, statusStepHealth } from "./lib/inject.mjs";
+import { WORKSPACE_ROOT_FIX, WORKSPACE_ROOT_REASON } from "./lib/guard-path.mjs";
 import { pwshPostExecute } from "./lib/post-execute.mjs";
 import { createGrepSummary } from "./organs/grep-summary.mjs";
 import { createHostEdgeWire } from "./wire/host-edge.mjs";
+import { createPsTool } from "./tools/ps.mjs";
+import { createPsActivation } from "./lib/ps-activate.mjs";
 import { createReadTool } from "./tools/read.mjs";
 import { createSearchTool } from "./tools/search.mjs";
 import { createCiteTool } from "./tools/cite.mjs";
-import { createReviewTool } from "./tools/review.mjs";
 import { createTestTool } from "./tools/test.mjs";
 import { createWriteTool } from "./tools/write.mjs";
 import { createDiaryWriteTool } from "./tools/diary-write.mjs";
-import { createAuthorityTool } from "./tools/authority.mjs";
 import { createRelationTools } from "./tools/relations.mjs";
 import { createRelations } from "./domains/relations.mjs";
 import { createAreaTools } from "./tools/area.mjs";
 import { defineTool } from "./lib/define-tool.mjs";
+import { parseArgs } from "./lib/guard-args.mjs";
+import { resolveWorkdir } from "./lib/shell-workdir.mjs";
 import { createLedger } from "./organs/ledger.mjs";
 import { createAreas } from "./organs/areas.mjs";
 import { createRecall } from "./domains/recall.mjs";
@@ -36,9 +39,9 @@ import { createDiary } from "./organs/diary.mjs";
 import { createDocSync } from "./lib/doc-sync.mjs";
 import { createTurnKind } from "./organs/turn-kind.mjs";
 import { createIntake } from "./domains/intake.mjs";
-import { NODE_KINDS as KINDS, PROVENANCES } from "./lib/node-tables.mjs";
+import { nodeKinds, PROVENANCES } from "./lib/node-tables.mjs";
 import { backupBeforeEdit } from "./profile-backup.mjs";
-import { TOOL_FACE, maintenanceNames } from "./lib/tool-face.mjs";
+import { expectedToolNames, maintenanceNames } from "./lib/tool-face.mjs";
 import { createGuards } from "./organs/guards.mjs";
 import { createReviewRequests } from "./organs/review-requests.mjs";
 import { MAP_MAX, evictOldest } from "./lib/limits.mjs";
@@ -62,6 +65,49 @@ function runtimeFilesSafely(pluginDir) {
   }
 }
 const RUNTIME_FILES = runtimeFilesSafely(PLUGIN_DIR);
+
+/** 取一个可选宿主服务：服务不在/老版本没有 ctx.get 时返回 undefined，不打断插件加载。 */
+function hostService(ctx, name) {
+  try {
+    return typeof ctx.get === "function" ? ctx.get(name) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 宿主工作区根（2026-12-09 / HS-6）：**每次需要时现取**，不在 apply 期读一次锁成常量。
+ * 为什么：宿主把同一棵树的条目放在一个 Promise.all 里并发挂载，本插件 apply 可能早于
+ * workingDirectory 服务进入 ACTIVE；cordis 的 ctx.get 对未 ACTIVE 的提供者返回 undefined
+ * （m_387e5d74）。取到 undefined 后锁死，整场都拿不到。
+ *
+ * 2026-12-10（M-01 改基准）：值改读 `workingDirectory.get(session)`——会话目录才是宿主
+ * write/edit/patch 的相对基准（dsh-working-directory 的 get；header 缺 cwd 时回退
+ * defaultDirectory 发生在 **get 内部**，这里不再直接读那个字段）。原实现读 defaultDirectory：
+ * 那是构造时定死的部署常量，不随 cd 变、也不等于会话 header 的项目目录，与宿主工具分叉
+ * （m_c88d19e6）。session 从 execution 取；状态行等没有 exec 的调用点退到当前发起者
+ * （同一会话，不是猜目录）。
+ * 取不到返回空串——调用方 fail-closed（守卫拒相对路径、状态行报原因），**不推插件树、不用 cwd**。
+ */
+function hostWorkspaceRootOf(ctx, execution) {
+  try {
+    const session = execution?.agent?.session ?? currentSessionOf(ctx);
+    if (session === undefined) return "";
+    const directory = hostService(ctx, "workingDirectory")?.get?.(session);
+    return typeof directory === "string" ? directory.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+/** 当前发起者的会话：没有 execution 可拿时用它（状态行 / 健康行），仍是同一会话的目录。 */
+function currentSessionOf(ctx) {
+  try {
+    return hostService(ctx, "agents")?.currentInitiator?.()?.session;
+  } catch {
+    return undefined;
+  }
+}
 
 /** UTC 的 ISO 时间（节点 ts 与计数 lastUsed 用）。日记的 localIso 是本地偏移，勿合并。 */
 function utcIso() {
@@ -119,7 +165,7 @@ function applyPlugin(ctx, config) {
   // 2026-12-08（H5）：空串/纯空白回退 MEMORY_DIR，口径与 lib/paths.mjs 的 dataDirFrom 一致——
   // 原先 `config?.root ?? MEMORY_DIR` 放行空串，resolve("") = 宿主 cwd，整棵库落错位。
   const root = dataDirFrom(config?.root, MEMORY_DIR);
-  const graphPath = join(root, "graph.json");
+  const graphPath = graphFilePath(root);
   // 重载探针（2026-12-07）：每次实例加载/销毁都留一条流水；失败标记由 gate 写、健康行显示。
   // 一次性实例（config.loadState=false）不写：它们若用真实数据根，会把流水刷成测试噪声。
   const reloadMonitor = createReloadMonitor({ root });
@@ -142,13 +188,18 @@ function applyPlugin(ctx, config) {
   const diaryDir = dirname(diaryIndexPath);
   // 写日记的唯一实现绑到这份数据目录（器官；2026-11-25 从 lib 搬入，待办 19）。
   const diaryWrite = createDiaryWrite({ dir: diaryDir, indexPath: diaryIndexPath });
-  const areasPath = join(root, "areas.json");
 
   // 手册里「会变的数字」（版本 / 工具名单 / 套件数 / 区表）由 sync-docs.mjs 现算并写；
   // 插件加载**只读校验，不写盘**（2026-11-25 用户定；写路径唯一归 CLI）。
   // 漂了、地图漏了/多了，就在状态行说出来并点名该跑的命令；文档不在（插件副本、临时库）静默跳过。
   // 文档路径默认按数据目录算；check-injection 用 config.docPath 指到不存在的位置，插件加载本身已是只读。
-  const docPath = String(config?.docPath ?? join(root, "..", "..", "手册.md"));
+  // 2026-12-09（HS-2）：空串/纯空白按「未配置」处理（与 H5 的 root 同口径，dataDirFrom 也是 trim 后回退）——
+  // 原先 `String(config?.docPath ?? 默认)` 让空串穿透 `??`，docSync 报 missing，文档校验整个静默关闭。
+  // 相对路径以**手册所在的记忆系统根**（数据根的上两级，与默认值同源）为基准，不按宿主 cwd：
+  // 按 cwd 解释时宿主与 CLI 各读一份，而文档校验照样绿。
+  const docBase = resolve(root, "..", "..");
+  const configuredDoc = String(config?.docPath ?? "").trim();
+  const docPath = configuredDoc === "" ? join(docBase, "手册.md") : resolve(docBase, configuredDoc);
   // 现场手册 vs 副本（C-11）：只有现场手册才把数据根显式交给 doc-sync——副本（测试/临时树）
   // 旁边没有 data/ 是正常的，不该被当成「区表算不出」。
   const isLiveDoc = resolve(docPath) === resolve(join(PLUGIN_DIR, "..", "手册.md"));
@@ -161,25 +212,83 @@ function applyPlugin(ctx, config) {
   });
   let docWarn = "";
   // 2026-12-06：profile patch 有两个来源（宿主 profileContext / CLI 的 DSH_PROFILE_DIR）。
-  // 不拆表；加载时比对一次，分叉就进状态行（写错文件会让重载不触发）。
-  let hostPatchPath = "";
-  try {
-    hostPatchPath = String(ctx.get?.("profileContext")?.patchPath ?? "");
-  } catch {
-    hostPatchPath = "";
-  }
+  // 不拆表；比对进状态行（写错文件会让重载不触发）。
+  // 2026-12-10（P2）：**每次用时现取**，不在 apply 期锁值——宿主用 Promise.all 并发挂载，
+  // 那一刻 profileContext 可能还没 ACTIVE（m_387e5d74）；锁成 "" 会让 memory-root.json
+  // 永远写不出来、两来源分叉检测也永远静默。取不到返回空串，调用方按「没有 patch」处理。
+  const hostPatchPathOf = () => {
+    try {
+      return String(ctx.get?.("profileContext")?.patchPath ?? "");
+    } catch {
+      return "";
+    }
+  };
   const cliPatchPath = profilePatchPath();
+  // ps 工具（2026-12-09）：替换宿主 pwsh 的模型入口。执行走 ctx.shell（pwsh-sandbox），
+  // 不裸 spawn；ctx.shell 不在时照常注册但拒绝执行，「看不到宿主 pwsh」改由宿主官方的
+  // per-agent 工具限制实现（agent 作用域的 tools.restrict），不再写 profile patch。
+  //
+  // 2026-12-09 修：加载期不锁 ctx.get("shell") 的值。宿主把同一树的条目放在一个
+  // Promise.all 里并发挂载（cordis-plugin-loader/src/config/group.ts:57），本插件的 apply
+  // 可能早于 pwsh-sandbox 的 shell 服务进入 ACTIVE；而 cordis 的 ctx.get 对提供者 fiber
+  // 未 ACTIVE 的实现返回 undefined（cordis/src/reflect.ts:255）。锁一次值 = 整个进程都拿不到。
+  // 现在 ps 工具每次执行时再取（tools/ps.mjs），激活器改成 inject(["shell"]) 后再启动。
+  const shellOf = () => hostService(ctx, "shell");
+  let psActivation = null;
+  /** 造一次激活器并启动：先给已存在 agent 挂限制（不等 shell），再异步做通道检测。 */
+  function startPsActivation(shell = shellOf) {
+    psActivation = createPsActivation({
+      agents: hostService(ctx, "agents"),
+      // 宿主动作留在 index：lib 不碰宿主对象。filter 由 lib 给出（{ deny: ["pwsh"] }）。
+      restrictOf: (agent, filter) => {
+        const tools = agent?.ctx?.tools;
+        if (tools === undefined || typeof tools.restrict !== "function") {
+          throw new Error("tools.restrict 不可用");
+        }
+        return tools.restrict(filter);
+      },
+      // 事件订阅由 index 接宿主；lib 只收 attach/release 回调。ctx.on 归本插件 fiber 回收。
+      onEvent: (name, handler) => ctx.on(name, handler),
+      currentAgent: () => {
+        try {
+          return hostService(ctx, "agents")?.currentInitiator?.();
+        } catch {
+          return undefined;
+        }
+      },
+      shell,
+      log: (text) => {
+        try {
+          ctx.logger?.warn?.(text);
+        } catch {
+          // 观测不阻断。
+        }
+      },
+    });
+    // 异步跑，不阻塞 apply；限制在第一次 await 前已挂到已存在 agent。
+    void psActivation.start().catch(() => {});
+  }
   // 2026-12-06（C）：把解析后的数据根写到 profile 旁；CLI 读同一份，别各自推。
   // 只认宿主给的 patch 路径——夹具没有它就不写，避免把真实 profile 刷成假根。
-  // 2a-3（2026-12-08 已归类）：加载期写提示；并发加载只会互相覆盖等价内容（准 → 整份替换）。
-  try {
-    const hintPath = rootHintPath(hostPatchPath);
-    if (hintPath !== "") {
-      writeTextAtomicChecked(hintPath, `${JSON.stringify({ root, plugin: PLUGIN_DIR, at: utcIso() })}\n`, fileSha(hintPath), { backup: false });
+  // 2026-12-10（P2）：路径现取；apply 期拿不到就先不写，留一次机会给第一次状态行组装
+  // （生产里每回合第一步都会走 statusText），而不是整场没有 memory-root.json。
+  // 并发加载只会互相覆盖等价内容（准 → 整份替换）。
+  let rootHintTried = false;
+  function writeRootHintOnce() {
+    if (rootHintTried) return;
+    const hintPath = rootHintPath(hostPatchPathOf());
+    if (hintPath === "") return; // 服务还没就绪：下次再试
+    rootHintTried = true;
+    try {
+      // 2026-12-10（M-02 / PS-7）：整份替换走 replaceText。原先的 fileSha 凭据取自写之前的同一刻
+      // （拿此刻的 sha 和自己比，恒过），不是代际校验；这条写本来就是 last-write-wins
+      // （并发加载写等价内容），没有 STALE 可吞，也就没有可校验的代际。
+      replaceText(hintPath, `${JSON.stringify({ root, plugin: PLUGIN_DIR, at: utcIso() })}\n`, { backup: false });
+    } catch {
+      // 写不进提示文件就退回 env/默认；加载不因这个副作用失败。
     }
-  } catch {
-    // 写不进提示文件就退回 env/默认；加载不因这个副作用失败。
   }
+  writeRootHintOnce();
   try {
     const docResult = docSync.plan();
     if (docResult.missing !== true) {
@@ -206,7 +315,8 @@ function applyPlugin(ctx, config) {
   }
 
   const ledger = createLedger({ graphPath, now: utcIso });
-  const areas = createAreas({ seedPath: areasPath, ledger });
+  // 区表是图节点的投影（kind=area）：没有独立区文件、没有种子，所以不再传 seedPath。
+  const areas = createAreas({ ledger });
   const recall = createRecall({ ledger, areas, incoming: (id) => ledger.incoming(id) });
   const usage = createUsage({ ledger, now: utcIso });
   // 每个 turn 只留一次回合——steer 会再跑一步，第二次进来不能再留。
@@ -222,7 +332,7 @@ function applyPlugin(ctx, config) {
   const diary = createDiary({ indexPath: diaryIndexPath });
   const turnkind = createTurnKind({ rulesPath: turnKindRulesPath, logPath: turnKindsLogPath, now: utcIso });
   const write = createIntake({ ledger, areas, now: utcIso });
-  const relations = createRelations({ ledger, recall });
+  const relations = createRelations({ ledger });
 
   const nodes = {
     values: () => ledger.values(),
@@ -270,8 +380,6 @@ function applyPlugin(ctx, config) {
   function statsLine() {
     load();
     const table = areas.table();
-    // 生长区 = 不在种子里的区。它只是一句统计：立区即生效，没有"定"这一步（2026-11-15）。
-    const grown = [...table.byId.keys()].filter((id) => !table.seedIds.has(id)).length;
     // 悬空区 = 节点挂着一个已不存在的区 id。它不再是"下回补"，而是"某个模块被移除时没处置干净"，
     // 所以单独报出来：数据没丢（按未分区可见），但结构上留着一条断链。
     const { dangling } = areas.counts(nodes.values());
@@ -280,7 +388,6 @@ function applyPlugin(ctx, config) {
     return formatStatus({
       nodeCount: nodes.size,
       areaCount: table.byId.size,
-      grownAreas: grown,
       areaWarn: areas.warnLine(),
       loadError: ledger.loadError,
       dangling,
@@ -292,32 +399,45 @@ function applyPlugin(ctx, config) {
       projectionsMissing: !badge.projectionWired,
       reviewBroken: review.health().broken,
       docWarn,
-      patchWarn: patchWarnOf(hostPatchPath, cliPatchPath),
+      patchWarn: patchWarnOf(hostPatchPathOf(), cliPatchPath),
       smoke: smokeLine(),
     });
   }
 
-  /** 宿主是否没给工作目录（批 1 第 4 条）：没给就退回插件树上三层，并在状态行点明。 */
-  let workspaceRootFallback = false;
+  /**
+   * 工作区根不可用时的健康行（2026-12-09 / HS-6）：报**原因**，不打印任何推断出来的树。
+   * 每次 statusText 组装时现取一次服务——服务起来后这一行自己消失，不用重启插件。
+   */
+  function workspaceRootLine() {
+    if (hostWorkspaceRootOf(ctx) !== "") return "";
+    return `工作区根：不可用（原因：${WORKSPACE_ROOT_REASON}）；相对 file_path 的写/编辑会被拒，不猜插件树、不用进程 cwd。修法：${WORKSPACE_ROOT_FIX}。`;
+  }
 
   /** 完整状态文本（状态/类型/健康）。宿主快照不再承载它：pre-step 发它，测试读 apply 的返回值。 */
   function statusText() {
+    // 2026-12-10（接线端口）：wire 的三个宿主服务可能在 apply 之后才 ACTIVE（m_387e5d74）。
+    // register() 幂等且只接已就绪的服务；状态行每回合第一步都会组装，迟到窗口就在这里补上——
+    // 不补的话投影/判错命令/路由整场缺失，且只有状态行上一句「未注入」能看出来。
+    badge.register();
+    // 2026-12-10（P2）：profileContext 晚就绪时补写 memory-root.json；就绪后只写一次。
+    writeRootHintOnce();
     return statusStepHealth({
       stats: statsLine(),
       turnKind: turnKindLine(),
       health: [
         healthLine(),
         staleCodeLine({ pluginDir: PLUGIN_DIR, loadedAt: LOADED_AT, runtime: RUNTIME_FILES, instanceVersion: PLUGIN_VERSION }),
-        workspaceRootFallback
-          ? `路径基准：宿主没给工作目录，按插件树上三层推断（${guards?.root ?? "?"}；本地布局碰巧正确；换安装位置要核对）`
-          : "",
+        // ps 通道的加载期冒烟/回退结果：正常时为空（沉默是正常态），失败/回退时才占一行。
+        // 激活器在 inject(["shell"]) 之后才建，所以可能还没有——没有就不占行。
+        psActivation?.line() ?? "",
+        workspaceRootLine(),
       ]
         .filter(Boolean)
         .join("\n"),
     });
   }
 
-  // 静态面：协议 + 权威区。只随文件变——系统提示保持稳定，路由若把 systemPrompt 变化复制进历史，
+  // 静态面：协议。只随文件变——系统提示保持稳定，路由若把 systemPrompt 变化复制进历史，
   // 也不会每步多一份整提示（2026-12-01 实测 in-history：57 份 × ~2.9k token）。
   ctx.systemPrompt.section({
     name: "memory-protocol",
@@ -330,8 +450,6 @@ function applyPlugin(ctx, config) {
         const staticText = injection.text();
         return protocolAuthority({
           protocol: staticText.protocol,
-          authorityTitle: staticText.authorityTitle,
-          authority: staticText.authority,
           budget: staticText.budget,
         });
       } catch (error) {
@@ -558,28 +676,45 @@ function applyPlugin(ctx, config) {
     registered.push(String(tool.name ?? ""));
     ctx.tools.register(withHostFrame(tool));
   };
+  // ps 是宿主面工具（参数形状同 pwsh，且需要 signal / agent 的沙箱策略与 DSH 环境），
+  // 不走 withHostFrame——那层是给 memory_* 工具收窄宿主语境的；这里仍只把宿主 exec 折成
+  // 几个纯数据端口，不把 exec 本身交给工具实现。
+  const registerHostTool = (tool) => {
+    registered.push(String(tool.name ?? ""));
+    ctx.tools.register(tool);
+  };
 
   // 守卫收归一个支撑器官（organs/guards.mjs）：创建、顺序、依赖、清单都在那里；这里只做一次注册。
   // 宿主没有 tools.guard（老版本）时静默跳过，不阻断插件加载。
   if (typeof ctx.tools?.guard === "function" && typeof ctx.effect === "function") {
-    // 2026-12-04（审计·批 1 第 4 条）：相对 file_path 的解析基准优先由宿主显式给出（工作目录服务）；
-    // 取不到才退回「插件树上三层」，并在状态行点明——那是按本地布局碰巧正确的推断。
-    let hostWorkspaceRoot = "";
-    try {
-      const directory = ctx.get?.("workingDirectory")?.defaultDirectory;
-      if (typeof directory === "string" && directory.trim() !== "") hostWorkspaceRoot = directory;
-    } catch {
-      // 服务不可用就退回推断。
-    }
-    workspaceRootFallback = hostWorkspaceRoot === "";
+    // 2026-12-09（HS-6）：工作区根改成「每次使用时现取」——传的是取值函数，不是 apply 期读到的值。
+    // apply 期服务可能还没 ACTIVE，那时读到的空值一旦锁成常量，就永远拿不回真值（m_387e5d74）；
+    // 旧实现就是这样退回「插件树上三层」并每回合打印路径基准的。取不到由守卫 fail-closed
+    // （lib/guard-path 的 WORKSPACE_ROOT_MISSING），组合根这里不做任何推断。
+    // 2026-12-10（M-01）：取值器现在收 execution——基准是**这个会话**的目录（get(session)），
+    // 与宿主 write/edit/patch 同一个；守卫按各自的需要把 execution 原样传进来。
     guards = createGuards({
       pluginDir: PLUGIN_DIR,
-      patchPath: ctx.get?.("profileContext")?.patchPath ?? "",
+      patchPath: hostPatchPathOf,
       backupEdit: backupBeforeEdit,
       usage,
       review,
-      workspaceRoot: hostWorkspaceRoot,
+      workspaceRoot: (execution) => hostWorkspaceRootOf(ctx, execution),
       graphPath,
+      // 票键用：session 的 committed 目录 + 本次 workdir（与 ps 工具同一份 resolveWorkdir）。
+      // 拿不到 session 时 workdir 原值返回；拿不到 workdir 时用 session 目录。
+      resolveDir: (execution) => {
+        try {
+          // 会话目录与守卫的解析基准同源（2026-12-10 / M-01）：原先这里另抄一份 hostService + get。
+          // 空串按「拿不到」处理：否则 resolveWorkdir 会把相对 workdir 解析到进程 cwd（猜）。
+          const sessionDir = hostWorkspaceRootOf(ctx, execution) || undefined;
+          const args = parseArgs(execution?.arguments);
+          const raw = typeof args?.workdir === "string" ? args.workdir : undefined;
+          return resolveWorkdir(raw, sessionDir) ?? "";
+        } catch {
+          return "";
+        }
+      },
     });
     const guardList = guards.list();
     ctx.effect(() => {
@@ -591,22 +726,16 @@ function applyPlugin(ctx, config) {
   }
 
   registerTool(createSearchTool({ defineTool, formatResults, ledger, recall, usage }));
-  registerTool(createReadTool({ defineTool, formatNode, ledger, usage }));
+  registerTool(createReadTool({ defineTool, formatNode, ledger, usage, recall }));
   registerTool(createCiteTool({ defineTool, usage }));
-  registerTool(createReviewTool({ defineTool, review }));
 
-  // 权威区按需读（2026-12-04 起常驻）：总则不再常驻注入，注入里那句「先调 memory_authority」得为真；
-  // 只读、无状态，schema 已压到最小。它是按需通道，不是维护工具。
-  registerTool(createAuthorityTool({ defineTool, manifestPath: injectPath }));
-
-  // 关系域（memory_link / memory_suggest / memory_unlink / memory_expand）在 domains/relations.mjs；
+  // 关系域（memory_link / memory_unlink）在 domains/relations.mjs；
   // tools/relations.mjs 只留 schema 与渲染。
   // 一律走 registerTool：R2 说工具只收 ctx，绕过 withHostFrame 就会拿到 exec（2026-11-15 修）。
-  for (const tool of createRelationTools({ defineTool, formatExpand, relations })) registerTool(tool);
+  for (const tool of createRelationTools({ defineTool, relations })) registerTool(tool);
 
   // 分区域已独立成 tools/area.mjs（建区/移区 + 维护工具）。
   // 维护工具默认不注册（省每轮 schema）：config.maintenance=true 时才挂上。
-  // 2026-12-04：memory_authority 不在此列——它是注入里点名的按需通道，必须常驻。
   const areaTools = createAreaTools({ defineTool, ledger, areas, write });
   if (MAINTENANCE) {
     // 名单的唯一出处是 lib/tool-face.mjs；这里按名单注册，creator 表必须与名单严格对齐。
@@ -625,7 +754,7 @@ function applyPlugin(ctx, config) {
   }
 
   registerTool(
-    createWriteTool({ defineTool, KINDS, PROVENANCES, ledger, write, usage, nearOf }),
+    createWriteTool({ defineTool, KINDS: nodeKinds(), PROVENANCES, ledger, write, usage, nearOf }),
   );
 
   registerTool(createTestTool({ defineTool, ledger, write }));
@@ -637,11 +766,36 @@ function applyPlugin(ctx, config) {
     createDiaryWriteTool({ defineTool, ledger, diary, diaryWrite }),
   );
 
+  // ps 替换宿主 pwsh 的模型入口。注册成功后由 psActivation 冒烟；冒烟走 ps 自己的
+  // runPsCommand（同一个 ctx.shell、同一编码前缀），不另起 spawnSync——那证明不了这个工具能跑。
+  registerHostTool(
+    createPsTool({
+      defineTool,
+      // 传取值函数而不是值：加载期 shell 可能还没就绪（见上面的说明）。
+      shell: shellOf,
+      // 作业注册表（ctx.jobs）同样惰性取：宿主 tools/jobs 行可能比本插件晚 ACTIVE，
+      // 加载期锁下 undefined 会让 ps 整场报「jobs 服务不可用」。取不到时工具明确拒绝执行，不退回裸前台。
+      jobs: () => hostService(ctx, "jobs"),
+      // workingDirectory 也惰性取（HS-6）。它和守卫的 resolveDir 不是同一个字段：
+      // ps 要 ensure(agent) 的「相对 workdir 解析基准」；守卫票键要 get(session) 的 committed 会话目录。
+      workingDirectory: () => hostService(ctx, "workingDirectory"),
+      // shellEnv 同样惰性取（2026-12-10）：DSH_* 环境在每次执行时现收集；apply 期服务
+      // 可能还没 ACTIVE，锁成值后 `collect` 永远不会被调到，命令侧看不出少了几个变量。
+      shellEnv: () => hostService(ctx, "shellEnv"),
+      // sandboxPolicy 也惰性取：apply 期可能还没 ACTIVE，锁值会让本场提权永远「无策略」；
+      // 取不到时非提权路径照旧用执行器默认 policy，提权则 fail-closed 报不可用。
+      sandboxPolicy: () => hostService(ctx, "sandboxPolicy"),
+      // 提权审批走 ctx.approval（它不在宿主 inject 名单里）：惰性取，拿不到时工具明确报
+      // 「无审批通道、未执行」，不静默按窄 mode 跑。
+      approval: () => hostService(ctx, "approval"),
+      onChannelFailure: (reason) => psActivation?.noteChannelFailure(reason),
+      onChannelOk: () => psActivation?.noteChannelOk(),
+    }),
+  );
+
   // 工具面唯一出处是 lib/tool-face.mjs：运行期注册集合必须正好等于名单（维护模式取全集）。
   // 反方向（tools/*.mjs 里每个名字都在名单里）由 guards 的静态断言看；这里看真的注册了什么。
-  const expected = TOOL_FACE.filter((tool) => tool.maintenance !== true || MAINTENANCE)
-    .map((tool) => tool.name)
-    .sort();
+  const expected = expectedToolNames({ maintenance: MAINTENANCE }).sort();
   const actual = [...new Set(registered)].sort();
   const missing = expected.filter((name) => !actual.includes(name));
   const extra = actual.filter((name) => !expected.includes(name));
@@ -649,6 +803,19 @@ function applyPlugin(ctx, config) {
     throw new Error(
       `工具面与注册表不一致：名单里没注册 ${missing.join("、") || "（无）"}，注册了名单外的 ${extra.join("、") || "（无）"}。`,
     );
+  }
+
+  // per-agent 限制在 apply 期就挂（不等 shell）；shell 就绪后只补一次通道检测：
+  // `ctx.inject(["shell"])` 是 cordis 的硬依赖写法（Service inspect 里 shell 的
+  // hardDependency 就是 inject:["shell"]），等提供者 fiber ACTIVE 才回调。
+  // 没有 inject 的宿主（测试夹具）直接再补一次；拿不到就由状态行报「shell 服务不可用」。
+  startPsActivation();
+  if (typeof ctx.inject === "function") {
+    ctx.inject(["shell"], (shellCtx) => {
+      void psActivation?.setShell?.(shellCtx.shell);
+    });
+  } else {
+    void psActivation?.setShell?.(shellOf());
   }
 
   // 测试读状态文本用：宿主忽略 apply 的返回值；现场由 agent/pre-step 的极短消息承载状态。

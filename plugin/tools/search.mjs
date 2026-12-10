@@ -17,23 +17,11 @@ export function createSearchTool({ defineTool, formatResults, ledger, recall, us
     description:
       "按词法检索跨会话记忆（中文按二字组切分，英文按词）。terms 用于自行扩展同义词、别名、出处名——这一步决定召回质量。只返回摘要与 id，不返回正文；需要细节再用 memory_read。",
     parameters: {
-      query: { type: "string", required: true, description: "用户问题的原始表述。" },
-      terms: {
-        type: "array",
-        items: { type: "string" },
-        description: "扩展检索词：同义词、别名、人物/作品名、可能的原文字眼。",
-      },
-      scope: {
-        type: "string",
-        description: "限定作用域，如 global 或 project:文学史。省略则不限定。",
-      },
-      area: {
-        type: "array",
-        items: { type: "string" },
-        description:
-          "要查的专项区，如 [\"文学史\"]。默认只查公共区与未分区；[\"*\"] 表示不限区。可用区见 areas.json。",
-      },
-      limit: { type: "integer", description: `返回条数，默认 ${DEFAULT_LIMIT}，上限 ${MAX_LIMIT}。` },
+      query: { type: "string", required: true, description: "用户问题的原始表述" },
+      terms: { type: "array", items: { type: "string" }, description: "扩展检索词：同义词、别名、人物/作品名、可能的原文字眼" },
+      scope: { type: "string", description: "限定作用域，如 global 或 project:文学史；省略则不限定" },
+      area: { type: "array", items: { type: "string" }, description: '要查的专项区（["*"] 不限区）。默认只查公共区与未分区' },
+      limit: { type: "integer", description: `返回条数：默认 ${DEFAULT_LIMIT}，上限 ${MAX_LIMIT}` },
     },
     output: {
       schema: { type: "object" },
