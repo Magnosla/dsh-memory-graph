@@ -4,7 +4,7 @@
 > Judgments are written down as nodes, overturned ones are superseded but kept, and unused ones sink
 > into the old pages — like marginalia in a book. Recall is lexical (Chinese bigrams, English words),
 > fully local, zero dependencies, no embeddings. Ten resident tools (nine memory tools plus a shell
-> tool), three maintenance tools, 31 test suites. MIT licensed.
+> tool), three maintenance tools, 35 test suites. MIT licensed.
 
 给 AI 智能体用的**跨会话记忆图**：不是聊天记录的向量库，而是一张「结论 + 理由 + 出处」的图。
 写下的判断留在页边，被推翻的退成注脚，用不到的，就沉在旧页里——像一部书的眉批。
@@ -132,7 +132,7 @@ config:
 
 ```powershell
 node --check plugin/index.js          # 语法
-node plugin/tests/selftest.mjs        # 全量：31 个套件、1700 余条断言
+node plugin/tests/selftest.mjs        # 全量：35 个套件、2200 余条断言
 npm test                              # 同上（在 plugin/ 下）
 node plugin/code-overview.mjs         # 代码全览
 ```
