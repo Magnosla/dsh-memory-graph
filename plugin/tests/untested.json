@@ -1,0 +1,33 @@
+{
+  "$howTo": "untested 登记（2026-12-12，§L 前置 3）：三源判据的第三源——确实没有套件 covers、也没有 spawn/read 收据的生产文件，逐条写 why。双向：登记的文件必须存在；被 covers 或 spawn/read 收走后必须删除（covers-gap --strict 会红）。仅接受风险，不阻止新增。",
+  "entries": [
+    { "file": "graph-report.mjs", "why": "人工分析报告工具；无契约断言，靠输出通读" },
+    { "file": "graph-stats.mjs", "why": "人工分析统计工具；无契约断言，靠输出通读" },
+    { "file": "immunity/snapshot.mjs", "why": "快照 CLI 胶水；由备份/重载守卫的行为间接覆盖，无套件直测" },
+    { "file": "lib/cli-params.mjs", "why": "CLI 参数表；由 release/changelog/sync-docs 的调用方断言间接覆盖" },
+    { "file": "lib/fs-kernel.mjs", "why": "node:fs 唯一进口层，不承载决定；由 text-io/atomic 的使用方间接覆盖" },
+    { "file": "lib/suite-names.mjs", "why": "套件名单数据；doc-sync 与 tests/suite-list.mjs 共用，文档 auto:suites 由它生成" },
+    { "file": "lib/turn-kind-features.mjs", "why": "训练特征；由 train-turn-kind 使用，无契约断言" },
+    { "file": "tables.mjs", "why": "金丝雀清单的写盘 CLI（self-check）；判定在 lib，CLI 是薄壳" },
+    { "file": "tools/relations.mjs", "why": "薄壳，测试走 domains/relations 的 link/unlink，本文件无直测" },
+    { "file": "tools/test.mjs", "why": "薄壳，测试走 domains/intake 的 test，本文件无直测" },
+    { "file": "tools/diary-write.mjs", "why": "薄壳，测试走 lib/diary-write 的 write，本文件无直测" },
+    { "file": "lib/define-tool.mjs", "why": "工具定义编译器；由 index.js 注册链使用，套件只验 schema 结果，本文件无直测" },
+    { "file": "lib/arch-projection.mjs", "why": "架构投影；由 arch-report CLI 使用，guards 未跑该 CLI，本文件无直测" },
+    { "file": "arch-report.mjs", "why": "根 CLI；无套件 spawn，本文件无直测" }
+  ],
+  "extern": [
+    { "file": "client.js", "why": "浏览器侧渲染入口，由宿主注入，不在 Node 运行期 import 图里（不是可执入口）" },
+    { "file": "locale/en.json", "why": "宿主 locale 数据，运行期不 import（工具文案层读）" },
+    { "file": "locale/zh.json", "why": "宿主 locale 数据，运行期不 import（工具文案层读）" },
+    { "file": "../手册.md", "why": "文档（非运行期入口）" },
+    { "file": "../协议.md", "why": "文档（非运行期入口）" },
+    { "file": "../架构.md", "why": "文档（非运行期入口）" },
+    { "file": "../评审与设计.md", "why": "文档（非运行期入口）" },
+    { "file": "../评审前置.md", "why": "文档（非运行期入口）" },
+    { "file": "../协作模式-主会话与子代理.md", "why": "文档（非运行期入口）" },
+    { "file": "../注入清单.md", "why": "文档（非运行期入口）" },
+    { "file": "../变更记录.md", "why": "文档（非运行期入口）" },
+    { "file": "../README.md", "why": "文档（非运行期入口）" }
+  ]
+}

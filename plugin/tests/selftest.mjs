@@ -1,9 +1,10 @@
 // 聚合入口：全量跑所有套件。--list 列套件；--only=<name> 只跑一套；--changed=<file> 选覆盖该文件的套件。
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { setShowOk, tally } from "./harness.mjs";
+import { check, setShowOk, tally } from "./harness.mjs";
 import { SUITES } from "./suite-list.mjs";
+import { duplicateCheckNames } from "../lib/check-names.mjs";
 import { summarizeSuites } from "../lib/verify/report.mjs";
 import { posixPath } from "../lib/guard-path.mjs";
 import { stableTreeHash } from "../lib/change-set.mjs";
@@ -53,28 +54,10 @@ validateCovers();
 // 相关变异的"期望红哪条"就静默落到后一个套件（真出过一次：重载守卫那条在 protection 与 policy 各一份）。
 // 在跑之前静态扫一遍：字面量名字重复即红。已知边界——模板拼出来的名字（含 ${）静态看不见，跳过。
 function validateCheckNames() {
-  const dir = resolve(PLUGIN, "tests", "suites");
-  const patterns = [
-    /\bcheck\(\s*"((?:[^"\\]|\\.)*)"/g,
-    /\bcheck\(\s*'((?:[^'\\]|\\.)*)'/g,
-    /\bcheck\(\s*`((?:[^`\\]|\\.)*)`/g,
-  ];
-  const seen = new Map();
-  const errors = [];
-  for (const file of readdirSync(dir).filter((name) => name.endsWith(".mjs")).sort()) {
-    const text = readFileSync(resolve(dir, file), "utf8");
-    for (const pattern of patterns) {
-      for (const match of text.matchAll(pattern)) {
-        const name = match[1];
-        if (name.includes("${")) continue;
-        const at = seen.get(name);
-        if (at !== undefined) errors.push(`断言重名「${name}」：${at} 与 ${file}`);
-        else seen.set(name, file);
-      }
-    }
-  }
-  if (errors.length > 0) {
-    console.error(`断言名校验失败：\n${errors.join("\n")}`);
+  // 2026-12-12：字面量扫描抽到 lib/check-names.mjs（gate 的 expect 名核对共用同一份，避免选跑假红）。
+  const duplicates = duplicateCheckNames(PLUGIN);
+  if (duplicates.length > 0) {
+    console.error(`断言名校验失败：\n${duplicates.map((item) => `断言重名「${item.name}」：${item.at} 与 ${item.file}`).join("\n")}`);
     process.exit(2);
   }
 }
@@ -91,6 +74,7 @@ if (args.includes("--list")) {
 
 const onlyArg = args.find((arg) => arg.startsWith("--only="));
 const changedArg = args.find((arg) => arg.startsWith("--changed="));
+const blockArg = args.find((arg) => arg.startsWith("--block="));
 // 结构化双写（2026-11-22 批 3）：文本输出不变，同一批结果另存 JSON 供 verify 归因。
 const jsonArg = args.find((arg) => arg.startsWith("--json="));
 if (onlyArg !== undefined && changedArg !== undefined) {
@@ -100,12 +84,16 @@ if (onlyArg !== undefined && changedArg !== undefined) {
 
 let selected = SUITES;
 if (onlyArg !== undefined) {
-  const only = onlyArg.slice("--only=".length);
-  selected = SUITES.filter((suite) => suite.name === only);
-  if (selected.length === 0) {
-    console.error(`未知套件：${only}（--list 看清单）`);
+  // 2026-12-12：--only 支持逗号分隔（套件选择器一次给多个），按名字集合过滤、保持出现顺序去重；
+  // 未知名一次列全，不再把 "gate,guards" 当成一个未知套件。
+  const names = [...new Set(onlyArg.slice("--only=".length).split(",").map((name) => name.trim()).filter(Boolean))];
+  const known = new Map(SUITES.map((suite) => [suite.name, suite]));
+  const unknown = names.filter((name) => !known.has(name));
+  if (unknown.length > 0) {
+    console.error(`未知套件：${unknown.join("、")}（--list 看清单）`);
     process.exit(2);
   }
+  selected = names.map((name) => known.get(name));
 } else if (changedArg !== undefined) {
   const changed = posixPath(changedArg.slice("--changed=".length));
   if (changed === "diary.mjs") {
@@ -128,6 +116,19 @@ if (onlyArg !== undefined) {
   }
 }
 
+if (blockArg !== undefined) {
+  if (onlyArg === undefined || selected.length !== 1) {
+    console.error("--block 只能与单个 --only 同用");
+    process.exit(2);
+  }
+  const blockName = blockArg.slice("--block=".length);
+  const blocks = Array.isArray(selected[0].module.blocks) ? selected[0].module.blocks : [];
+  if (!blocks.some((block) => block.name === blockName)) {
+    console.error(`未知块：${selected[0].name}/${blockName}`);
+    process.exit(2);
+  }
+}
+
 const runs = [];
 // 2026-12-07：测试期间有人改运行期文件 → 这次结果作废。以前的表现是子进程撞上临时文件消失
 // 而 CRASH，或者 mtime/文件集断言随机红——两种都读不出「是并发改动，不是代码坏」。
@@ -137,14 +138,41 @@ for (const suite of selected) {
   const beforePassed = tally.passed;
   const beforeFailure = tally.failures.length;
   let crashed = false;
+  const startedAt = Date.now();
   try {
-    await suite.module.run();
+    if (Array.isArray(suite.module.blocks) && suite.module.blocks.length > 0) {
+      const blockName = blockArg === undefined ? null : blockArg.slice("--block=".length);
+      if (blockName !== null) {
+        const block = suite.module.blocks.find((item) => item.name === blockName);
+        await block.run();
+      } else {
+        for (const block of suite.module.blocks) {
+          const beforeProduced = tally.produced.length;
+          await block.run();
+          const actual = tally.produced.slice(beforeProduced);
+          const declared = Array.isArray(block.asserts) ? block.asserts : [];
+          const same =
+            actual.length === declared.length &&
+            actual.every((name) => declared.includes(name)) &&
+            declared.every((name) => actual.includes(name));
+          const extra = actual.filter((name) => !declared.includes(name));
+          const missing = declared.filter((name) => !actual.includes(name));
+          check(
+            `块声明与实际断言一致：${suite.name}/${block.name}`,
+            same,
+            same ? "" : `实际 ${actual.length} 条 / 声明 ${declared.length} 条；实际多：${extra.slice(0, 3).join("、") || "无"}；声明多：${missing.slice(0, 3).join("、") || "无"}`,
+          );
+        }
+      }
+    } else {
+      await suite.module.run();
+    }
   } catch (error) {
     crashed = true;
     tally.failures.push(`${suite.name} 崩溃：${error?.message ?? error}`);
     console.log(`  CRASH ${error?.message ?? error}`);
   }
-  runs.push({ name: suite.name, passed: tally.passed - beforePassed, failures: tally.failures.slice(beforeFailure), crashed });
+  runs.push({ name: suite.name, passed: tally.passed - beforePassed, failures: tally.failures.slice(beforeFailure), crashed, ms: Date.now() - startedAt });
   // 2026-12-02（M-10②）：每跑完一套就落一次 JSON。进程级崩溃时 verify 至少还拿得到已跑的那部分，
   // 而不是「整批结果丢失 → exit 2」与「断言红」混成不可区分。
   if (jsonArg !== undefined) {
@@ -158,7 +186,7 @@ if (treeBefore !== treeAfter) {
     "运行期文件在测试期间被改（stableTreeHash 变了），本次结果作废——等改动停下后重跑一次";
   console.log(`\n!! ${message}`);
   tally.failures.push(message);
-  runs.push({ name: "harness", passed: 0, failures: [message], crashed: false });
+  runs.push({ name: "harness", passed: 0, failures: [message], crashed: false, ms: 0 });
 }
 
 const skippedNote = tally.skipped.length > 0 ? `，跳过 ${tally.skipped.length} 项` : "";

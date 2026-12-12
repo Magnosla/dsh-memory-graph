@@ -4,7 +4,8 @@
 //   - 只拦**命令位置**的嵌套 shell（语句首词，或 ; / 换行 / | / & 之后的首词）。
 //     参数里出现 pwsh（`Get-Process pwsh`、`Get-Content .\lib\pwsh-guard.mjs`）放行。
 //   - 删除确认只对三种形态：① -Recurse/-Force（含 -r/-f/-rf）；② 目标含通配符或 $ 变量；
-//     ③ 目标是工作目录外的绝对路径。单文件相对路径删除不拦。
+//     ③ 目标是工作目录外的绝对路径（`~` 开头的目标同此：shell 会把它展开到用户主目录）。
+//     单文件相对路径删除不拦。
 //   - eval 规则退役：旧环境（PS5.1 argv 重拼）已不存在，继续全局拦的收益不足。
 //
 // 已知盲区（不拦及理由）：生僻实现不在用户实际写法范围内，识别它们要付额外的解析成本，
@@ -85,6 +86,70 @@ function matchParen(text, open) {
   return -1;
 }
 
+/**
+ * GW-N1（2026-12-12）：从 `open`（指向 `{`）找配对的 `}`——块边界用，比 matchParen 多两条
+ * 「看不见的括号」：here-string 正文（`@{ x = @' … } … '@ }`）与 `#` 行注释
+ * （`{ # } … }` 里注释的 `}` 不是块尾）。注释判据与 lex 的注释分支同一口径。
+ * 没闭合返回 -1。
+ */
+function matchBrace(text, open) {
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "`") {
+      i += 1;
+      continue;
+    }
+    const hs = hereStringStart(text, i);
+    if (hs !== null) {
+      const end = hereStringEnd(text, hs.bodyStart, hs.quote);
+      if (end !== null) {
+        i = end.end - 1;
+        continue;
+      }
+    }
+    // 2026-12-12 补：`#` 到行尾是注释，注释里的 `}` 不是块尾（跳过整行；行尾没有换行=没闭合）。
+    if (ch === "#" && (i === 0 || /[\s;|&(){}]/.test(text[i - 1]))) {
+      const nl = text.indexOf("\n", i);
+      if (nl < 0) return -1;
+      i = nl;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === "`") {
+          i += 2;
+          continue;
+        }
+        if (text[i] === '"') break;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
 /** here-string 起始：`@'` / `@"` 后跟（可含空白与 CR 的）换行。不是返回 null。 */
 function hereStringStart(text, i) {
   if (text[i] !== "@") return null;
@@ -138,7 +203,8 @@ function hereStringSubexpressions(body) {
  * - `#` 在命令位置起到行尾是注释，不执行、也不算进语句；
  * - 单引号 here-string（`@'`）正文不透明；双引号 here-string（`@"`）正文里的 `$()`
  *   会执行，按双引号规则展开，普通正文仍不可见；
- * - `;`、换行、`|`、`&` 都切语句，因此每条语句的首词就是命令位置。
+ * - `;`、换行、`|`、`&` 都切语句，因此每条语句的首词就是命令位置；
+ * - `{ … }` 脚本块递归展开（`${var}` 除外），块内命令位置同样可见（GW-N1，2026-12-12）。
  */
 export function lex(command) {
   const text = String(command);
@@ -197,6 +263,20 @@ export function lex(command) {
           flush();
           for (const inner of lex(text.slice(i + 2, end)).statements) statements.push(inner);
           i = end;
+          continue;
+        }
+      }
+      // GW-N1（2026-12-12）：脚本块 `{ … }` 里的命令位置也要可见。`%{ … }`、`& { … }`、
+      // `if (…) { … }`、`$x = { … }` 之前整块只算一条首词为 `%{`/`{` 的语句，删除动词被
+      // 埋在参数位、守卫零提示放行。这里找配对 `}`、递归 lex 块体、把块内语句并入；
+      // `${var}` 是变量语法（前一个字符是 `$`），不当块。判定口径不变：块内语句仍只看首词。
+      // 块后紧接的 `|` / `;` / 换行照旧切句（`i` 停在 `}` 上，分隔符下一轮正常处理）。
+      if (ch === "{" && text[i - 1] !== "$") {
+        const close = matchBrace(text, i);
+        if (close > i) {
+          flush();
+          for (const inner of lex(text.slice(i + 1, close)).statements) statements.push(inner);
+          i = close;
           continue;
         }
       }
@@ -325,13 +405,19 @@ function deletionShape(statement) {
   return { recursive, force, whatIf, targets, wildcard };
 }
 
-/** 删除确认的三种形态；outside 依赖目录，目录为空时不猜。 */
+/**
+ * 删除确认的三种形态；outside 依赖目录，目录为空时不猜。
+ * `~` / `~/…` / `~\…` 由 shell 展开到用户主目录（PowerShell 的 `~` 记法），永远不在工作目录里：
+ * 它既不是相对路径、也不是 isAbsolute 认得的绝对路径，按「工作目录外」处理，不展开、不解析。
+ */
 function deletionProblems(statements, dir) {
   const out = [];
   for (const statement of statements) {
     const shape = deletionShape(statement);
     if (shape === null) continue;
-    const outside = dir !== "" && shape.targets.some((target) => isAbsolute(target) && !isUnder(dir, target));
+    const outside =
+      dir !== "" &&
+      shape.targets.some((target) => (target.startsWith("~") || isAbsolute(target)) && !isUnder(dir, target));
     if (shape.recursive || shape.force || shape.wildcard || outside) out.push(shape);
   }
   return out;

@@ -5,13 +5,14 @@
 // 不拥有：usage 的记账规则（usage-selftest）、状态行文案的其它分支（status-selftest）。
 // covers: lib/recall-gate.mjs
 
-import { check, freshRoot, makeHarness, runEach } from "../harness.mjs";
+import { check, freshRoot, runEach } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRecallGate } from "../../lib/recall-gate.mjs";
 import { createReviewRequests } from "../../organs/review-requests.mjs";
 
-export const covers = ["lib/recall-gate.mjs", "organs/review-requests.mjs"];
+export const covers = ["lib/recall-gate.mjs", "organs/review-requests.mjs", "lib/tool-face.mjs"];
 
 const exec = (sessionId) => ({ agent: { session: { id: sessionId } } });
 

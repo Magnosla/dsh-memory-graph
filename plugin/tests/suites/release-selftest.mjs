@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { bumpLocaleVersion, bumpPackageVersion, compareVersions, validVersion } from "../../lib/release.mjs";
 import { localTodayDate, validDate } from "../../lib/changelog.mjs";
 
@@ -40,16 +41,15 @@ export async function run() {
     "日期格式与日历值",
     validDate("2026-12-01") && !validDate("2026-02-30") && !validDate("2026-12-1") && !validDate("2026/12/01"),
   );
-  // 2026-12-10（E-18 / 批 5.6）：今天日期只有 lib/changelog.mjs 的 localTodayDate 一处（+08 口径）。
-  // 行为红例：UTC 17:30 = +08 次日 01:30，必须给 2026-12-11；若谁把 +8 丢掉或改成 UTC 日期，这里红。
+  // 2026-12-12（P3）：今天日期只有 lib/changelog.mjs 的 localTodayDate 一处，用**本地时区偏移**（不再是固定 +08）。
+  // 红例：同一时刻（UTC 17:30）在 TZ=UTC 下应是 2026-12-10，在 TZ=Asia/Tokyo 下是 2026-12-11；固定 +08 会两处都给 11。
   {
-    const savedNow = Date.now;
-    try {
-      Date.now = () => Date.parse("2026-12-10T17:30:00.000Z");
-      check("E-18 localTodayDate 按 +08 跨日（UTC 17:30 → 2026-12-11）", localTodayDate() === "2026-12-11", localTodayDate());
-    } finally {
-      Date.now = savedNow;
-    }
+    const script = `Date.now = () => Date.parse("2026-12-10T17:30:00.000Z"); const { localTodayDate } = await import(${JSON.stringify(pathToFileURL(join(PLUGIN, "lib/changelog.mjs")).href)}); console.log(localTodayDate());`;
+    const runWithTz = (tz) =>
+      spawnSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, TZ: tz }, encoding: "utf8" }).stdout.trim();
+    const utc = runWithTz("UTC");
+    const tokyo = runWithTz("Asia/Tokyo");
+    check("E-18 localTodayDate 用本地偏移（TZ=UTC → 2026-12-10；TZ=Asia/Tokyo → 2026-12-11）", utc === "2026-12-10" && tokyo === "2026-12-11", `${utc}/${tokyo}`);
   }
   // 参数表闭合：--date 拼错不再静默用默认日期，而是在写任何文件之前 exit 2。
   const runCli = (args) =>

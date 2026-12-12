@@ -14,6 +14,17 @@ import { dirname, join, resolve } from "node:path";
 import { PATCH_FILE, clientName, entryName, packageJsonName, packageJsonPath } from "./lib/paths.mjs";
 import { fileURLToPath } from "node:url";
 import { readJson, readText, writeText } from "./lib/text-io.mjs";
+import { enforceCli } from "./lib/cli-args.mjs";
+
+const CODE_OVERVIEW_SPEC = {
+  flags: [
+    { name: "out", type: "string" },
+    { name: "root", type: "string" },
+    { name: "dry-run", type: "boolean" },
+  ],
+  positionals: [{ name: "rest", rest: true }],
+};
+enforceCli(process.argv.slice(2), CODE_OVERVIEW_SPEC);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);

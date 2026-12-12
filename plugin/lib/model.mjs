@@ -4,6 +4,9 @@
 import { normalizeAreaName } from "./area-table.mjs";
 import { KEY_MAX } from "./limits.mjs";
 
+/** 区名/区成员 id 的控制字符判据（与 lib/area-table.mjs 的 AREA_CONTROL_RE 同款；2026-12-11 EN-25）。 */
+const AREA_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+
 /**
  * 同 key 归一化：只比「是不是同一个 key」，不改变显示。
  * 2026-12-02（W-1）：先 NFKC（全角字母/数字折成半角）、剥 \p{Cf}（零宽与方向控制符），
@@ -96,7 +99,11 @@ export function normalizeNode(node) {
       : [];
   // 2026-12-08（T5）：area 里的区名也归一——区表按 NFKC 判身份，节点这边不归一就会出现
   // 「表里有 A、节点挂着 Ａ」，检索按 A 查得到表却过滤掉节点。
-  node.area = Array.isArray(node.area) ? node.area.map((id) => normalizeAreaName(String(id))) : [];
+  // 2026-12-11（EN-25）：归一后丢弃含控制字符的成员 id——坏名不可能对应任何区定义
+  //（区名判据同 lib/area-table.mjs 的 AREA_CONTROL_RE），留着只会让悬空坏名扩散到渲染层。
+  node.area = Array.isArray(node.area)
+    ? node.area.map((id) => normalizeAreaName(String(id))).filter((id) => !AREA_CONTROL_RE.test(id))
+    : [];
   node.edges = Array.isArray(node.edges) ? node.edges : [];
   // scope 缺失会让 byKey 写进 "undefined" 槽、按 global 查不到，却在渲染里显示 global。
   // 在入口归一，让索引、检索、展示三处同源。summary 不补，保留自检的“缺必填字段”。

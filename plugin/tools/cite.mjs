@@ -7,6 +7,7 @@
 // 入选的 +cite、读过的照旧、其余 +miss。空数组＝本回合不主张（不记 miss）。
 // 只存计数，不存理由；不写任何事件。
 import { isMemoryId } from "../lib/graph-check.mjs";
+import { flat } from "../lib/format.mjs";
 
 export function createCiteTool({ defineTool, usage }) {
   return defineTool({
@@ -24,7 +25,7 @@ export function createCiteTool({ defineTool, usage }) {
           text:
             value.cited === 0
               ? `当前引用集合为空（本回合不主张任何引用）。${value.pending > 0 ? `还有 ${value.pending} 次检索未引用。` : ""}`
-              : `当前引用集合：${(value.ids ?? []).join("、")}（${value.cited} 条；回合末结算）。${value.pending > 0 ? `还有 ${value.pending} 次检索未引用。` : ""}`,
+              : `当前引用集合：${(value.ids ?? []).map(flat).join("、")}（${value.cited} 条；回合末结算）。${value.pending > 0 ? `还有 ${value.pending} 次检索未引用。` : ""}`,
         },
       ],
     },
@@ -36,7 +37,7 @@ export function createCiteTool({ defineTool, usage }) {
       // 把人引去重查而不是去改参数。
       const notIds = args.ids.filter((id) => !isMemoryId(id));
       if (notIds.length > 0) {
-        throw new Error(`memory_cite 的 ids 只能是记忆 id（m_+uuid）；这些不像：${notIds.join("、")}。`);
+        throw new Error(`memory_cite 的 ids 只能是记忆 id（m_+uuid）；这些不像：${notIds.map(flat).join("、")}。`);
       }
       return usage.cite({ sessionId: port?.sessionId, ids: args.ids });
     },

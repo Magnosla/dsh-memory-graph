@@ -1,0 +1,201 @@
+{
+  "$howTo": [
+    "return-empty 分片（2026-12-12 形状面补齐）：第四类失败路径 = catch 块尾部的空值 return（[] / {} / null / undefined / 裸 return）。口径见 tests/decl/failure-path.mjs 头注释：只有 catch 的末尾语句算「把异常改写成没有」；普通函数返回、try 里的返回、catch 里 if 分支的提前返回都不算。",
+    "semantic 判据：broken = 错误被吞且没有任何替代信号（无日志/状态位/降级标记），现场分不清「没有」与「坏了」；control = 吞掉后调用方按文档降级、或有信号（log / loadError / broken 位）、或该情况本身就是预期常态（服务未就绪、文件不存在、坏 JSON 按缺省处理）。",
+    "本分片由 H 轮探针 tmp/12.12/probe/shape-scan/probe-catch-return.mjs 的分布人工复核后登记；键取 real live 的锚点，不手拼。"
+  ],
+  "entries": {
+    "client.js::remoteApiOf#return-empty:return null;~4ad2292c": {
+      "why": "取 remote.commands 服务时抛错（服务未就绪/被守卫）→ 按「没有 remote 层」返回 null。",
+      "assertion": "返回 null；调用方退回本地行为，不抛错。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "client.js::serviceOf#return-empty:return undefined;~4fb378f2": {
+      "why": "ctx.get 自身抛错（服务未就绪/被守卫）→ 按「还没有」返回 undefined。",
+      "assertion": "返回 undefined；调用方把该服务当缺席处理。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::declErrorLines#return-empty:return [];~c7221e11": {
+      "why": "decl 引擎输出读不到 → 没有错误摘要可给，返回 []；调用方随后打印「没有错误摘要」并判红（有信号）。",
+      "assertion": "返回 []；declReportStep 打印「引擎输出读不到：没有错误摘要」，按仪器坏处理。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::surfaceHash#return-empty:return null;~4ad2292c": {
+      "why": "入口表面采样失败（import/capture 抛错）→ null，按「表面变了」保守处理。",
+      "assertion": "返回 null；execute 把 surface 当作变化，不静默当没变。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::writeFailureDigest#return-empty:return null;~4ad2292c": {
+      "why": "失败摘要写不出去 → 先把失败详情回显到控制台，再返回 null（不影响判定）。",
+      "assertion": "返回 null；控制台已打印失败详情，判定照常走。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "index.js::currentSessionOf#return-empty:return undefined;~4fb378f2": {
+      "why": "取当前发起者会话抛错 → undefined；上层 fail-closed（工作区根返回空串）。",
+      "assertion": "返回 undefined；hostWorkspaceRootOf 返回空串、状态行按无会话处理。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "index.js::hostService#return-empty:return undefined;~4fb378f2": {
+      "why": "可选宿主服务取不到/抛错 → undefined，不打断插件加载。",
+      "assertion": "返回 undefined；调用方按服务缺席降级。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "index.js::runtimeFilesSafely#return-empty:return null;~4ad2292c": {
+      "why": "运行期文件清单读不出（非 UTF-8/被占用）→ null，code-freshness 回退按目录扫，不让 import 整个失败。",
+      "assertion": "返回 null；RUNTIME_FILES 为 null，状态行按保守口径判新旧。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "index.js::startPsActivation#return-empty:return undefined;~4fb378f2": {
+      "why": "ps 激活的 currentAgent 取当前发起者抛错 → undefined（状态行按无当前 agent 处理）。",
+      "assertion": "返回 undefined；状态行不显示当前 agent，不影响限制注册。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/affected.mjs::latestBatch#return-empty:return null;~4ad2292c": {
+      "why": "backups 目录读不了 → 按「没有快照」返回 null（旧版本源码出处缺失）。",
+      "assertion": "返回 null；变异表差分按「无基准」处理，不伪造批次。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/backup.mjs::latestBatchDir#return-empty:return null;~4ad2292c": {
+      "why": "backups 目录读不了 → 按「没有批次」返回 null。",
+      "assertion": "返回 null；调用方按无基准处理。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/changelog-guard.mjs::changelogGuard#return-empty:return undefined;~4fb378f2": {
+      "why": "改文档前读不到文件 → 放行，交给工具自己报读失败（守卫不制造新故障）。",
+      "assertion": "返回 undefined（不拦）；工具的读失败会自己报错。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/gate-report.mjs::expectNameProblems#return-empty:return [];~c7221e11": {
+      "why": "变异表源文件读不到（夹具/副本）→ 没有可核的 expect 名，返回 []。",
+      "assertion": "返回 []；不报漂移，也不把「读不到」说成「表是空的」。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/gate-report.mjs::mutationFailureLines#return-empty:return [];~c7221e11": {
+      "why": "变异输出读不到 → 没有失败行可摘要，返回 []。",
+      "assertion": "返回 []；失败摘要少几行，但判定不吞。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/gate-steps.mjs::pkgFingerprintOf#return-empty:return null;~4ad2292c": {
+      "why": "package.json 文本不是合法 JSON → 运行期指纹 null，调用方按「变了」保守处理。",
+      "assertion": "返回 null；变更分级把运行期指纹当变化。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/guard-args.mjs::parseArgs#return-empty:return undefined;~4fb378f2": {
+      "why": "守卫参数是字符串但 JSON.parse 失败 → undefined，交给宿主报错，守卫不制造新故障。",
+      "assertion": "返回 undefined；守卫按无参数放行，宿主负责报参数错。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/load-state.mjs::readLoadState#return-empty:return null;~4ad2292c": {
+      "why": "load-state 缺失/坏 JSON → null，由调用方报出来，不猜。",
+      "assertion": "返回 null；状态行按「没有加载状态」显示。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/ps-activate.mjs::currentAgentSafe#return-empty:return undefined;~4fb378f2": {
+      "why": "currentAgent() 抛错 → undefined，状态行按无当前 agent 处理。",
+      "assertion": "返回 undefined；不打断状态行组装。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/ps-activate.mjs::listAgents#return-empty:return [];~c7221e11": {
+      "why": "agents.list() 抛错 → 记 subscriptionError 后返回 []（错误已留信号）。",
+      "assertion": "返回 []；subscriptionError 记下错误话术，状态行可报。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/ps-activate.mjs::readMark#return-empty:return undefined;~4fb378f2": {
+      "why": "读 agent 上的限制标记抛错（冻结/代理）→ undefined，按「没记过标记」。",
+      "assertion": "返回 undefined；下次 attach 会重新挂限制。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/recall-gate.mjs::recallGate#return-empty:return undefined;~4fb378f2": {
+      "why": "记账器官 stats() 抛错 → 放行这次调用，不能因记账坏把人锁死。",
+      "assertion": "返回 undefined（不拦）；调用照常执行。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/reload-monitor.mjs::readFailure#return-empty:return null;~4ad2292c": {
+      "why": "失败标记缺失/坏 JSON/缺 at → null，调用方按「没有失败」。",
+      "assertion": "返回 null；健康行不追加失败片段。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/set-registry.mjs::walk#return-empty:return [];~c7221e11": {
+      "why": "readdirSync 抛错（权限/占用）→ 把「读不到」当「没有文件」返回 []，没有日志——set-registry 会静默少扫目录。",
+      "assertion": "返回 []；该目录下没有任何读者被登记，调用方无法区分空目录与读失败。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "lib/state-read.mjs::readBaseline#return-empty:return null;~4ad2292c": {
+      "why": "baseline 缺失/坏 JSON/形状不对 → null，调用方按「没有 baseline」。",
+      "assertion": "返回 null；gate 按无基准处理。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/state-read.mjs::readLock#return-empty:return null;~4ad2292c": {
+      "why": "锁文件缺失/坏 JSON/缺 pid → null，调用方按「没在跑」。",
+      "assertion": "返回 null；gate 不把坏锁当活锁。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "organs/ledger.mjs::load#return-empty:return;~8beaabe2": {
+      "why": "读图失败 → 记 loadError（GRAPH_MISSING/错误码）后直接返回，工具按 fail-closed。",
+      "assertion": "返回 undefined；loadError 被置位，后续写被 requireLoaded 拒绝。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "organs/ledger.mjs::readOwner#return-empty:return null;~4ad2292c": {
+      "why": "owner 文件坏 JSON/pid 非法 → null，按「没有 owner」；写前仍有 sha 校验兜底。",
+      "assertion": "返回 null；锁认领把 owner 当缺失。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "organs/review-requests.mjs::read#return-empty:return [];~c7221e11": {
+      "why": "读请求文件失败 → 置 broken = (code !== ENOENT) 后返回 []（坏文件留信号）。",
+      "assertion": "返回 []；broken 位让状态行报坏，下次 save 前先留 .bad 副本。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "organs/review-requests.mjs::read#return-empty:return [];~c7221e11~2": {
+      "why": "解析请求文件失败 → 置 broken = true 后返回 []（坏文件留信号）。",
+      "assertion": "返回 []；broken 位让状态行报坏，save 前先留 .bad 副本。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "profile-backup.mjs::pruneEditBackups#return-empty:return null;~4ad2292c": {
+      "why": "单个备份条目的 stat 失败 → 跳过（返回 null 被 filter 掉），无日志。",
+      "assertion": "该条目不计入清理；读失败条目静默保留，调用方无法知道。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "profile-backup.mjs::pruneEditBackups#return-empty:return;~8beaabe2": {
+      "why": "列备份目录失败 → 直接 return，什么都不清理，无日志。",
+      "assertion": "函数无操作返回；旧 .bak-edit 文件继续堆积，调用方无法区分「没有备份」与「读不了目录」。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "wire/host-edge.mjs::serviceOf#return-empty:return undefined;~4fb378f2": {
+      "why": "ctx.get 抛错（服务未 ACTIVE/被守卫）→ undefined，调用方按服务缺席降级。",
+      "assertion": "返回 undefined；投影/命令/路由晚到时补注册，不整场缺失。",
+      "semantic": "control",
+      "check": "none"
+    }
+  }
+}

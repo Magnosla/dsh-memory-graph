@@ -63,9 +63,10 @@ export function checkDocs(entries) {
     });
     if (isReview) {
       // E-10（2026-12-05）：锚点按行首匹配；找不到时日期检查不能整条静默失效，要直接报。
-      const anchor = /^##\s*一、/m.exec(text);
+      // 2026-12-12：章号改成小数（0 / 1 / 1.1）后「## 一、」不再是唯一形状，两种都认。
+      const anchor = /^##\s*(?:一、|\d+[.、])/m.exec(text);
       if (anchor === null) {
-        errors.push(`${rel}：找不到「## 一、」锚点，§零 之外的日期检查无法执行`);
+        errors.push(`${rel}：找不到「## 1」或「## 一、」锚点，§零 之外的日期检查无法执行`);
       } else if (/\d{4}-\d{2}-\d{2}/.test(text.slice(anchor.index))) {
         errors.push(`${rel}：§零 之外有日期`);
       }

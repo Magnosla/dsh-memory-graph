@@ -21,6 +21,7 @@ export const FULL = {
   snapshotRows: { kind: "unknown", text: "没有快照：取不到旧版本，无法做逐行差分" },
   snapshotTable: { kind: "unknown", text: "没有快照，无法做表差分" },
   testsUnmapped: { kind: "unknown", text: "测试脚本在套件图里不可达" },
+  harnessChanged: { kind: "computed", text: "harness 变更（tests/selftest.mjs 聚合入口）：影响全部套件，按全量算" },
   codeClosure: { kind: "computed", text: "代码闭包要求全量" },
 };
 

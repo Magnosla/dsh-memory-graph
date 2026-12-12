@@ -1,5 +1,7 @@
 // 渲染：把工具返回值变成给人看的文本。纯函数，无 IO。
 // 从 index.js 抽出来（2026-11-08）：渲染改动最频繁，单独成文件后改它不必读 2000 行。
+import { ACTIVE, DEFAULT_PROVENANCE, isCompactRevision, isInferredProvenance, isRevision } from "./node-tables.mjs";
+import { defaultLinkType } from "./links.mjs";
 
 /** 折叠所有空白（2026-12-04 审计）：key/summary/note 里的换行能伪造一条结果行。
  *  2026-12-08（T3）：导出给 write / relations 的适配层共用——三处各写一遍正则会漂。 */
@@ -22,7 +24,7 @@ export function hiddenHintOf(value) {
 export function formatResults(value) {
   const results = value.results ?? [];
   if (value.empty === true) {
-    return value.hint ?? "记忆库为空：没有任何节点。先写第一条（memory_write），再谈检索。";
+    return flat(value.hint ?? "记忆库为空：没有任何节点。先写第一条（memory_write），再谈检索。");
   }
   if (results.length === 0) {
     return "没有命中。改用 terms 展开同义词或别名再试；仍然没有，就说明这条记忆还不存在——需要的话直接 memory_write。";
@@ -33,13 +35,13 @@ export function formatResults(value) {
     const key = flat(item.key);
     const summary = flat(item.summary);
     const bits = [`${index + 1}. [${flat(item.kind)}] ${key}`, `   ${summary}`];
-    const flag = item.provenance === "inferred" ? " 〔推断·未核实〕" : "";
+    const flag = isInferredProvenance(item.provenance) ? " 〔推断·未核实〕" : "";
     const testFlag = item.kind === "lesson" ? (item.tested === true ? " 〔已检验〕" : " 〔未经检验〕") : "";
-    const areaFlag = Array.isArray(item.area) && item.area.length > 0 ? ` ${item.area.map((id) => `#${id}`).join("")}` : "";
+    const areaFlag = Array.isArray(item.area) && item.area.length > 0 ? ` ${item.area.map((id) => `#${flat(id)}`).join("")}` : "";
     // 关联数只是"值得展开"的提示：没有它，图里连了什么永远看不见。
     const linkFlag = item.links > 0 ? ` 关联${item.links}` : "";
     bits.push(
-      `   id=${flat(item.id)} scope=${flat(item.scope)} rel=${Number(item.rel ?? 0).toFixed(2)} 引用${item.uses ?? 0}次${linkFlag}${flag}${testFlag}${areaFlag}`,
+      `   id=${flat(item.id)} scope=${flat(item.scope)} rel=${Number(item.rel ?? 0).toFixed(2)} 引用${flat(item.uses ?? 0)}次${linkFlag}${flag}${testFlag}${areaFlag}`,
     );
     return bits.join("\n");
   });
@@ -60,8 +62,8 @@ export function formatNode(node, incoming = [], out = null, chainInfo = {}, lega
     node.kind === "lesson" ? (node.tested === true ? " tested=yes" : " tested=no（未经检验）") : "";
   // 出口一律字符串：旧节点可能缺 id/scope/provenance/status/summary，直接插模板会显示 undefined。
   // 2026-12-05（C-10）：这些字段也过 flat——换行能伪造一行状态。
-  const provenance = flat(node.provenance ?? "inferred");
-  const status = flat(node.status ?? "active");
+  const provenance = flat(node.provenance ?? DEFAULT_PROVENANCE);
+  const status = flat(node.status ?? ACTIVE);
   const id = flat(node.id ?? "");
   const scope = flat(node.scope ?? "global");
   const summary = flat(node.summary ?? "(无摘要)");
@@ -75,10 +77,10 @@ export function formatNode(node, incoming = [], out = null, chainInfo = {}, lega
       ? out
       : (Array.isArray(node.edges) ? node.edges : [])
           // 取代链是出身，不是知识关系；回退路径也必须和正常路径一样摘掉它。
-          .filter((edge) => String(edge?.type ?? "related_to") !== "supersedes")
+          .filter((edge) => String(edge?.type ?? defaultLinkType()) !== "supersedes")
           .map((edge) => ({
             to: String(edge?.to ?? ""),
-            type: String(edge?.type ?? "related_to"),
+            type: String(edge?.type ?? defaultLinkType()),
             note: String(edge?.note ?? ""),
             dead: false,
           }));
@@ -87,18 +89,18 @@ export function formatNode(node, incoming = [], out = null, chainInfo = {}, lega
   const showKey = (value) => (value ? `「${flat(value)}」` : "");
   const edges =
     outs.length > 0
-      ? `\n出边: ${outs.map((e) => `${mark(e)}${e.type}→${showKey(e.toKey)}${e.to}${e.note ? `（${flat(e.note)}）` : ""}`).join(" · ")}`
+      ? `\n出边: ${outs.map((e) => `${mark(e)}${e.type}→${showKey(e.toKey)}${flat(e.to)}${e.note ? `（${flat(e.note)}）` : ""}`).join(" · ")}`
       : "";
   // 入边要扫全图才有，所以由调用方算好传进来；没有入边就不渲染这一行。
   const back =
     incoming.length > 0
-      ? `\n入边: ${incoming.map((e) => `${mark(e)}${showKey(e.key)}${e.from}→${e.type}${e.note ? `（${flat(e.note)}）` : ""}`).join(" · ")}`
+      ? `\n入边: ${incoming.map((e) => `${mark(e)}${showKey(e.key)}${flat(e.from)}→${e.type}${e.note ? `（${flat(e.note)}）` : ""}`).join(" · ")}`
       : "";
   // 取代链单独一行：它记的是出身（谁取代了谁），不是知识关系，不该混进出边/入边。
-  const kindLabel = (kind) => (kind === "compact" ? "（压实）" : kind === "keep" ? "（保留）" : "");
+  const kindLabel = (kind) => (isCompactRevision(kind) ? "（压实）" : isRevision(kind) ? "（保留）" : "");
   const chain = [
-    supersedesTo ? `取代→${supersedesTo}${kindLabel(supersedesKind)}` : "",
-    replacedBy ? `被 ${replacedBy} 取代${kindLabel(replacedByKind)}` : "",
+    supersedesTo ? `取代→${supersedesTo}${flat(kindLabel(supersedesKind))}` : "",
+    replacedBy ? `被 ${replacedBy} 取代${flat(kindLabel(replacedByKind))}` : "",
   ]
     .filter((part) => part.length > 0)
     .join(" · ");
@@ -113,15 +115,15 @@ export function formatExpand(value) {
   // 默认视角下「归档＝没有别的关联」：这不是信息丢失，是归档的定义。
   // deadHidden 仍由域层计数；要看得显式给 includeDead:true（那时每行标「死纤维」）。
   if (rows.length === 0) {
-    return `${flat(value.node.key) || value.node.id} 没有可展开的关联（depth=${value.depth}${value.filtered ? "，已按 types 过滤" : ""}）。`;
+    return `${flat(value.node.key) || value.node.id} 没有可展开的关联（depth=${value.depth}${flat(value.filtered ? "，已按 types 过滤" : "")}）。`;
   }
   const lines = rows.map((item, index) => {
     const note = item.note ? `（${flat(item.note)}）` : "";
     const path =
       item.dir === "in"
-        ? `${item.id} --${item.type}--> ${item.via}`
-        : `${item.via} --${item.type}--> ${item.id}`;
-    return `${index + 1}. [${item.kind}] ${flat(item.key)}  (id=${item.id} status=${String(item.status ?? "active")}${item.dead ? " 死纤维" : ""} hop=${item.hop})\n   ${flat(item.summary)}\n   路径: ${path}${note}`;
+        ? `${flat(item.id)} --${flat(item.type)}--> ${flat(item.via)}`
+        : `${flat(item.via)} --${flat(item.type)}--> ${flat(item.id)}`;
+    return `${index + 1}. [${item.kind}] ${flat(item.key)}  (id=${flat(item.id)} status=${flat(String(item.status ?? ACTIVE))}${item.dead ? " 死纤维" : ""} hop=${item.hop})\n   ${flat(item.summary)}\n   路径: ${path}${note}`;
   });
   const cut =
     value.truncated === true

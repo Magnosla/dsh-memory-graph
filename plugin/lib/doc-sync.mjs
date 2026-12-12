@@ -12,7 +12,8 @@
 //   plan() → { ok, missing, drift:[], uncovered:[], stale:[], text, facts }
 //     uncovered = 有源文件、file-map.json 里没有；stale = map 里有、源文件没了。
 //     （地图是数据，不在手册里重复；漏项/多余都在加载时与 --check 里报出来。）
-//     ok=false 只在"算不出来"时（缺 package.json / tools 目录、解析不到套件）——那时不动文档。
+//     ok=false 只在"算不出来"时（缺 package.json / tools 目录、解析不到套件、读不到源码/文档）——
+//     那时不动文档；读不到统一折成 ok:false（PS-N2），不向加载方或 CLI 抛栈。
 //     missing=true 表示文档不存在或没有自动区标记：这是副本里的正常情形，静默跳过。
 //   autofillPlan() → { filled:[], refreshed:[], text }：纯计算，不写盘；写由 CLI 做。
 
@@ -26,6 +27,10 @@ import { RUNTIME_DIRS } from "./layers.mjs";
 import { maintenanceNames, residentNames, toolFaceNames } from "./tool-face.mjs";
 // 工具面（名字 / 维护 / 召回门）的唯一出处是 lib/tool-face.mjs：
 // index.js 注册时断言「名单 = 注册表」，这里是文档侧的事实来源，不再扫 tools/*.mjs 分类。
+
+/** plan() 的 missing 原因之一：配置/默认的 docPath 指向的文件不存在（C21b）。
+ *  index 据此把「配置了却打错路径」变成状态行里的可见告警；缺自动区仍是另一种 missing。 */
+export const DOC_MISSING = "文件不存在";
 
 function walk(dir, prefix) {
   // 2026-12-04：副本缺某层目录时不再抛（与 change-set.mjs:17 同口径）。
@@ -102,7 +107,14 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
 
     const toolNames = [];
     for (const file of readdirSync(toolsDir).filter((n) => n.endsWith(".mjs")).sort()) {
-      const src = readText(join(toolsDir, file));
+      // PS-N2（2026-12-11）：PS-3 的同款口径第三处——非 UTF-8 / 被占用时原先裸 readText
+      // 把解码错误直接抛穿给 CLI（栈 + exit 1）。坏文件要登记成问题，不是让整条 doc-check 崩。
+      let src;
+      try {
+        src = readText(join(toolsDir, file));
+      } catch (error) {
+        return { ok: false, reason: `tools/${file} 读不到（${String(error?.message ?? error).slice(0, 160)}）` };
+      }
       const names = toolNamesInSource(src);
       if (names.length === 0) {
         // 写法变了就报出来（别静默把整个文件当没有工具）——这条检查的意义正在于双向存在性。
@@ -170,8 +182,25 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
   }
   /** 只读：算出「应该是什么」与「现在差在哪」，不写文件。 */
   function plan() {
-    if (!existsSync(docPath)) return { ok: false, missing: true, drift: [], uncovered: [], text: "", facts: null };
-    const raw = readText(docPath);
+    // 2026-12-12（C21b）：文件不存在与「缺自动区」是两种 missing——前者要能在状态行里
+    // 点名 docPath 配错（index 据此给可见告警），后者仍按副本/坏文档静默或报原因。
+    if (!existsSync(docPath)) return { ok: false, missing: true, reason: DOC_MISSING, drift: [], uncovered: [], text: "", facts: null };
+    // PS-N2（2026-12-11）：文档本体读不到（坏编码 / 被占用）原先裸抛，与上面 collectDocs 口径
+    // 相反；CLI 拿到的应是 ok:false + 可读原因，不是栈。
+    let raw;
+    try {
+      raw = readText(docPath);
+    } catch (error) {
+      return {
+        ok: false,
+        missing: false,
+        reason: `文档读不到（${String(error?.message ?? error).slice(0, 160)}）`,
+        drift: [],
+        uncovered: [],
+        text: "",
+        facts: null,
+      };
+    }
     // 行尾按原文件来：Windows 上手册是 CRLF，写回 LF 会让整份 diff 变成"全改了"。
     const eol = raw.includes("\r\n") ? "\r\n" : "\n";
     let text = raw.replace(/\r\n/g, "\n");

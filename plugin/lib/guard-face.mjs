@@ -12,6 +12,7 @@ import { createPwshGuard } from "./pwsh-guard.mjs";
 import { createPluginManagerGuard } from "./plugin-manager-guard.mjs";
 import { createReloadGuard } from "./reload-guard.mjs";
 import { createMutationGuard } from "./mutation-guard.mjs";
+import { createSelftestGuard } from "./selftest-guard.mjs";
 import { createRecallGate } from "./recall-gate.mjs";
 import { createDocsBackupGuard } from "./docs-backup.mjs";
 import { createDocGuard } from "./doc-guard.mjs";
@@ -66,6 +67,13 @@ export const GUARD_FACE = [
     create: createMutationGuard,
     needs: ["resolveDir"],
     purpose: "手跑 tests/mutate-check.mjs 先警告一次（默认走 gate）",
+  },
+  {
+    name: "selftest-guard",
+    file: "lib/selftest-guard.mjs",
+    create: createSelftestGuard,
+    needs: ["resolveDir"],
+    purpose: "手跑无参数全量 tests/selftest.mjs 先警告一次（默认走 gate）",
   },
   {
     name: "docs-backup",

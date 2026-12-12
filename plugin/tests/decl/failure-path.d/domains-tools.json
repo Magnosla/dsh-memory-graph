@@ -1,0 +1,898 @@
+{
+  "entries": {
+    "tools/write.mjs::execute#throw:throw new Error(`${flat(problems[0])} ta~5e411ea6": {
+      "why": "tags 元素是写入的一行字段：换行/制表/NUL 会把一格标签拆成两行 → 落盘前拒绝",
+      "assertion": "tags 第 2 个元素含换行被拒，点名 tags[2] 并带省略出路（write 套件 testOneLineGates）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(\"memory_write 的 key 不能只由~704d7b8c": {
+      "why": "key 只由空白/标点组成 → 拒绝写入",
+      "assertion": "纯标点 key 被拒",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(\"memory_write 需要非空的 key。~676a5cc0": {
+      "why": "key 不是非空字符串 → 拒绝写入",
+      "assertion": "未写盘；报错 memory_write 需要非空的 key。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(\"memory_write 需要非空的 summ~d08247d7": {
+      "why": "summary 不是非空字符串 → 拒绝写入",
+      "assertion": "未写盘；报错 memory_write 需要非空的 summary。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(\"revision 只能和 supersedes~ebae4e5c": {
+      "why": "给了 revision 却没给 supersedes → 拒绝写入",
+      "assertion": "未写盘；报错 revision 只能和 supersedes 一起用。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(`memory_write 的 revision~b3724d5a": {
+      "why": "revision 不在 compact|keep → 拒绝写入",
+      "assertion": "未写盘；报错列出 compact | keep 并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(`memory_write 的 summary ~737c7928": {
+      "why": "summary 超过 SUMMARY_MAX（120）字 → 拒绝写入",
+      "assertion": "summary 超过 120 字被拒",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(`新 key「${key}」上已有活节点：改名会~b7152ca6": {
+      "why": "改名目标 key 已有活节点 → 拒绝写入",
+      "assertion": "未写盘；报错新 key 上已有活节点，改名会撞出双 active。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(~5233f2aa": {
+      "why": "args.kind 缺失或不在 nodeKinds() → 拒绝写入",
+      "assertion": "缺 kind 抛错（fail-closed）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(~5233f2aa~2": {
+      "why": "provenance 不在 PROVENANCES → 拒绝写入",
+      "assertion": "未写盘；报错点明 provenance 必须是枚举之一，并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(~5233f2aa~3": {
+      "why": "body 能解析成 JSON/JSONL → 拒绝写入",
+      "assertion": "未写盘；报错 body 只写散文，结构化数据存文件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(~5233f2aa~4": {
+      "why": "weight 不是 0–1 的数 → 拒绝写入",
+      "assertion": "非数字/越界 weight 一律拒绝（不静默夹取）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(~5233f2aa~5": {
+      "why": "supersedes 指向的 id 不存在 → 拒绝写入",
+      "assertion": "悬空 supersedes 被拒（fail-closed）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(~5233f2aa~6": {
+      "why": "supersedes 指向的节点非 active → 拒绝写入",
+      "assertion": "未写盘；报错给出当前 status，并按 superseded/archived 说明下一步。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(~5233f2aa~7": {
+      "why": "supersedes 目标与本次 scope 不同 → 拒绝写入",
+      "assertion": "跨 scope 的 supersedes 被拒",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::apply#throw:throw new Error(~5233f2aa~8": {
+      "why": "supersedes 的 key 与本次 key 不同（改名）→ 首拒",
+      "assertion": "supersedes 的 key 不同被拒",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::looksLikeJson#return-false:if (lines.length === 0) return false;~87300325": {
+      "why": "非失败：围栏内去掉空行后无内容，按不解析处理",
+      "assertion": "looksLikeJson 返回 false；纯围栏/空白 body 放行。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "domains/intake.mjs::looksLikeJson#return-false:if (raw === \"\") return false;~3f5941be": {
+      "why": "非失败：空串按「不是 JSON」放行，body 走散文路径",
+      "assertion": "looksLikeJson 返回 false；空 body 不被 JSON 闸拦。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "domains/intake.mjs::looksLikeJson#return-false:return false;~dabbdf16": {
+      "why": "非失败：逐行试 JSONL 全失败，按散文放行",
+      "assertion": "looksLikeJson 返回 false；正文按散文写入。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "domains/intake.mjs::retitle#throw:throw new Error(`memory_retitle 的 id 必须是~4f89a7bb": {
+      "why": "memory_retitle 的 id 不是字符串 → 拒绝改名",
+      "assertion": "未写盘；报错 memory_retitle 的 id 必须是字符串并回显收到的值（缺参仍走下面的「需要 id」）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::retitle#throw:if (id.length === 0) throw new Error(\"me~61109cf0": {
+      "why": "memory_retitle 的 id 为空 → 拒绝改名",
+      "assertion": "未写盘；报错 memory_retitle 需要 id。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::retitle#throw:if (key.length === 0) throw new Error(\"m~e07399a1": {
+      "why": "memory_retitle 的 key 去空白为空 → 拒绝改名",
+      "assertion": "未写盘；报错 memory_retitle 需要非空的 key。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::retitle#throw:if (node === undefined) throw new Error(~93e0dd87": {
+      "why": "memory_retitle 找不到 id → 拒绝改名",
+      "assertion": "未写盘；报错找不到 id=…，并指引用 memory_search。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::test#throw:if (id === \"\") throw new Error(\"memory_t~ff714165": {
+      "why": "memory_test 的 id 去空白为空 → 拒绝检验",
+      "assertion": "未写盘；报错需要 id，并指引用 memory_search 取准确 id。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::test#throw:throw new Error(\"memory_test 需要 note：写你拿~9999eb28": {
+      "why": "note 去空白为空 → 拒绝检验",
+      "assertion": "没有 note 的检验被拒（没有反例不算检验）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::test#throw:throw new Error(`${id} 已经是 ${node.status~7bab64e0": {
+      "why": "节点已归档/被取代还检验 → 拒绝",
+      "assertion": "未写盘；报错 id 已是 archived/superseded，不再检验。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::test#throw:throw new Error(`memory_test 只检验 lesson；~a9443b5b": {
+      "why": "memory_test 的节点 kind 不是 lesson → 拒绝检验",
+      "assertion": "memory_test 只作用于 lesson",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/intake.mjs::test#throw:throw new Error(`memory_test 找不到 id=${id~79440428": {
+      "why": "memory_test 找不到 id → 拒绝检验",
+      "assertion": "未写盘；报错找不到 id=…。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::test#throw:throw new Error(`memory_test 的 id 必须是字符串~0f414da2": {
+      "why": "memory_test 的 id 不是字符串 → 拒绝检验",
+      "assertion": "未写盘；报错 id 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/intake.mjs::test#throw:throw new Error(`verdict 只能是 held / brok~04abb2cb": {
+      "why": "verdict 不在 held/broken/merged/retired → 拒绝",
+      "assertion": "未写盘；报错列出四个合法值并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:if (!table.byId.has(id)) throw new Error~17f81a7d": {
+      "why": "memory_area remove 的区不存在 → 拒绝",
+      "assertion": "不写盘；报错没有这个区：…。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:if (def === undefined) throw new Error(`~0a3d8584": {
+      "why": "memory_area update 的区不存在 → 拒绝",
+      "assertion": "不写盘；报错没有这个区：…。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:if (id === \"\") throw new Error(\"memory_r~a329d947": {
+      "why": "memory_restore 的 id 去空白为空 → 拒绝",
+      "assertion": "不写盘；报错需要 id，并指引用 memory_search。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:if (id === \"\") throw new Error(\"memory_s~ac7f22cd": {
+      "why": "memory_set_area 的 id 去空白为空 → 拒绝",
+      "assertion": "不写盘；报错需要 id，并指引用 memory_search。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(\"memory_area update 需要至少~0d4b360d": {
+      "why": "memory_area update 没给 recallable/desc → 拒绝",
+      "assertion": "不写盘；报错 update 需要至少一项。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(\"memory_retitle 需要非空的 id~0adfb9ef": {
+      "why": "memory_retitle 的 id 为空 → 拒绝改名",
+      "assertion": "不写盘；报错 memory_retitle 需要非空的 id。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(\"memory_retitle 需要非空的 ke~fa584102": {
+      "why": "memory_retitle 的 key 为空 → 拒绝改名",
+      "assertion": "不写盘；报错 memory_retitle 需要非空的 key。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`memory_area 的 remove 参数~19334882": {
+      "why": "旧 remove 参数还在 → 拒绝（防静默当建区）",
+      "assertion": "不写盘；报错 remove 已取消，改用 action:\"remove\"（值从 areaActions() 取，运行时文案不变）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`${id} 是区定义节点，不是记忆：区不挂区，~d01ae2fe": {
+      "why": "memory_set_area 目标是区定义节点 → 拒绝",
+      "assertion": "不写盘；报错区不挂区，改定义用 memory_area。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`${id} 是区定义节点，不是记忆：要恢复被移~b09ab01b": {
+      "why": "memory_restore 目标是区定义节点 → 拒绝",
+      "assertion": "不写盘；报错提示用 memory_area create 恢复区（动作值从 areaActions() 取，运行时文案不变）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`memory_area 的 recallabl~2becd0bd": {
+      "why": "memory_area 的 recallable 不是布尔 → 拒绝",
+      "assertion": "不写盘；报错 recallable 必须是布尔并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`memory_restore 的 id 必须是~cdb696f0": {
+      "why": "memory_restore 的 id 不是字符串 → 拒绝",
+      "assertion": "不写盘；报错 id 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`memory_set_area 的 area ~847c449f": {
+      "why": "memory_set_area 的 area 不是字符串数组 → 拒绝",
+      "assertion": "不写盘；报错 area 必须是字符串数组并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`memory_set_area 的 id 必须~46e743cf": {
+      "why": "memory_set_area 的 id 不是字符串 → 拒绝",
+      "assertion": "不写盘；报错 id 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`没有这个 id：${id}`);~575da5ec": {
+      "why": "memory_restore 找不到 id → 拒绝",
+      "assertion": "不写盘；报错没有这个 id：…。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`没有这个 id：${id}`);~575da5ec~2": {
+      "why": "memory_set_area 找不到 id → 拒绝",
+      "assertion": "不写盘；报错没有这个 id：…。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(~5233f2aa": {
+      "why": "memory_restore 目标不是 archived → 拒绝",
+      "assertion": "不写盘；报错当前 status，superseded 说明不能还原。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(~5233f2aa~2": {
+      "why": "restore 后会同 scope 同 key 双 active → 拒绝",
+      "assertion": "未写盘（未 append 还原 ops）；报错已有活节点 id/key/status。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(~5233f2aa~3": {
+      "why": "memory_area 的 action 不是 create/update/remove → 拒绝",
+      "assertion": "不写盘；报错列出三个 action 与收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(~5233f2aa~4": {
+      "why": "移除批量抛错 → 整批回滚并报错",
+      "assertion": "本次未应用任何改动（整批回滚）；报错说明原因；内存回滚；盘上 sha 未校验，以 ledger.mutate 的 reload 为准。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::approvePsEscalation#throw:throw escalationNotRun(`ps：提权到 \"${reques~929800cf": {
+      "why": "审批未决就被取消 → 拒绝",
+      "assertion": "signal 未 abort 时抛 SANDBOX_ESCALATION_CANCELLED；已 abort 则先抛 AbortError（throwIfAborted 在 throw 之前）；两者都未起进程。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::approvePsEscalation#throw:throw escalationNotRun(~2f761e61": {
+      "why": "请求模式不比 standing 模式更宽 → 拒绝（不审批）",
+      "assertion": "抛 SANDBOX_ESCALATION_INVALID_ARGUMENT；不询问审批、不起进程。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::approvePsEscalation#throw:throw escalationNotRun(~2f761e61~2": {
+      "why": "宿主没有 approval 服务 → 拒绝",
+      "assertion": "抛 SANDBOX_ESCALATION_UNAVAILABLE；未起进程。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::approvePsEscalation#throw:throw escalationNotRun(~2f761e61~3": {
+      "why": "调用没有 agent 承载审批 → 拒绝",
+      "assertion": "抛 UNAVAILABLE；未起进程。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::approvePsEscalation#throw:throw escalationNotRun(~2f761e61~4": {
+      "why": "审批返回 rejected → 拒绝",
+      "assertion": "抛 SANDBOX_ESCALATION_REJECTED；命令保持拒绝、未起进程。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::approvePsEscalation#throw:throw escalationNotRun(~2f761e61~5": {
+      "why": "审批通道返回 unavailable → 拒绝",
+      "assertion": "抛 UNAVAILABLE；未起进程。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::approvePsEscalation#throw:throw escalationNotRun(~2f761e61~6": {
+      "why": "审批返回无法识别的结果 → 拒绝",
+      "assertion": "抛 UNAVAILABLE；未起进程，报错回显 outcome。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::foregroundPsResult#throw:throw new PsChannelError(\"spawn\", `ps：起进~b23c198d": {
+      "why": "前台起进程抛错 → 折成 spawn 通道错",
+      "assertion": "抛 PsChannelError(spawn)；命令未运行、无输出。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::modeRank#throw:throw escalationNotRun(~2f761e61": {
+      "why": "宿主模式不在 MODE_ORDER → modeRank 抛错",
+      "assertion": "ps：modeRank 遇未知模式抛错",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/ps-shell.mjs::resolvePsSpec#throw:throw new PsChannelError(\"spawn\", \"ps：sh~11aee65d": {
+      "why": "宿主没有 shell 执行器 → 抛通道错",
+      "assertion": "抛 PsChannelError(reason=spawn)；未执行命令。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::resolvePsSpec#throw:throw new PsChannelError(\"spawn\", `ps：解析~f05c8d1a": {
+      "why": "shell.resolve 抛错 → 折成通道错",
+      "assertion": "抛 PsChannelError(spawn) 带原因；未起进程。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::startPsExecution#throw:throw new PsChannelError(\"spawn\", `ps：起进~b23c198d": {
+      "why": "起进程抛错 → 折成 spawn 通道错",
+      "assertion": "抛 PsChannelError(spawn)；命令未运行。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::validateEscalationArgs#throw:throw escalationNotRun(\"ps：justification~a1f10cf5": {
+      "why": "justification 是空串/纯空白 → 拒绝",
+      "assertion": "抛错；未起进程，报错必须是一句非空说明。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::validateEscalationArgs#throw:throw escalationNotRun(~2f761e61": {
+      "why": "sandbox_permissions 缺 justification → 拒绝执行",
+      "assertion": "抛 PsEscalationError(INVALID_ARGUMENT)；未起进程、未执行命令。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::validateEscalationArgs#throw:throw escalationNotRun(~2f761e61~2": {
+      "why": "只给 justification 没有提权目标 → 拒绝",
+      "assertion": "抛错(INVALID_ARGUMENT)；未起进程。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-shell.mjs::validateEscalationArgs#throw:throw escalationNotRun(~2f761e61~3": {
+      "why": "NULL-1（2026-12-12）：justification 是 null/数字等非字符串 → 先判类型再判空，拒绝（旧实现 String(null)=\"null\" 会放行进审批话术）。",
+      "assertion": "抛 PsEscalationError(INVALID_ARGUMENT)；未起进程。测试：ps-selftest「NULL-1：justification: null 被类型闸拒绝」",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/ps.mjs::execute#throw:if (failure !== undefined) throw failure~12a8012b": {
+      "why": "窗口内失败且有 failure → 抛原错误",
+      "assertion": "作业记录已移除；抛原通道错误，无输出。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::execute#throw:if (stopped === undefined) throw new Err~77fa6f18": {
+      "why": "取消后执行句柄为空 → 抛错",
+      "assertion": "未执行命令；报错 ps：调用已取消，命令未启动。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::execute#throw:throw error;~8c468a57": {
+      "why": "jobsNow.start 抛其它异常 → 原样上抛",
+      "assertion": "未起进程；错误原样冒泡，作业未注册。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::execute#throw:throw error;~8c468a57~2": {
+      "why": "执行链任何错误 → 原样上抛（记录 channelReason）",
+      "assertion": "错误原样抛出；有 channelReason 时通知通道失败。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::execute#throw:throw new Error(\"ps：jobs 服务不可用，未执行命令（本工具~c4665293": {
+      "why": "jobs 服务缺失 → 抛错",
+      "assertion": "未执行命令、未起进程；报错 jobs 服务不可用。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::execute#throw:throw new Error(\"ps：调用已取消，未执行命令。\");~cd5c59c9": {
+      "why": "调用已被取消 → 抛错",
+      "assertion": "未注册作业；报错 ps：调用已取消，未执行命令。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::execute#throw:throw new PsEscalationError(~5ae7a9e1": {
+      "why": "提权但没有 sandboxPolicy/执行器 → 抛错",
+      "assertion": "抛 PsEscalationError(UNAVAILABLE)；未注册作业、未起进程。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::validateArgs#throw:throw new Error(\"ps 需要非空 command：要执行的 Po~8c962321": {
+      "why": "command 去空白为空 → 拒绝执行",
+      "assertion": "未起进程、未注册作业；报错 ps 需要非空 command。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::validateArgs#throw:throw new Error(`ps 的 run_in_background ~3a890675": {
+      "why": "run_in_background 不是布尔 → 拒绝执行",
+      "assertion": "ps：run_in_background 非布尔被拒",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/ps.mjs::validateArgs#throw:throw new Error(`ps 的 timeoutMs 必须是正整数；收~0cb177b6": {
+      "why": "timeoutMs 不是正整数 → 拒绝执行",
+      "assertion": "未执行；报错 timeoutMs 必须是正整数并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::validateArgs#throw:throw new Error(`ps 的 workdir 必须是字符串；收到 ~5b3bcd10": {
+      "why": "workdir 不是字符串 → 拒绝执行",
+      "assertion": "未执行；报错 workdir 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-activate.mjs::attach#return-false:if (agent === null || typeof agent !== \"~30deeb7e": {
+      "why": "attach 的 agent 不是对象 → 跳过",
+      "assertion": "返回 false；不加限制、不写 entries。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-activate.mjs::attach#return-false:if (id === \"\") return false;~54062010": {
+      "why": "agent id 归一后为空 → 跳过",
+      "assertion": "返回 false；entries 无该 id。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-activate.mjs::attach#return-false:return false;~dabbdf16": {
+      "why": "agents 服务不可用 → 记 failed",
+      "assertion": "返回 false；entries 记 failed「agents 服务不可用」，状态行说明。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-activate.mjs::attach#return-false:return false;~dabbdf16~2": {
+      "why": "tools.restrict 不可用 → 记 failed",
+      "assertion": "返回 false；entries 记 failed「tools.restrict 不可用」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-activate.mjs::attach#return-false:return false;~dabbdf16~3": {
+      "why": "restrict 调用抛错 → 记 failed",
+      "assertion": "返回 false；entries 记 failed 原因，标记未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-activate.mjs::attach#throw:if (typeof dispose !== \"function\") throw~569c72e9": {
+      "why": "restrict 返回的不是函数 → 抛错",
+      "assertion": "抛错被 attach catch；entries 记 failed(原因)，限制未挂。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/ps-activate.mjs::writeMark#return-false:return false;~dabbdf16": {
+      "why": "agent 上写限制标记失败 → 返回 false",
+      "assertion": "返回 false；限制已挂但标记未记，日志说明重载后可能重复注册。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/search.mjs::execute#throw:throw new Error(\"memory_search 的 query 必~c3f9eece": {
+      "why": "query 不是非空字符串 → 拒绝检索",
+      "assertion": "不检索、不记召回；报错 memory_search 的 query 必填。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/search.mjs::execute#throw:throw new Error(`memory_search 的 limit 不~5bad88c3": {
+      "why": "limit 超过 MAX_LIMIT → 拒绝检索",
+      "assertion": "不检索；报错 limit 不能超过上限并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/search.mjs::execute#throw:throw new Error(`memory_search 的 limit 必~60fbaa22": {
+      "why": "limit 不是不小于 1 的整数 → 拒绝检索",
+      "assertion": "limit 非数字给明确错误",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/search.mjs::execute#throw:throw new Error(`memory_search 的 terms 必~57e5a161": {
+      "why": "terms 不是字符串数组 → 拒绝检索",
+      "assertion": "terms 传非数组给明确错误",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/search.mjs::execute#throw:throw new Error(~5233f2aa": {
+      "why": "area 不是字符串数组 → 拒绝检索",
+      "assertion": "不检索；报错 area 必须是字符串数组并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/search.mjs::execute#throw:throw new Error(~5233f2aa~2": {
+      "why": "scope 不是字符串 → 拒绝检索",
+      "assertion": "scope 传非字符串给明确错误",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/write.mjs::execute#throw:throw new Error(`memory_write 的 tags 必须是~ad6091f6": {
+      "why": "tags 不是字符串数组 → 拒绝写入",
+      "assertion": "tags 传字符串给明确错误，不崩",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/write.mjs::execute#throw:throw new Error(~5233f2aa": {
+      "why": "scope 不是字符串 → 拒绝写入",
+      "assertion": "未写盘；报错 scope 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/write.mjs::execute#throw:throw new Error(~5233f2aa~2": {
+      "why": "area 不是字符串数组 → 拒绝写入",
+      "assertion": "未写盘；报错 area 必须是字符串数组，空数组表示不分区。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/write.mjs::execute#throw:throw new Error(~5233f2aa~3": {
+      "why": "body 不是字符串（对象/JSON）→ 拒绝写入",
+      "assertion": "未写盘；报错 body 必须是字符串，结构化数据存文件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/write.mjs::execute#throw:throw new Error(\"memory_write 的 body 不能是~7e9b11e3": {
+      "why": "body 是空串（或纯空白）→ 拒绝写入",
+      "assertion": "未写盘；报错 body 不能是空串，不想写正文就省略该字段。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/write.mjs::execute#throw:throw new Error(\"memory_write 的 scope 不能~d01bf74e": {
+      "why": "scope 是空串（或纯空白）→ 拒绝写入，不再折成 global",
+      "assertion": "未写盘；报错 scope 不能是空串，想用默认 global 就省略该字段。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/write.mjs::execute#throw:throw new Error(\"memory_write 的 tags 不能是~6307dd64": {
+      "why": "tags 是空数组 → 拒绝写入",
+      "assertion": "未写盘；报错 tags 不能是空数组，不想用就省略该字段。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/write.mjs::execute#throw:throw new Error(~5233f2aa~4": {
+      "why": "supersedes 非字符串或空串 → 拒绝写入（不再报成查无此 id）",
+      "assertion": "未写盘；报错 supersedes 必须是字符串 id 并回显收到的值，可选参数不想用就省略该字段。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/read.mjs::execute#throw:if (id === \"\") throw new Error(\"memory_r~d1f8c317": {
+      "why": "id 去空白为空 → 拒绝读取",
+      "assertion": "不读、不记 touch；报错 memory_read 需要 id。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/read.mjs::execute#throw:throw new Error(`memory_read 的 id 必须是字符串~df7a3163": {
+      "why": "id 不是字符串 → 拒绝读取",
+      "assertion": "不读、不记 usage.touch；报错 id 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/read.mjs::execute#throw:throw new Error(`memory_read 的 includeBo~38877e27": {
+      "why": "includeBody 不是布尔 → 拒绝读取",
+      "assertion": "不读、不记 touch；报错 includeBody 必须是布尔并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/cite.mjs::execute#throw:throw new Error(`memory_cite 的 ids 必须是字符~57e48c52": {
+      "why": "ids 不是字符串数组 → 拒绝申报",
+      "assertion": "不记账、不出口执；报错 ids 必须是字符串数组并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/test.mjs::execute#throw:throw new Error(`memory_test 的 id 必须是字符串~0f414da2": {
+      "why": "memory_test 的 id 不是字符串 → 拒绝检验",
+      "assertion": "id 传非字符串给明确错误",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/test.mjs::execute#throw:throw new Error(`memory_test 的 note 必须是字~4f925c3f": {
+      "why": "memory_test 的 note 不是字符串 → 拒绝检验",
+      "assertion": "note 传对象给明确错误",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/diary-write.mjs::execute#throw:if (body.trim().length === 0) throw new ~8c183d50": {
+      "why": "body 去空白为空 → 拒绝写日记",
+      "assertion": "未写文件；报错 diary_write 需要 body（完整正文）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/diary-write.mjs::execute#throw:if (hook.length === 0) throw new Error(\"~c91ccf83": {
+      "why": "hook 去空白为空 → 拒绝写日记",
+      "assertion": "未写文件；报错 diary_write 需要 hook（一句话）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/diary-write.mjs::execute#throw:throw new Error(`diary_write 的 body 必须是字~323dac91": {
+      "why": "body 不是字符串 → 拒绝写日记",
+      "assertion": "未写文件；报错 body 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/diary-write.mjs::execute#throw:throw new Error(`diary_write 的 hook 必须是字~cf5922b1": {
+      "why": "hook 不是字符串 → 拒绝写日记",
+      "assertion": "未写文件、不记条目；报错 hook 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/area-table.mjs::asList#throw:throw new Error(`projectAreaTable：${name~c9845663": {
+      "why": "projectAreaTable 的初始值不可迭代 → 拒绝投影",
+      "assertion": "抛出；不产出区表，报错必须是数组或可迭代集合。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/area-table.mjs::checkAreaDesc#throw:throw new Error(`${where}不能含控制字符（换行、制表符、~3c500921": {
+      "why": "desc 含控制字符 → 拒绝",
+      "assertion": "抛出；desc 未写，报错点明不能含控制字符。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/area-table.mjs::checkAreaDesc#throw:throw new Error(`${where}太长：上限 ${AREA_NA~c6af0b2b": {
+      "why": "desc 超过 AREA_NAME_MAX 字 → 拒绝",
+      "assertion": "抛出；desc 未写，报错给上限与实收长度。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/area-table.mjs::checkAreaDesc#throw:throw new Error(`${where}必须是字符串；收到 ${JSO~4baa2d1e": {
+      "why": "desc 不是字符串 → 拒绝",
+      "assertion": "抛出；区定义未写，报错必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/area-table.mjs::checkAreaName#throw:if (name === \"\") throw new Error(`${wher~27c2fa39": {
+      "why": "区名归一后为空 → 拒绝",
+      "assertion": "抛出；不建区，报错不能为空。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/area-table.mjs::checkAreaName#throw:if (raw === undefined) throw new Error(`~0a70a6a9": {
+      "why": "区名是 undefined → 拒绝",
+      "assertion": "抛出；调用方不落图，报错不能为空。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/area-table.mjs::checkAreaName#throw:throw new Error(`${where}不能含控制字符（换行、制表符、~23782dcd": {
+      "why": "区名含控制字符（换行/制表/NUL）→ 拒绝",
+      "assertion": "区名含控制字符被拒",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/area-table.mjs::checkAreaName#throw:throw new Error(`${where}太长：上限 ${AREA_NA~c6af0b2b": {
+      "why": "区名超过 AREA_NAME_MAX（40）字 → 拒绝",
+      "assertion": "超长区名被拒且不回显整串",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/area-table.mjs::checkAreaName#throw:throw new Error(`${where}必须是字符串；收到 ${JSO~4baa2d1e": {
+      "why": "区名不是字符串 → 拒绝，不再 String() 折叠",
+      "assertion": "抛出；不建区，报错必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::link#throw:throw new Error(\"缺少 from 参数；收到 undefined~fef6b9de": {
+      "why": "link 的 from 缺失 → 拒绝建边",
+      "assertion": "不写盘、不加载图；报错缺少 from 参数，收到 undefined。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::link#throw:throw new Error(`from 必须是字符串；收到 ${JSON.s~886a59ad": {
+      "why": "link 的 from 不是字符串（不先被 String() 折叠成查无此条） → 拒绝建边",
+      "assertion": "不写盘；报错 from 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::link#throw:throw new Error(\"缺少 type 参数；收到 undefined~94fdda17": {
+      "why": "link 的 type 缺失 → 拒绝建边",
+      "assertion": "不写盘；报错缺少 type 参数，收到 undefined。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::link#throw:throw new Error(`type 必须是字符串；收到 ${JSON.s~3ed34556": {
+      "why": "link 的 type 不是字符串 → 拒绝建边",
+      "assertion": "不写盘；报错 type 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::link#throw:if (fromNode === undefined) throw new Er~5841f225": {
+      "why": "from 不存在于图 → 拒绝建边",
+      "assertion": "不写盘；报错 from 不存在：(空)或收到的 id。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::link#throw:if (list.length === 0) throw new Error(\"~4aafb7ef": {
+      "why": "targets 是空数组 → 拒绝建边",
+      "assertion": "不写盘；报错 targets 至少给一个 id。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::link#throw:throw new Error(\"targets 里每一项都必须是字符串 id。~f29103f6": {
+      "why": "targets 里有非字符串项 → 拒绝建边",
+      "assertion": "targets 元素非字符串给明确错误",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/relations.mjs::link#throw:throw new Error(`${from} 当前不是 active（${f~c8fdaf92": {
+      "why": "from 节点不是 active → 拒绝建边",
+      "assertion": "不写盘；报错 from 当前不是 active 并给出原因。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::link#throw:throw new Error(`targets 必须是字符串数组；收到 ${J~59b1ad55": {
+      "why": "targets 不是数组 → 拒绝建边",
+      "assertion": "targets 传非数组给明确类型错误",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/relations.mjs::link#throw:throw new Error(~5233f2aa": {
+      "why": "type 不是手工关系类型（如 supersedes）→ 拒绝建边",
+      "assertion": "link 造不出取代边",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/relations.mjs::unlink#throw:throw new Error(\"缺少 from 参数；收到 undefined~fef6b9de": {
+      "why": "unlink 的 from 缺失 → 拒绝删边",
+      "assertion": "不写盘、不加载图；报错缺少 from 参数，收到 undefined。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::unlink#throw:throw new Error(`from 必须是字符串；收到 ${JSON.s~886a59ad": {
+      "why": "unlink 的 from 不是字符串（不让 String() 折成空串/字面 id 后报「本来就没有这条关系」） → 拒绝删边",
+      "assertion": "不写盘；报错 from 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::unlink#throw:throw new Error(\"缺少 to 参数；收到 undefined。\"~14468b31": {
+      "why": "unlink 的 to 缺失 → 拒绝删边",
+      "assertion": "不写盘；报错缺少 to 参数，收到 undefined。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::unlink#throw:throw new Error(`to 必须是字符串；收到 ${JSON.str~a03a0a68": {
+      "why": "unlink 的 to 不是字符串 → 拒绝删边",
+      "assertion": "不写盘；报错 to 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::unlink#throw:throw new Error(\"缺少 type 参数；收到 undefined~94fdda17": {
+      "why": "unlink 的 type 缺失 → 拒绝删边",
+      "assertion": "不写盘；报错缺少 type 参数，收到 undefined。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::unlink#throw:throw new Error(`type 必须是字符串；收到 ${JSON.s~3ed34556": {
+      "why": "unlink 的 type 不是字符串 → 拒绝删边",
+      "assertion": "不写盘；报错 type 必须是字符串并回显收到的值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::unlink#throw:throw new Error(`from 不存在：${from || \"(空)~cc597ac6": {
+      "why": "unlink 的 from 不存在 → 拒绝删边",
+      "assertion": "不写盘；报错 from 不存在：(空)或收到的 id。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/relations.mjs::unlink#throw:throw new Error(`未知的关系类型：${type || \"(空)\"~8d76f5a6": {
+      "why": "unlink 的 type 不是手工关系类型 → 拒绝删边",
+      "assertion": "不写盘；报错未知关系类型并列出可用类型。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/recall.mjs::search#throw:throw new Error(~5233f2aa": {
+      "why": "area 里有未定义的区名 → 拒绝检索",
+      "assertion": "不检索、不写盘；报错列出未知区与可用区（或「还没有区定义」）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/backup.mjs::sameTree#return-false:if (ka.length !== kb.length) return fals~f6317a7f": {
+      "why": "两棵树文件集合条数不同 → sameTree 返回 false",
+      "assertion": "返回 false；调用方按树不同处理（不跳过快照/报批次不同）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/backup.mjs::sameTree#return-false:if (ka[i] !== kb[i] || a[ka[i]] !== b[kb~6f57104b": {
+      "why": "同名文件内容哈希不同 → sameTree 返回 false",
+      "assertion": "返回 false；快照不判同树，改名守卫报批次已存在但树不同。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/backup.mjs::snapshot#throw:throw new Error(`快照改名失败：${error?.code ??~35fc07d6": {
+      "why": "renameSync 失败 → 抛错",
+      "assertion": "临时 .tmp-* 目录保留（不会被当批次），报错给错误码与临时路径。",
+      "semantic": "broken",
+      "check": "text-template"
+    },
+    "lib/backup.mjs::snapshot#throw:throw new Error(~5233f2aa": {
+      "why": "同名批次目录已存在 → 抛错（不覆盖）",
+      "assertion": "不覆盖旧批次；同树报「同树、视为已备份」，不同树报「没有这次备份，等一秒重跑」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/backup.mjs::snapshot#throw:throw new Error(~5233f2aa~2": {
+      "why": "拷贝后对账有文件与源不一致 → 抛错",
+      "assertion": "临时目录已删；不产生半截批次，报错给不一致数与前三个文件；临时目录已尝试删除；rm 失败时可能仍在。",
+      "semantic": "broken",
+      "check": "text-template"
+    },
+    "lib/backup-guard.mjs::backupGuard#throw:if (typeof snapshotFn !== \"function\") th~c9b685e2": {
+      "why": "守卫没注入 snapshotFn → 抛错被 catch",
+      "assertion": "返回「改插件前自动快照失败：…本次未写入。」；编辑被拒、盘上未变。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/backup-guard.mjs::createBackupGuard#throw:throw new Error(~5233f2aa": {
+      "why": "组合根没注入 workspaceRoot → 构造期抛错",
+      "assertion": "守卫构造失败（不退回三层推断）；未拍快照、未改树。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`${flat(args.id.trim())}~c9b62795": {
+      "why": "memory_retitle 目标是区定义节点 → 拒绝",
+      "assertion": "不写盘；报错区名用 memory_area 改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/area.mjs::execute#throw:throw new Error(`未知的区：${bad.map(flat).jo~857ae443": {
+      "why": "memory_set_area 的 area 里有未定义区 → 拒绝",
+      "assertion": "不写盘；报错列出未知区与可用区。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/cite.mjs::execute#throw:throw new Error(`memory_cite 的 ids 只能是记忆~cfabf1fd": {
+      "why": "ids 里有非 m_+uuid 的值 → 拒绝申报",
+      "assertion": "不记账；报错 ids 只能是记忆 id 并列出不像的项。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::execute#throw:throw new Error(`ps：jobs 服务不可用，未执行命令（${f~36e58ca6": {
+      "why": "作业注册抛 JOB_CONTROLLER_UNAVAILABLE → 转错误",
+      "assertion": "未起进程；报错 jobs 服务不可用（原因），不退回裸前台。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tools/ps.mjs::execute#throw:throw new PsChannelError(\"spawn\", `ps：起进~d99f55f6": {
+      "why": "窗口内失败但拿不到进程 → 抛通道错",
+      "assertion": "记录已移除；抛 PsChannelError(spawn)，无输出。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "domains/recall.mjs::near#throw:throw error;~8c468a57": {
+      "why": "EN-26（2026-12-12）：near 只在 ENOENT 时返回空表；其它读失败（权限/坏 JSON/ENOTDIR）抛出去，空结果与读不到分开。",
+      "assertion": "抛出原错误；调用方拿到失败而不是空候选。测试：recall-selftest「EN-26：near 的读失败（EACCES）必须抛出」",
+      "semantic": "rejected",
+      "check": "executable"
+    }
+  }
+}

@@ -24,7 +24,7 @@ import { areaNodeOf } from "./lib/area-table.mjs";
 import { isManualLinkType, isSupersedes } from "./lib/links.mjs";
 import { MEMORY_DIR, graphFilePath } from "./lib/paths.mjs";
 import { readText } from "./lib/text-io.mjs";
-import { isStatus } from "./lib/node-tables.mjs";
+import { ACTIVE, ARCHIVED, DEFAULT_REVISION, isStatus, SUPERSEDED } from "./lib/node-tables.mjs";
 
 const argv = process.argv.slice(2);
 const APPLY = argv.includes("--apply");
@@ -107,9 +107,9 @@ function apply(event) {
       if (typeof node.replaces === "string" && node.replaces.length > 0) {
         node.edges = Array.isArray(node.edges) ? node.edges : [];
         if (!node.edges.some((edge) => isSupersedes(edge) && edge?.to === node.replaces)) {
-          node.edges.push({ to: node.replaces, type: "supersedes", kind: "keep" });
+          node.edges.push({ to: node.replaces, type: "supersedes", kind: DEFAULT_REVISION });
         }
-        if (node.replacesKind === undefined) node.replacesKind = "keep";
+        if (node.replacesKind === undefined) node.replacesKind = DEFAULT_REVISION;
       }
     }
     if (node === undefined || typeof node.id !== "string" || node.id.length === 0) {
@@ -125,10 +125,10 @@ function apply(event) {
     // 否则迁移能造出「被取代者复活」或「同 key 双 active」——写端会拒，迁移不该默默接受。
     // 2026-12-04：先判冲突再动 status——旧顺序在被拒的路径上已经把 target 标成 superseded，
     // 被丢弃的事件留下副作用（节点静默退出召回）。
-    if (node.status === "active") {
+    if (node.status === ACTIVE) {
       const clash = [...nodes.values()].find(
         (other) =>
-          other.id !== node.id && other.status === "active" && keyIndex(other.scope, other.key) === keyIndex(node.scope, node.key),
+          other.id !== node.id && other.status === ACTIVE && keyIndex(other.scope, other.key) === keyIndex(node.scope, node.key),
       );
       if (clash !== undefined && node.replaces !== clash.id) {
         stat.keyConflicts += 1;
@@ -139,7 +139,7 @@ function apply(event) {
     // 统一标一遍，会把「取代之后目标又被 write / status: active 复活」的节点重新标死，静默退出召回。
     if (typeof node.replaces === "string") {
       const target = nodes.get(node.replaces);
-      if (target !== undefined && target.status === "active") target.status = "superseded";
+      if (target !== undefined && target.status === ACTIVE) target.status = SUPERSEDED;
     }
     nodes.set(node.id, node);
     stat.write += 1;
@@ -153,11 +153,11 @@ function apply(event) {
     }
     // 2026-12-05（N-5）：与写端 / 器官同口径——恢复成 active 时同 key 不能已有别的 active，
     // 否则迁移能造出「活着但没索引」的节点（写端会拒，迁移不该默默接受）。
-    if (event.status === "active") {
+    if (event.status === ACTIVE) {
       const clash = [...nodes.values()].find(
         (other) =>
           other.id !== node.id &&
-          other.status === "active" &&
+          other.status === ACTIVE &&
           keyIndex(other.scope, other.key) === keyIndex(node.scope, node.key),
       );
       if (clash !== undefined) {
@@ -236,7 +236,7 @@ function apply(event) {
     }
     node.tested = verdict === "held" || verdict === "broken";
     node.stats.tests.push({ ts: String(event.ts ?? ""), verdict, note: String(event.note ?? "") });
-    if (verdict === "broken") node.status = "archived";
+    if (verdict === "broken") node.status = ARCHIVED;
     stat.test += 1;
     return;
   }
@@ -281,7 +281,7 @@ for (const id of areaRemoved) {
     desc: "",
     recallable: false,
     ts: new Date().toISOString(),
-    status: "archived",
+    status: ARCHIVED,
   });
   nodes.set(node.id, node);
 }

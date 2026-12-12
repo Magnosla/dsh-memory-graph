@@ -8,6 +8,7 @@
 // 局限：只认「名字 + (」的直接调用（methodCalls:false 只排掉 `x.flat(` 这类方法调用）；
 // 别名 import（`{ flat as f }`）、把函数当值传、动态属性、以及「不调生产者、自己把实现重写一遍」
 // 都扫不到——这条锁挡的是「新增调用点没人看」，不是「第二个实现」（后者归 lib/contracts.mjs 的 forbid）。
+// tests/ 下的 consumers 是验证消费者：不参与生产调用点对账，但要求文件存在且真的调用生产者（声明不能空挂）。
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { check, PLUGIN } from "../harness.mjs";
@@ -69,8 +70,25 @@ function siteProblems(lock, sources) {
     const firstLine = (file) => Math.min(...hits.filter((hit) => hit.file === file).map((hit) => hit.line));
     const consumers = Array.isArray(site?.consumers) ? site.consumers : [];
     const declared = consumers.map((item) => String(item?.file ?? "")).filter((file) => file !== "");
-    for (const file of actual) if (!declared.includes(file)) added.push(`${name} ← ${file}:${firstLine(file)}`);
-    for (const file of declared) if (!actual.includes(file)) stale.push(`${name} ← ${file}`);
+    const verification = declared.filter((file) => file.startsWith("tests/"));
+    const productionDeclared = declared.filter((file) => !file.startsWith("tests/"));
+    for (const file of actual) if (!productionDeclared.includes(file)) added.push(`${name} ← ${file}:${firstLine(file)}`);
+    for (const file of productionDeclared) if (!actual.includes(file)) stale.push(`${name} ← ${file}`);
+    // 验证消费者：文件必须存在且真的调用生产者；不参与生产调用点对账（tests/ 不在判定面）。
+    for (const file of verification) {
+      let source = null;
+      try {
+        source = readFileSync(join(PLUGIN, file), "utf8");
+      } catch {
+        source = null;
+      }
+      if (source === null) {
+        stale.push(`${name} ← ${file}（验证消费者文件不存在）`);
+        continue;
+      }
+      const called = callersOf(name, [{ file, source }], { methodCalls: false }).some((hit) => hit.file === file);
+      if (!called) stale.push(`${name} ← ${file}（验证消费者没有调用生产者）`);
+    }
   }
   return { added, stale, gone };
 }

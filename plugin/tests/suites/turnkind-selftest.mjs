@@ -5,9 +5,12 @@
 // 依赖：../harness.mjs + 下面这些模块。
 // covers: organs/turnkind.mjs, lib/turn-kind.mjs, lib/confirm.mjs
 
-import { check, checkHas, freshRoot, makeHarness, runEach } from "../harness.mjs";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { check, checkHas, freshRoot, PLUGIN, runEach } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { classifyTurn, DEFAULT_RULES, kindLabel, kindOfLabel, normalizeRules } from "../../lib/turn-kind.mjs";
 import { commandUpdate, kindOf } from "../../lib/confirm.mjs";
 import { createTurnKind } from "../../organs/turn-kind.mjs";
@@ -221,7 +224,7 @@ async function testTurnKindBadRules() {
       error === null ? section : `调用抛错：${String(error?.message ?? error)}`,
       "状态：记忆图",
     );
-    checkHas("turnkind：坏规则回退内置规则", section, "本轮类型（机器）：验证型");
+    checkHas("turnkind：坏规则回退内置规则", section, "本轮类型（机器粗判）：验证型");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -246,13 +249,120 @@ async function testTurnKindMissingIds() {
     });
     const section = h.status();
     checkHas("turnkind：缺协议 id 时状态行点明回退", section, "已回退内置规则");
-    checkHas("turnkind：缺协议 id 仍按内置规则分类", section, "本轮类型（机器）：验证型");
+    checkHas("turnkind：缺协议 id 仍按内置规则分类", section, "本轮类型（机器粗判）：验证型");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-export const covers = ["organs/turn-kind.mjs", "lib/turn-kind.mjs", "lib/confirm.mjs"];
+// PS-N3（2026-12-11）：train-turn-kind 写的是插件运行期消费物（seed JSONL / candidate / model）。
+// 三处裸 writeText 的失败态是「半截 JSON 顶替正本」——消费方解析失败比没有文件更难查。
+// 为什么现有断言没抓到：没有任何套件 spawn 过 train-turn-kind.mjs；policy 套件只对
+// writeTextAtomic 注入写失败（单元面），CLI 这条链上没有反例。
+// 红例（修前实测）：注入了「写一半就 ENOSPC」后，目标文件是 24 B 半截 JSON。
+const TRAIN_FAULT_HOOK = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { basename, resolve } from "node:path";
+const dir = resolve(process.env.PS_FAULT_DIR ?? "");
+const name = process.env.PS_FAULT_NAME ?? "";
+const real = fs.writeFileSync;
+fs.writeFileSync = (file, data, ...rest) => {
+  const target = resolve(String(file));
+  const base = basename(target);
+  // 裸 writeText 写的是正本名；原子写先写「正本名.tmp-*」，两种都要命中。
+  if (name !== "" && (base === name || base.startsWith(name + ".tmp-")) && target.startsWith(dir)) {
+    real(file, String(data).slice(0, 24), ...rest);
+    const error = new Error("ENOSPC: no space left on device");
+    error.code = "ENOSPC";
+    throw error;
+  }
+  return real(file, data, ...rest);
+};
+syncBuiltinESMExports();
+`;
+
+function wholeJsonl(text) {
+  if (!text.endsWith("\n")) return false;
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .every((line) => {
+      try {
+        JSON.parse(line);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+}
+
+function wholeJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** data 根 = root，trainer 的 MEMORY_DIR 就是 root/memory（lib/paths.mjs）。 */
+function makeSeedRoot(label, rows) {
+  const root = freshRoot(label);
+  mkdirSync(join(root, "memory"), { recursive: true });
+  writeFileSync(join(root, "memory", "turn-kind-seed.md"), ["# 种子", "", ...rows, ""].join("\n"), "utf8");
+  return root;
+}
+
+function runTrainerWithFault(root, faultName) {
+  const hook = join(root, "fault-hook.mjs");
+  writeFileSync(hook, TRAIN_FAULT_HOOK, "utf8");
+  // 副本不许拿真 profile 的数据根提示；DSH_MEMORY_DATA 是显式覆盖，优先于提示。
+  const env = { ...process.env, DSH_MEMORY_DATA: root, PS_FAULT_DIR: root, PS_FAULT_NAME: faultName };
+  delete env.DSH_PROFILE_DIR;
+  return spawnSync(process.execPath, ["--import", pathToFileURL(hook).href, join(PLUGIN, "train-turn-kind.mjs")], {
+    env,
+    encoding: "utf8",
+    timeout: 120000,
+  });
+}
+
+/** 目标文件要么不存在、要么是完整 JSON；内存目录里也不许留 .tmp-*。 */
+function checkNoHalf(label, root, rel, accept) {
+  const target = join(root, "memory", rel);
+  const text = existsSync(target) ? readFileSync(target, "utf8") : null;
+  const temp = readdirSync(join(root, "memory")).filter((name) => name.includes(".tmp-"));
+  check(
+    label,
+    (text === null || accept(text)) && temp.length === 0,
+    `文件=${text === null ? "无" : `${text.length}B ${text.slice(0, 40)}`} 残留=${temp.join("、") || "无"}`,
+  );
+}
+
+async function testTrainAtomicWrites() {
+  const cases = [
+    ["seed JSONL", "turn-kind-seed.jsonl", ["| 1 | xyz | 验证型 | 验证型 | - |"], wholeJsonl],
+    ["candidate", "turn-kind-model.candidate.json", ["| 1 | xyz | 验证型 | 验证型 | - |"], wholeJson],
+    // rules 对 xyz/abc 全判 unknown（acc 0），模型 acc 1 → gate PASS，才会写 model。
+    ["model", "turn-kind-model.json", ["| 1 | xyz | 验证型 | 验证型 | - |", "| 2 | abc | 验证型 | 验证型 | - |"], wholeJson],
+  ];
+  for (const [name, file, rows, accept] of cases) {
+    const root = makeSeedRoot(`train-atomic-${name.replace(/\s+/g, "-")}`, rows);
+    try {
+      const result = runTrainerWithFault(root, file);
+      checkNoHalf(`train-turn-kind：${name} 中途 IO 失败不留半截`, root, file, accept);
+      // 不是恒过的旁证：失败必须走 atomic 的失败话术，目标名与 .tmp 都在话术里。
+      check(
+        `train-turn-kind：${name} 失败走 atomic 失败话术`,
+        String(result.stderr ?? "").includes("原文件未动"),
+        `exit=${result.status} ${String(result.stderr ?? "").trim().split("\n").slice(-2).join(" / ").slice(0, 200)}`,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}
+
+export const covers = ["organs/turn-kind.mjs", "lib/turn-kind.mjs", "lib/confirm.mjs", "train-turn-kind.mjs"];
 
 export async function run() {
   await runEach([
@@ -261,5 +371,6 @@ export async function run() {
     ["testTurnKindLog", testTurnKindLog],
     ["testTurnKindBadRules", testTurnKindBadRules],
     ["testTurnKindMissingIds", testTurnKindMissingIds],
+    ["testTrainAtomicWrites", testTrainAtomicWrites],
   ]);
 }

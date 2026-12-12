@@ -12,6 +12,7 @@
 // 纯函数、零 IO：文件由 lib/inject-read.mjs 读取后传入；数字常量来自 lib/limits.mjs。
 import { DEFAULT_BUDGET } from "./limits.mjs";
 import { posixPath } from "./guard-path.mjs";
+import { flat } from "./format.mjs";
 
 /** 缺失提示：整份注入里只有这一处生成这句话。 */
 export function missingText(label, path, reason = "") {
@@ -26,7 +27,7 @@ export function missingText(label, path, reason = "") {
     .replace(/['"]{2}/g, "")
     .replace(/[（(]\s*[)）]/g, "")
     .trim();
-  return `【${label}缺失】读不到 ${shown}${detail ? `（${detail}）` : ""}。规则不在上下文里，涉及边界时先停下确认。`;
+  return `【${flat(label)}缺失】读不到 ${shown}${flat(detail ? `（${detail}）` : "")}。规则不在上下文里，涉及边界时先停下确认。`;
 }
 
 function renderSource(source) {
@@ -68,7 +69,7 @@ export function protocolAuthority({ protocol, budget }) {
 
 export function statusStepHealth({ stats, step, health, turnKind }) {
   const parts = [];
-  if (stats) parts.push(`状态：${stats}`);
+  if (stats) parts.push(`状态：${flat(stats)}`);
   if (turnKind) parts.push(turnKind);
   if (step) parts.push(step);
   if (health) parts.push(health);

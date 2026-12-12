@@ -174,6 +174,42 @@ export function badWireImports(specs) {
   return specs.filter((s) => /(^|\/)organs\//.test(s) || /(^|\/)index(\.js)?$/.test(s));
 }
 
+/** 取源码里的 import 模块名（sanitize 后 from / import 后面的字符串仍在）。 */
+function importSpecsOf(source) {
+  const specs = [];
+  for (const hit of sanitize(String(source ?? "")).matchAll(/\bfrom\s+["']([^"']+)["']|\bimport\s+["']([^"']+)["']/g)) {
+    specs.push(hit[1] ?? hit[2]);
+  }
+  return specs;
+}
+
+/** tools/ 不得 import 聚合入口 index.js（index→tools 注册与 tools→index 取流程会成环）。entries: [{ rel, src }]。 */
+export function badIndexImports(entries) {
+  const badImports = (Array.isArray(entries) ? entries : []).flatMap(({ rel, src }) =>
+    importSpecsOf(src)
+      .filter((spec) => /(^|\/|\\)index(\.js)?$/.test(spec))
+      .map((spec) => `${rel}: ${spec}`),
+  );
+  return badImports;
+}
+
+/** 头注释「依赖：」行：只认「目标 的 名字/名字」这一段；散文、node:* 与层目录名不判。 */
+export function headerDependencyClaims(source) {
+  const match = String(source).match(/^\/\/ 依赖：(.+)$/m);
+  if (match === null) return [];
+  const claims = [];
+  for (const segment of match[1].replace(/。$/, "").split("、")) {
+    const parsed = segment.trim().match(/^(\S+) 的 (.+)$/);
+    if (parsed === null) continue;
+    const names = parsed[2]
+      .split("/")
+      .map((item) => item.trim())
+      .filter((item) => /^[A-Za-z_$][\w$]*$/.test(item));
+    if (names.length > 0) claims.push({ target: parsed[1], names });
+  }
+  return claims;
+}
+
 /** 导入白名单：只允许 node: 内置与相对路径；裸包名一律拒绝。 */
 export function isAllowedImport(spec) {
   return spec.startsWith("node:") || spec.startsWith(".");

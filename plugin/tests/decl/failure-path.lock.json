@@ -1,0 +1,6 @@
+{
+  "$howTo": [
+    "失败路径登记表（报告模式）。key 形如 <文件>::<符号>#<shape>:<head40>~<hash8>：文件是相对 plugin 树的路径；符号是最近外层命名函数（函数声明 / const 箭头 / 方法，均含 async；没有则为 <module>）；shape ∈ exit / throw / return-false（对应 process.exit( / throw / return false 三类形状）。head40 = 命中所在整行在只剥注释的源码里折叠连续空白、trim 后的前 40 字（给人看）；hash8 = 同一整行规范化文本的 SHA-256 前 8 个十六进制字符（整行不截断，用来消除 head40 前缀碰撞）。同一 (文件, 符号, shape) 里整行完全相同时，按出现顺序追加 ~2、~3（第一份不加）。key 不含行号/时间戳：插入新行不会改动已有 key；改动一行会得到新 key，compare 会按同 file::symbol#shape 前缀把旧的 no-live 与新的 no-decl 配成一条 drifted（hint 里给旧 key → 新 key），配不上的保留 no-live / no-decl 并注明（无配对）。每条登记写 why（这处失败路径为什么存在、失败时会发生什么）、assertion（走到这里，盘上/输出应是什么）、semantic（broken / rejected / control：broken=真失败路径，rejected=拒绝/校验失败，control=正常控制流）、check（executable / text-template / none：该登记的断言形态）；四者缺一或取值非法，compare 会直接抛错，不静默跳过。via 可选数组，每项必须是已登记 key（主文件 + 全部分片）且不得自指，用于标明这处失败经由哪条更深失败路径实现（例如 CLI 写失败经由 lib/atomic 的写 tmp / 备份 / rename 三阶段）。旧字段 assertionType 不许残留。登记可以拆到 tests/decl/failure-path.d/*.json 分片（文件名任意 .json，结构 { entries: {...} }，$howTo 可选）：载入时与主文件 entries 合并；同一个 key 出现在两处（主文件与分片，或两个分片）会抛错并列出 key 与两个来源，不静默覆盖；分片目录不存在或目录里没有 .json 时按空处理。多个子代理并行写登记时各写自己的分片文件，不要改主文件；主文件只留 $howTo 与需要的 entries。新增：从 node tests/decl/failure-path.mjs 的红项或 node tests/decl-engine.mjs --only=failure-path 的 no-decl 清单里取 key。删除：no-live 的登记要删掉或修正。本表只产清单、不拦截；豁免不写在这里，必须由主会话与用户讨论后处理。"
+  ],
+  "entries": {}
+}

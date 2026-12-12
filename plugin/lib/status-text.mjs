@@ -26,8 +26,9 @@
 //   reloadWarn   上次重载失败的一句话（已带标点），空串表示没有
 //   docWarn      自动区同步失败的一句话（已带标点），空串表示没事——写成功不说话
 //   patchWarn    profile patch 两个来源分叉的一句话（已带标点），空串表示一致/拿不到
-//   smoke        加载期冒烟的结果；只有「失败」出现，通过/跳过不报
+//   smoke        加载期冒烟的结构化结果 { status: "ok"|"skipped"|"failed", text }；只有 failed 进状态行
 import { pathKey } from "./guard-path.mjs";
+import { flat } from "./format.mjs";
 
 /** profile patch 的两个来源（宿主 profileContext / CLI 的 DSH_PROFILE_DIR）分叉时的告警。 */
 export function patchWarnOf(hostPatch, cliPatch) {
@@ -46,7 +47,7 @@ export function formatStatus(s) {
       ? ""
       : s.loadError === "GRAPH_MISSING"
         ? "，【记忆图文件不存在：写操作已停止，先找回 graph.json】"
-        : `，【记忆图读不到：${s.loadError}，稍后自动重试】`;
+        : `，【记忆图读不到：${flat(s.loadError)}，稍后自动重试】`;
   // 悬空区 = 节点挂着一个已不存在的区 id。数据没丢（按未分区可见），但结构上留着一条断链。
   const danglingNote = s.dangling > 0 ? `，悬空区 ${s.dangling} 条` : "";
   // 日记索引的坏行数：只报数、不施压；读失败与坏行分开报，后者会挡住写操作。
@@ -58,17 +59,18 @@ export function formatStatus(s) {
   // 宿主没注入投影服务：徽标与 /memory-turn-kind 会静默空白，状态行得报一句。
   const projectionNote = s.projectionsMissing ? "，宿主未注入投影服务，徽标不可用" : "";
   // 手册自动区由 sync-docs CLI 写；加载只校验：漂了就说，干净不吭声（沉默是正常态）。
-  const docNote = s.docWarn ?? "";
+  const docNote = flat(s.docWarn ?? "");
   // profile patch 有两个来源（宿主 profileContext / CLI 的 DSH_PROFILE_DIR）：分叉了就说。
-  const patchNote = s.patchWarn ?? "";
+  const patchNote = flat(s.patchWarn ?? "");
   // 冒烟是行为级信号，但"通过"不该每回合占一行：只有失败才进状态行。
-  const smokeNote = String(s.smoke ?? "").includes("失败") ? `，${s.smoke}` : "";
+  // 2026-12-12（B 类第 2 件）：判据是 smoke.status（结构化的 "failed"），不再匹配文案里的「失败」。
+  const smokeNote = s.smoke?.status === "failed" ? `，${flat(String(s.smoke.text ?? ""))}` : "";
   // 回顾请求文件坏了：门已放行（不锁死），但必须报出来——否则"门消失"没人知道。
   // 2026-12-02（Q-6）：这句不带句号——下面 healthLine 模板统一补「。」，否则拼出「）。。」。
   const reviewNote = s.reviewBroken === true ? "，回顾请求文件损坏（门已放行，删掉它会自愈）" : "";
   // 上次重载失败（gate / reload.mjs 留的标记）：跨会话的提醒，不是本回合状态。
-  const reloadNote = s.reloadWarn ?? "";
-  const health = [s.areaWarn, loadWarn, danglingNote, diaryNote, projectionNote, docNote, patchNote, reviewNote, reloadNote, smokeNote]
+  const reloadNote = flat(s.reloadWarn ?? "");
+  const health = [flat(s.areaWarn ?? ""), loadWarn, danglingNote, diaryNote, projectionNote, docNote, patchNote, reviewNote, reloadNote, smokeNote]
     .filter((part) => typeof part === "string" && part.length > 0)
     .join("");
   // 正常时整行省略；异常时才带节点数/区数，方便定位是"图没了"还是"结构坏了"。
@@ -78,7 +80,7 @@ export function formatStatus(s) {
   // 分类未知（info 为空）时按普通回合报——这条取舍由断言钉住（「还没查过就报」）。
   const pending = s.usage.pendingCount ?? 0;
   const recallNote = s.usage.hasTurn
-    ? `本轮召回 ${s.usage.recalled} 条 / 引用 ${s.usage.cited ?? 0} 条${pending > 0 ? `，${pending} 次检索未引用` : ""}`
+    ? `本轮召回 ${s.usage.recalled} 条 / 引用 ${flat(s.usage.cited ?? 0)} 条${pending > 0 ? `，${pending} 次检索未引用` : ""}`
     : "本轮未检索";
   const runNote = s.usage.session === 0 ? "本次运行已落盘 0 条" : `本次运行已落盘 ${s.usage.session} 条`;
   return `${healthLine}${runNote}${recallNote === "" ? "" : `；${recallNote}`}。`;

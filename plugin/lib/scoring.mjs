@@ -3,6 +3,7 @@
 
 import { coerceStats } from "./model.mjs";
 import { foldText } from "./text.mjs";
+import { isInferredProvenance } from "./node-tables.mjs";
 
 export function daysSince(iso) {
   const t = Date.parse(iso);
@@ -37,7 +38,7 @@ export function priorOf(node) {
   // 来源：推断出来的东西与用户明说的同权，是我们早该修掉的洞。
   // 取 0.90，不是 0.75：实测 0.75 让一条 rel=0.98 的推断节点输给 rel=0.87 的，
   // 那是"压过相关性"，不是"输掉势均力敌"。降权只该在相关性接近时起作用。
-  const provenanceFactor = node.provenance === "inferred" ? 0.9 : 1;
+  const provenanceFactor = isInferredProvenance(node.provenance) ? 0.9 : 1;
   // 使用信号分三档，合成一个有符号的 credit：
   //   引用（cite）  +1   —— 强正：我被它影响过，且这个声明是公开可查的
   //   读过（touch） +0.3 —— 弱正：只是看过，不等于用了

@@ -1,0 +1,291 @@
+{
+  "$howTo": [
+    "swallowed-catch 分片（2026-12-12 第五类失败路径）：catch 体非空、且函数作用域之外没有任何退出/转移（throw/return/continue/break/process.exit(/process.abort(）——「抓到后记一笔就继续」。口径见 tests/decl/failure-path.mjs 头注释。",
+    "semantic：broken = 吞掉后没有任何替代信号（现场分不清「没有」与「坏了」）；control = 有日志/错误上报/状态位/降级/exitCode 标记。",
+    "键取真实 live 的锚点（head40+hash8），不手拼；同符号同锚行的重复块用 ~2 区分。"
+  ],
+  "entries": {
+    "check-injection.mjs::budgetReport#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（check-injection.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "diary.mjs::<module>#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（diary.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "diary.mjs::<module>#swallowed-catch:} catch (error) {~7a9b78c9~2": {
+      "why": "catch 体非空且无退出/转移（diary.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::<module>#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::<module>#swallowed-catch:} catch (error) {~7a9b78c9~2": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::<module>#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::<module>#swallowed-catch:} catch {~95bc5454~2": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::<module>#swallowed-catch:} catch {~95bc5454~3": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::autoReloadNote#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::autoReloadNote#swallowed-catch:} catch (error) {~7a9b78c9~2": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::autoReloadNote#swallowed-catch:} catch (error) {~7a9b78c9~3": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::execute#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::execute#swallowed-catch:} catch (error) {~7a9b78c9~2": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::execute#swallowed-catch:} catch (error) {~7a9b78c9~3": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::execute#swallowed-catch:} catch (error) {~7a9b78c9~4": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::execute#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::execute#swallowed-catch:} catch {~95bc5454~2": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::execute#swallowed-catch:} catch {~95bc5454~3": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::execute#swallowed-catch:} catch {~95bc5454~4": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::writeFailureDigest#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::writeFailureDigest#swallowed-catch:} catch {~95bc5454~2": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "gate.mjs::writeFailureDigest#swallowed-catch:} catch {~95bc5454~3": {
+      "why": "catch 体非空且无退出/转移（gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "index.js::applyPlugin#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（index.js：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "lib/change-set.mjs::jsonInputProblems#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（lib/change-set.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "lib/doc-refs.mjs::walk#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（lib/doc-refs.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "lib/gate-report.mjs::runSelftestStep#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（lib/gate-report.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/ps-activate.mjs::checkChannel#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（lib/ps-activate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "lib/ps-activate.mjs::checkChannel#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（lib/ps-activate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "lib/ps-activate.mjs::disposeSafely#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（lib/ps-activate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/ps-activate.mjs::subscribe#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（lib/ps-activate.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "lib/recall-gate.mjs::recallGate#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（lib/recall-gate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "lib/verify/pool.mjs::pump#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（lib/verify/pool.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "lib/write-guard.mjs::writeGuard#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（lib/write-guard.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "migrate.mjs::<module>#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（migrate.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "organs/diary-write.mjs::indexFailure#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（organs/diary-write.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "organs/diary.mjs::data#swallowed-catch:} catch (err) {~e1be4fde": {
+      "why": "catch 体非空且无退出/转移（organs/diary.mjs：} catch (err) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "organs/ledger.mjs::load#swallowed-catch:} catch (bakError) {~3cabcaa5": {
+      "why": "catch 体非空且无退出/转移（organs/ledger.mjs：} catch (bakError) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "organs/ledger.mjs::load#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（organs/ledger.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "organs/ledger.mjs::notify#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（organs/ledger.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "organs/ledger.mjs::reloadFromDisk#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（organs/ledger.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "organs/turn-kind.mjs::rules#swallowed-catch:} catch (error) {~7a9b78c9": {
+      "why": "catch 体非空且无退出/转移（organs/turn-kind.mjs：} catch (error) {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "tools/ps.mjs::execute#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（tools/ps.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "tools/ps.mjs::execute#swallowed-catch:} catch {~95bc5454~2": {
+      "why": "catch 体非空且无退出/转移（tools/ps.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "tools/ps.mjs::execute#swallowed-catch:} catch {~95bc5454~3": {
+      "why": "catch 体非空且无退出/转移（tools/ps.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "tools/ps.mjs::execute#swallowed-catch:} catch {~95bc5454~4": {
+      "why": "catch 体非空且无退出/转移（tools/ps.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    },
+    "wire/host-edge.mjs::registerProjection#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（wire/host-edge.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "wire/host-edge.mjs::registerRoute#swallowed-catch:} catch {~95bc5454": {
+      "why": "catch 体非空且无退出/转移（wire/host-edge.mjs：} catch {）：抓到后继续，不返回也不抛。",
+      "assertion": "静态：该 catch 体内无 throw/return/continue/break/process.exit(/process.abort(（函数作用域内的 return 不计）。",
+      "semantic": "broken",
+      "check": "none"
+    }
+  }
+}

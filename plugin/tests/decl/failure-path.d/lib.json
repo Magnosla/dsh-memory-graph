@@ -1,0 +1,428 @@
+{
+  "entries": {
+    "immunity/snapshot.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "snapshot() 抛错 → stderr 打快照失败，退出 1（marker 未置）",
+      "assertion": "stdout 无成功行；stderr「快照失败：…」；marker 未置；旧 marker 不在本路径清理；backup 改名失败留 .tmp-*（可能残留）；退出码 1。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/backup.mjs::snapshot#throw:throw new Error(`快照改名失败：${error?.code ??~35fc07d6",
+        "lib/backup.mjs::snapshot#throw:throw new Error(~5233f2aa",
+        "lib/backup.mjs::snapshot#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "lib/atomic.mjs::readChecked#throw:throw error;~8c468a57": {
+      "why": "读文件抛非 ENOENT 错误（权限/IO）→ 不静默当空，原样抛",
+      "assertion": "调用方收到同一 error（code 保留）；不返回 text/sha，不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50": {
+      "why": "写临时文件失败（如 ENOSPC）→ 清掉半截 .tmp 并抛错，原文件不动",
+      "assertion": "tests/suites/policy-selftest.mjs check(\"原子写：写临时文件失败不动原文件（PS-5）\")：原文件未动（.tmp 清理不在该 check 内）。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa": {
+      "why": "备份 .bak 复制失败 → 清临时文件并抛错，未覆盖原文件",
+      "assertion": "原文件未动；本次 .tmp-* 已删；抛「备份失败（<bak>）：错误码；未覆盖原文件」。",
+      "semantic": "broken",
+      "check": "text-template"
+    },
+    "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2": {
+      "why": "rename 覆盖失败 → 不降级直写，清临时文件并抛错",
+      "assertion": "原文件未动；本次 .tmp-* 已删；抛「写入失败：rename <tmp> -> <path>…原文件未动」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/atomic.mjs::writeTextAtomicChecked#throw:throw error;~8c468a57": {
+      "why": "expectedSha 非字符串或空 → 判不了代际，按 STALE_FILE 拒绝覆盖",
+      "assertion": "未写盘、未备份；抛 error.code=STALE_FILE，文本含「没给代际基准 sha」「拒绝覆盖」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/atomic.mjs::writeTextAtomicChecked#throw:throw error;~8c468a57~2": {
+      "why": "两侧任一为 unreadable 哨兵 → 代际校验算不出，拒绝写",
+      "assertion": "未写盘；抛 error.code=STALE_FILE，文本含「文件读不了（unreadable）…确认没被其它进程占着」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/atomic.mjs::writeTextAtomicChecked#throw:throw error;~8c468a57~3": {
+      "why": "目标 absent 但基准不是 absent → 拒绝，避免误把新建当覆盖",
+      "assertion": "未写盘；抛 STALE_FILE，文本含「目标不存在」「要创建请显式给 absent 基准」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/atomic.mjs::writeTextAtomicChecked#throw:throw error;~8c468a57~4": {
+      "why": "读入后文件被改（sha 不等）→ 拒绝用旧内容覆盖",
+      "assertion": "未写盘、未备份；抛 STALE_FILE，文本含「文件在你读入之后变过」「重跑一次」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/change-set.mjs::needsReload#return-false:if (rule.reload === \"never\" || rule.relo~fdac4557": {
+      "why": "非失败：规则是 never/pkg → 不需要重载，返回 false",
+      "assertion": "return false；gate 不提示重载（version-only 发布不换实例）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/change-set.mjs::needsReload#throw:if (!(runtime instanceof Set)) throw new~bd22dcb4": {
+      "why": "needsReload 缺 runtime（旧目录兜底已删，2026-12-12）：调用方没传 import 闭包就是误用；抛错而不是按目录静默猜。",
+      "assertion": "抛「needsReload 需要 runtime：无 runtime 的目录兜底已删」；调用方当场失败，不会退回按目录判。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog-guard.mjs::createChangelogGuard#throw:throw new Error(\"createChangelogGuard 需要~da7d76f9": {
+      "why": "workspaceRoot 空 → 相对路径基准取不到，构造期抛错",
+      "assertion": "不返回守卫；抛「createChangelogGuard 需要 workspaceRoot…（organs/guards）」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/cli-params.mjs::parseParams#exit:process.exit(2);~08c22dba": {
+      "why": "未知/重复/缺值参数 → 打印问题与用法后 exit 2",
+      "assertion": "tests/suites/guards-selftest.mjs check(\"快照 CLI 拼错参数 exit 2（M-11）\")：退出码 2（CLI 级：仅退出码，stderr 内容不在覆盖内）。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/decl-scan.mjs::hasExitTransfer#return-false:return false;~dabbdf16": {
+      "why": "catch 体内退出检测：函数作用域之外命中 throw/return/continue/break/process.exit( 才返回 true；这里是「没有退出」的 false——普通谓词返回值，不是失败路径。",
+      "assertion": "返回 false 表示该 catch 体内（函数作用域外）没有退出/转移；调用方据此判 swallowed-catch。",
+      "semantic": "rejected",
+      "check": "none"
+    },
+    "lib/decl-scan.mjs::isSwallowedCatch#return-false:if (text.trim() === \"\") return false;~43904c7c": {
+      "why": "空 catch 体不算静默吞错——直接判 false 的守卫，不是失败路径。",
+      "assertion": "catch 体 trim 后为空时返回 false；非空才继续检查退出/转移。",
+      "semantic": "rejected",
+      "check": "none"
+    },
+    "lib/define-tool.mjs::defineTool#throw:throw new Error(`工具 ${definition.name} 的~9e470ab1": {
+      "why": "required 非布尔（如「yes」）→ 抛错，避免必填变可选",
+      "assertion": "不返回工具定义；抛「工具 <name> 的参数 <key>：required 必须是布尔，收到 …」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/doc-guard.mjs::createDocGuard#throw:throw new Error(\"createDocGuard 需要 works~6c596955": {
+      "why": "workspaceRoot 空 → 相对路径 fail-closed 无基准，构造期抛错",
+      "assertion": "不返回守卫；抛「createDocGuard 需要 workspaceRoot…（organs/guards）」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/dup-call-guard.mjs::dupCallGuard#return-false:if (rel === def.producer) return false;~3367b86d": {
+      "why": "目标文件就是该值生产者 → 不告警，返回 false",
+      "assertion": "return false；该值不参与本文件命中，继续查其他值。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/field-rules.mjs::assertBody#throw:if (problems.length > 0) throw new Error~b397abc0": {
+      "why": "body 超 BODY_MAX 字 → 抛错并带上限与实收长度",
+      "assertion": "不返回值、不写图；抛「body 不能超过 <N> 字；收到 <len> 字…」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/field-rules.mjs::assertOneLine#throw:throw new Error(problems[0]);~985fd951": {
+      "why": "「一行」字段（diary_write 的 hook）含控制字符 → 抛错拒收，不落盘",
+      "assertion": "不返回值、不写索引与正文；抛「<where>不能含控制字符（换行、制表符、NUL 之类）：<失配值>；要写成一行。」",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/gate-report.mjs::runSelftestStep#return-false:return false;~dabbdf16": {
+      "why": "selftest 非 0 → 回显失败索引并返回 false，gate 据此判红",
+      "assertion": "控制台按套件列 FAIL/CRASH；失败摘要写 outPath；返回 false，不抛。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/graph-file.mjs::parseGraph#throw:if (!Array.isArray(data.nodes)) throw ne~fb06d875": {
+      "why": "graph.json 的 nodes 不是数组 → 抛错，不把图当空",
+      "assertion": "不返回对象；抛「graph.json 的 nodes 不是数组」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/graph-file.mjs::parseGraph#throw:throw error;~8c468a57": {
+      "why": "version 与本版 1 不符 → 抛带 GRAPH_VERSION_UNSUPPORTED 码的错，不猜升级、不回落 .bak",
+      "assertion": "不返回；抛「graph.json 的 version 是 …，本版只认 1」，error.code=GRAPH_VERSION_UNSUPPORTED；tests/suites/restore-selftest.mjs 断言加载拒绝且主图字节不变。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/graph-file.mjs::parseGraph#throw:throw new Error(\"graph.json 顶层不是对象\");~308356b3": {
+      "why": "顶层不是对象（null/数组）→ 抛错拒解析",
+      "assertion": "不返回；抛「graph.json 顶层不是对象」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/graph-file.mjs::serializeGraph#throw:if (!Array.isArray(nodes)) throw new Err~6deb6bdb": {
+      "why": "serializeGraph 收到非数组 nodes → 抛错，避免写空图",
+      "assertion": "tests/suites/ledger-selftest.mjs check(\"serializeGraph 拒绝非数组 nodes\")：抛错，不返回图字符串。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/graph-file.mjs::serializeGraph#throw:throw new Error(`拒绝写出不合法的图（${problems.le~232960cf": {
+      "why": "strict 校验出问题 → 拒绝序列化，写路径不产出坏图",
+      "assertion": "不返回字符串；抛「拒绝写出不合法的图（N 条）：前 3 条…」；未写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/guard-path.mjs::isUnder#return-false:if (root === \"\" || target === \"\") return~576f46e9": {
+      "why": "非失败：空基准或空目标判不了归属，返回 false",
+      "assertion": "return false；调用方按「不在范围内」或 fail-closed 处理。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/guard-path.mjs::isUnder#return-false:if (rootKey === \"\") return false;~40d96812": {
+      "why": "非失败：基准归一后为空串（如纯分隔符），返回 false",
+      "assertion": "return false；不把任何目标当在根内。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/inject-read.mjs::capOf#throw:throw new Error(~5233f2aa": {
+      "why": "单文件上限非 >=1 数字（布尔/数组/0）→ 配置错，抛错",
+      "assertion": "tests/suites/host-boundary-selftest.mjs check(\"capOf 拒绝布尔（旧实现 Number(true)=1）\")：抛错。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/inject-read.mjs::resolveSourcePath#throw:throw new Error(~5233f2aa": {
+      "why": "相对源路径且无清单基准 → 拒绝按 cwd 猜，抛错",
+      "assertion": "不返回路径；抛「inject.json 的源路径必须是绝对路径：…」；readSource 捕获后 missing=true。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/layers.mjs::allowedImport#return-false:if (layer === undefined) return false;~74399ebb": {
+      "why": "from 层不在 LAYERS（拼错/外来目录）→ 返回 false，拒未知层",
+      "assertion": "return false；该 import 判违规，调用方报「不许 import」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/model.mjs::assertKeyShape#throw:if (problems.length > 0) throw new Error~b397abc0": {
+      "why": "key 含控制字符或超 40 字 → 抛首个问题，拒写",
+      "assertion": "不返回 key、不写图；抛「key 不能含控制字符…」或「key 不能超过 40 字…」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/mutation-guard.mjs::handMutation#return-false:if (text === \"\") return false;~6460efe7": {
+      "why": "命令为空 → 不是手跑变异调用，返回 false 放行",
+      "assertion": "return false；mutationGuard 无返回值，不提示。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/mutation-guard.mjs::handMutation#return-false:return false;~dabbdf16": {
+      "why": "非 node 调 mutate-check.mjs 或带 --check → 返回 false，不拦",
+      "assertion": "return false；守卫放行，仅在确认窗口内不重复警告。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/mutation-lock.mjs::pidAlive#return-false:if (!Number.isInteger(pid) || pid <= 0) ~c37ffc4d": {
+      "why": "pid 非正安全整数 → 视为已死，返回 false（陈旧锁可忽略）",
+      "assertion": "return false；mutationInFlight 判 stale，不拒写入。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/paths.mjs::isChangelog#return-false:if (value.includes(\"/\")) return false;~1fb482fb": {
+      "why": "非失败：含分隔符即嵌套文件，按不是顶层变更记录处理",
+      "assertion": "return false；调用方按普通文档走行数/引用检查。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/paths.mjs::isProfilePatch#return-false:if (!PROFILE_RE.test(canonical)) return ~64bb4c8a": {
+      "why": "非失败：不在 profiles 下即不是 profile patch，返回 false",
+      "assertion": "return false；write-guard 不套 patch 特判，按普通文件判。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/paths.mjs::requireDataDir#throw:throw new Error(~5233f2aa": {
+      "why": "数据目录不存在 → 抛错并指 DSH_MEMORY_DATA，不深处 ENOENT",
+      "assertion": "不返回目录；抛「数据目录不存在：<DATA_DIR>…手册 §2」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/policy-scan.mjs::regexAllowedAfter#return-false:if (prev.kind === \"number\") return false~359e0d27": {
+      "why": "前一个 token 是数字 → / 按除号处理，不进入正则态",
+      "assertion": "返回 false；该 / 留作运算符，后续 import 检测继续。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/policy-scan.mjs::regexAllowedAfter#return-false:if (prev.kind === \"string\" || prev.kind ~50307a82": {
+      "why": "前一 token 是字符串/正则/模板 → / 当除号，避免误开正则态",
+      "assertion": "返回 false；字面量后的 / 不开启正则，继续扫后续 import。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/policy-scan.mjs::regexAllowedAfter#return-false:if (prev.text === \")\" || prev.text === \"~6bbde84a": {
+      "why": "前一 token 是 ) ] } → 保守当除号，不把 / 当正则",
+      "assertion": "返回 false；括号后的 / 不作正则开头，保守防漏。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/pwsh-guard.mjs::isEncodedFlag#return-false:if (!text.startsWith(\"-\")) return false;~b2182385": {
+      "why": "非失败：词不以 - 开头，不是编码参数缩写 → 返回 false",
+      "assertion": "return false；该词不触发 -EncodedCommand 拦截。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/reload-guard.mjs::pluginManagerReload#return-false:if (String(execution?.name ?? \"\") !== \"p~2d4a5994": {
+      "why": "非 plugin_manager 的 set_plugin → 返回 false，守卫放行",
+      "assertion": "return false；reloadGuard 无返回值，不提示重载。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/scope.mjs::scopeKeyOf#throw:if (problem !== undefined) throw new Err~fb0d96f9": {
+      "why": "scope 形状/长度不合 → 抛问题（入口话术可覆盖形状）",
+      "assertion": "不返回 scope；抛形状或长度错误消息（含上限/实收长度）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/shell-tools.mjs::isShellCall#return-false:if (!isShellToolName(execution?.name)) r~151576bf": {
+      "why": "非失败：工具名不在 shell 名单 → 返回 false，不当命令",
+      "assertion": "return false；pwsh/后置/召回门跳过该调用。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/text-io.mjs::decodeUtf8#throw:throw new Error(`不是合法 UTF-8（疑似 GBK 或 ANS~f75b1685": {
+      "why": "解码往返不等（GBK/ANSI）→ 抛错，不返回乱码",
+      "assertion": "tests/suites/guards-selftest.mjs check(\"文本解码：GBK 字节被拒\")：抛错，不返回文本。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/text-io.mjs::decodeUtf8#throw:throw new Error(`含控制字符（疑似 UTF-16 被当 UTF-~8e264271": {
+      "why": "解码后含 C0 控制符 → 判为 UTF-16 误读，抛错",
+      "assertion": "不返回文本；抛「含控制字符（疑似 UTF-16 被当 UTF-8 解码）：<path>」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/text-io.mjs::decodeUtf8#throw:throw new Error(~5233f2aa": {
+      "why": "字节像 UTF-16（BOM 或零位过半）→ 点名编码错误，不返回 NUL 串",
+      "assertion": "tests/suites/guards-selftest.mjs check(\"文本解码：UTF-16 被点名（含无 BOM）\")：抛错，消息含 UTF-16。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/text-io.mjs::encodeUtf8#throw:throw new Error(`含孤立代理项，落盘会变成替换字符：${path~d4823a31": {
+      "why": "encode 往返不等（孤立代理项）→ 抛错，拒绝落盘替换字符",
+      "assertion": "tests/suites/guards-selftest.mjs check(\"文本编码：孤立代理项被拒\")：抛错，不落盘。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/text-io.mjs::looksUtf16#return-false:if (sample.length < 8) return false;~a2916676": {
+      "why": "非失败：样本不足 8 字节判不了 UTF-16，交后续 UTF-8 往返检查",
+      "assertion": "return false；decodeUtf8 继续按 UTF-8 解码，不提前拒绝。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/turn-kind.mjs::isNegated#return-false:if (/(别|不要|不)忘(记)?(了)?$/.test(window)) r~af070d37": {
+      "why": "非失败：窗口是「别忘了」式提醒 → 不按否定处理",
+      "assertion": "return false；isNegated 判该句未被否定，照常分类。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/turn-kind.mjs::isNegated#return-false:if (index === 0) return false;~bb209e04": {
+      "why": "非失败：匹配在句首、无可否定的前文 → 返回 false",
+      "assertion": "return false；调用方按肯定句继续判定。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/validate.mjs::assertCanon#throw:throw new Error(`${label} 不是规范形：${JSON.s~f722a937": {
+      "why": "canon 折回后与原值不等 → 非规范形，抛错拒收",
+      "assertion": "tests/suites/p1-selftest.mjs check(\"assertCanon 拒绝非规范形\")：抛错，不返回原值。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/validate.mjs::assertIn#throw:throw new Error(`${label} 不在闭合集合里：${JSON~09ce66b9": {
+      "why": "值不在闭合集合 → 抛错，并列出可用值",
+      "assertion": "tests/suites/p1-selftest.mjs check(\"assertIn 拒绝集合外\")：抛错不返回值；可用值进消息。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/validate.mjs::assertShape#throw:if (rule.required === true) throw new Er~e60f52d4": {
+      "why": "必填键缺失 → 抛「缺必填键」，不落任何写入",
+      "assertion": "tests/suites/p1-selftest.mjs check(\"assertShape 拒绝缺必填\")：抛错，不写盘。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/validate.mjs::assertShape#throw:throw new Error(`${label} 必须是对象；收到 ${JSO~0d61d26d": {
+      "why": "值不是对象（含 null/数组）→ 抛错，形状校验不继续",
+      "assertion": "未返回值；抛「<label> 必须是对象；收到 <JSON>」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/validate.mjs::assertShape#throw:throw new Error(`${label} 有不认识的键：${key}。~7ddd4744": {
+      "why": "出现 spec 之外的键 → 一律拒，防拼错键被静默接受",
+      "assertion": "tests/suites/p1-selftest.mjs check(\"assertShape 拒绝未知键\")：抛错，列出可用键。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/validate.mjs::assertShape#throw:throw new Error(`${label}.${key} 不在枚举里：$~0971235a": {
+      "why": "值不在 rule.enum → 抛错，并列出允许值",
+      "assertion": "tests/suites/p1-selftest.mjs check(\"assertShape 拒绝枚举外\")：抛错，不返回值。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/validate.mjs::assertShape#throw:throw new Error(`${label}.${key} 类型不对：要 ~6922b9c8": {
+      "why": "逐键类型不符 → 抛错，给出期望类型与实收值",
+      "assertion": "tests/suites/p1-selftest.mjs check(\"assertShape 拒绝类型不符\")：抛错，不写盘。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "lib/verify/judge.mjs::shouldStop#return-false:if (result === undefined || result === n~932a7428": {
+      "why": "非失败：result 为 undefined/null（没跑变异）→ 不停，返回 false",
+      "assertion": "return false；--fail-fast 继续，不提前退出。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/write-guard.mjs::createWriteGuard#throw:throw new Error(`createWriteGuard 的 grap~a2ce75dc": {
+      "why": "graphPath 非绝对 → 手改 graph 保护会静默失效，构造期抛错",
+      "assertion": "createWriteGuard 不返回守卫；抛「graphPath 必须是绝对路径（abs-path/v1）；收到 …」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/write-guard.mjs::createWriteGuard#throw:throw new Error(~5233f2aa": {
+      "why": "workspaceRoot 空 → 相对路径基准无从取，构造期抛错",
+      "assertion": "不返回守卫；抛「createWriteGuard 需要 workspaceRoot…（organs/guards）」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/write-guard.mjs::createWriteGuard#throw:throw new Error(~5233f2aa~2": {
+      "why": "graphPath 空 → 不知保护哪份图，构造期抛错",
+      "assertion": "不返回守卫；抛「createWriteGuard 需要 graphPath：数据根由组合根注入…」。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tables.mjs::<module>#exit:process.exit(2);~08c22dba": {
+      "why": "无参数或首个参数不是 self-check → 打印用法后退出 2",
+      "assertion": "stdout 打「用法：node tables.mjs self-check…」；不写盘；退出码 2。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "tables.mjs::runSelfCheck#exit:process.exit(0);~17323d72": {
+      "why": "非失败：self-check 写盘成功，打印结果后退出 0",
+      "assertion": "tests/self-check.json 已写（canaries 计数+sha256）；stdout 报已写；process.exit(0)。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "tables.mjs::runSelfCheck#exit:process.exit(1);~0335548a": {
+      "why": "replaceText 失败 → stderr 说没写，退出 1",
+      "assertion": "self-check.json 原文件未动（atomic 清 tmp）；stderr「没写 self-check.json：…」；退出码 1。",
+      "semantic": "rejected",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "lib/selftest-guard.mjs::handFullSelftest#return-false:if (text === \"\") return false;~6460efe7": {
+      "why": "空命令不是 selftest 调用（守卫对空串放行）",
+      "assertion": "返回 false；该 execution 不产生提示。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/selftest-guard.mjs::handFullSelftest#return-false:return false;~dabbdf16": {
+      "why": "命令里没有「node 位置 + selftest.mjs + 零参数」的语句（带 --only/--help 或非 selftest）→ 放行",
+      "assertion": "返回 false；--only/--help/gate 均不触发警告。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/check-names.mjs::walk#return-empty:return;~8beaabe2": {
+      "why": "tests/ 目录/子目录读不到（夹具/副本）→ 跳过该枝，不把「没有目录」当断言清单为空",
+      "assertion": "返回 undefined（walk 早退）；literalCheckNames 继续扫剩余文件。",
+      "semantic": "control",
+      "check": "none"
+    }
+  }
+}

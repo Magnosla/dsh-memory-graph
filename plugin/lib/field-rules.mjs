@@ -11,7 +11,8 @@
 //   area  → lib/area-table.mjs 的 checkAreaName/checkAreaDesc（品牌函数：调用即归一+拒非法）
 //
 // 契约：assertKeyShape(raw) / keyShapeProblems(raw) / scopeProblems(raw) / bodyProblems(text) /
-//       assertBody(text) / areaNameOf(raw, where) / areaDescOf(raw, where)。
+//       assertBody(text) / oneLineProblems(raw, where) / assertOneLine(raw, where) /
+//       areaNameOf(raw, where) / areaDescOf(raw, where)。
 // 不导出裸表/裸常量：要判就调函数，别把上限抄走。
 import { BODY_MAX } from "./limits.mjs";
 import { checkAreaDesc, checkAreaName } from "./area-table.mjs";
@@ -36,6 +37,29 @@ export function assertBody(text) {
   const problems = bodyProblems(text);
   if (problems.length > 0) throw new Error(problems[0]);
   return String(text ?? "");
+}
+
+/**
+ * 「一行」字段的形状闸（2026-12-12 A13）：不许含控制字符。
+ * 换行/制表符能把一条记录拆成两行（伪造一行结果），NUL 能撕裂索引行——写入端就该拒，
+ * 别指望渲染面兜：渲染面只能折叠空白，救不了已经落盘的 NUL/ESC。
+ * 判据与 key（lib/model.mjs）、区名（lib/area-table.mjs）同族；新调用方从这里取，
+ * 不再各自写一份控制字符正则。
+ */
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+export function oneLineProblems(raw, where = "字段") {
+  const value = String(raw ?? "");
+  if (!CONTROL_CHAR_RE.test(value)) return [];
+  return [
+    `${where}不能含控制字符（换行、制表符、NUL 之类）：${JSON.stringify(value).slice(0, 80)}；要写成一行。`,
+  ];
+}
+export function assertOneLine(raw, where = "字段") {
+  const problems = oneLineProblems(raw, where);
+  if (problems.length > 0) {
+    throw new Error(problems[0]);
+  }
+  return String(raw ?? "");
 }
 
 /** 区名的唯一归一（NFKC+trim）+ 长度/控制字符闸；器官与工具都经这里，别再手写。 */

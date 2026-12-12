@@ -162,9 +162,9 @@ export function createTurnKind({ rulesPath, logPath, now = () => new Date().toIS
     if (item.kind === "unknown") {
       // 2026-12-07：混合型是「判不了」，不是「没有关键词」——分开说，否则弃权看起来像漏判。
       if (item.mixed === true) return withRulesNote(`本轮：${item.label}（验证型与决策型同时命中）；按你的判断走。`);
-      return withRulesNote(`本轮类型（机器）：${kindLabel("unknown")}（无关键词）；按你的判断走。`);
+      return withRulesNote(`本轮类型（机器粗判）：${kindLabel("unknown")}（无关键词）；按你的判断走。`);
     }
-    return withRulesNote(`本轮类型（机器）：${item.label}（依据：${item.evidence.join("、")}）；预算：${item.budget}。判错直接说。`);
+    return withRulesNote(`本轮类型（机器粗判）：${item.label}（依据：${item.evidence.join("、")}）；预算：${item.budget}。判错直接说。`);
   }
 
   /** 规则回退提示挂在类型行末尾，不单占一行（状态行只该有一行类型）。 */

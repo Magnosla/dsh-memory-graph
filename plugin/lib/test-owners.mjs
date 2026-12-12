@@ -15,6 +15,7 @@ export const TEST_SCRIPT_OWNERS = new Map([
   ["tests/suite-list.mjs", "full"],
   ["tests/mutate-check.mjs", "full"],
   ["tests/diary-mutate.mjs", "full"],
+  ["tests/selector-check.mjs", "full"],
   ["tests/backup-selftest.mjs", ["guards"]],
   ["tests/diary-selftest.mjs", ["diary-cli"]],
 ]);

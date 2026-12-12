@@ -4,7 +4,8 @@
 // 不拥有：夹具（../harness.mjs）、其他套件的断言、场景编排（../selftest.mjs）。
 // covers: organs/usage.mjs, tools/cite.mjs
 
-import { check, freshRoot, makeHarness, runEach, testId } from "../harness.mjs";
+import { check, freshRoot, runEach, testId } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -416,7 +417,7 @@ async function testPendingPerPool() {
   }
 }
 
-export const covers = ["organs/usage.mjs", "tools/cite.mjs"];
+export const covers = ["organs/usage.mjs", "organs/ledger.mjs", "index.js", "lib/model.mjs", "lib/scoring.mjs"];
 
 export async function run() {
   await runEach([

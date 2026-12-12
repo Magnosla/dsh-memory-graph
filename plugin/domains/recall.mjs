@@ -11,10 +11,13 @@
 
 import { tokenize, hitCount, fieldNames, fieldWeight, BM25_K1, BM25_B } from "../lib/text.mjs";
 import { fieldMap, priorOf } from "../lib/scoring.mjs";
-import { hiddenHintOf } from "../lib/format.mjs";
+import { flat, hiddenHintOf } from "../lib/format.mjs";
 import { scopeKeyOf } from "../lib/scope.mjs";
-import { normalizeAreaName } from "../lib/area-table.mjs";
+import { isAreaNode, normalizeAreaName } from "../lib/area-table.mjs";
+import { ACTIVE, ARCHIVED, SUPERSEDED } from "../lib/node-tables.mjs";
 import { SEARCH_DEFAULT_LIMIT } from "../lib/limits.mjs";
+import { DEFAULT_PROVENANCE } from "../lib/node-tables.mjs";
+import { defaultLinkType } from "../lib/links.mjs";
 
 export function createRecall({ ledger, areas, incoming = () => [] }) {
   // 2026-12-10（EN-8）：fieldMap 每次检索都把每个节点的四个字段重折 NFKC——一条数 MB 的 body
@@ -67,7 +70,7 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     };
     // 区定义节点不是记忆：不参加检索、冒烟与相近候选（它们只看知识节点）。
     const live = [...ledger.values()].filter(
-      (node) => node.status !== "archived" && node.status !== "superseded" && node.kind !== "area",
+      (node) => node.status !== ARCHIVED && node.status !== SUPERSEDED && !isAreaNode(node),
     );
     const pool = live.filter(visible);
     // 尾注只在「默认检索」时说：传了 area 的人已经知道自己在查专项区（用户 2026-11-22 定的条件）。
@@ -76,6 +79,11 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     // 若这里返回 false，search 工具不记召回，召回门会拦下紧接着的 memory_write——
     // 而 hint 正在叫人去写。全新安装的第一次写入就自锁（2026-11-30 实测）。
     if (live.length === 0) {
+      // A4 第④步（2026-12-12）：图里只有 archived/superseded 时，说「库为空、先写第一条」会误导——
+      // 空的是「可召回的活节点」，不是没有东西；分开说，并给出找回旧条目的路。
+      const retired = [...ledger.values()].filter(
+        (node) => !isAreaNode(node) && (node.status === ARCHIVED || node.status === SUPERSEDED),
+      ).length;
       return {
         results: [],
         empty: true,
@@ -83,7 +91,10 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
         hiddenMatchAreas: [],
         areaRequested,
         searched: true,
-        hint: "记忆库为空。没有可召回的东西——先写第一条（memory_write），检索才有意义。",
+        hint:
+          retired > 0
+            ? `记忆图里只有归档/被取代的节点（${retired} 条），没有可召回的活节点——先 memory_read 看旧条目，或用 memory_restore 放回一条；确认要新的再 memory_write。`
+            : "记忆库为空。没有可召回的东西——先写第一条（memory_write），检索才有意义。",
       };
     }
     const queryTokens = tokenize([String(query ?? ""), ...terms].join(" "));
@@ -192,12 +203,12 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
       kind: String(item.node.kind ?? "unclassified"),
       scope: String(item.node.scope ?? "global"),
       summary: String(item.node.summary ?? ""),
-      provenance: String(item.node.provenance ?? "inferred"),
+      provenance: String(item.node.provenance ?? DEFAULT_PROVENANCE),
       rel: Number(item.rel) || 0,
       uses: item.node.stats?.cite ?? 0,
       // 关联数只数知识关系：取代链是出身，不该让"关联 N"看起来像有 N 条证据。
       links: (Array.isArray(item.node.edges) ? item.node.edges : []).filter(
-        (edge) => String(edge?.type ?? "related_to") !== "supersedes",
+        (edge) => String(edge?.type ?? defaultLinkType()) !== "supersedes",
       ).length,
       tested: item.node.tested === true,
       area: areas.of(item.node),
@@ -215,7 +226,7 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
           searched: true,
           // 2026-12-02（L-4）：阈值保持不动（用户定：保持 0.15）。所以话术不能再暗示
           // 「加 area 就能查到」——area 只放宽可见性，不放宽相关度门槛。
-          hint: `默认区里没有命中；另有 ${hiddenMatches} 条在被挡住的区（${hiddenMatchAreas.join("、")}）。加 area 只放宽可见性，它们仍要过 0.15 阈值；换更具体的词更稳（可用：${[...table.byId.keys()].join(" | ")}）。`,
+          hint: `默认区里没有命中；另有 ${hiddenMatches} 条在被挡住的区（${hiddenMatchAreas.map(flat).join("、")}）。加 area 只放宽可见性，它们仍要过 0.15 阈值；换更具体的词更稳（可用：${[...table.byId.keys()].map(flat).join(" | ")}）。`,
         };
       }
       // 2026-12-08（E2）：兜底分支不再把 hiddenMatches 清零。带 area 检索时「被区挡住」
@@ -228,7 +239,7 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
           hiddenMatchAreas,
           areaRequested,
           searched: true,
-          hint: `你点名的区里没有命中；另有 ${hiddenMatches} 条过阈值的候选被区挡住（${hiddenMatchAreas.join("、")}）。去掉 area 或换点名那个区再查。`,
+          hint: `你点名的区里没有命中；另有 ${hiddenMatches} 条过阈值的候选被区挡住（${hiddenMatchAreas.map(flat).join("、")}）。去掉 area 或换点名那个区再查。`,
         };
       }
       return {
@@ -272,14 +283,14 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     const live = [...ledger.values()].filter(
       (node) =>
         node.id !== root.id &&
-        node.status === "active" &&
-        node.kind !== "area" &&
+        node.status === ACTIVE &&
+        !isAreaNode(node) &&
         !exclude.has(String(node.id)),
     );
     // 已连的排除：出边（知识关系，取代链不算）与入边都算「已经连着」。
     const linked = new Set();
     for (const edge of Array.isArray(root.edges) ? root.edges : []) {
-      if (String(edge?.type ?? "related_to") !== "supersedes") linked.add(String(edge.to));
+      if (String(edge?.type ?? defaultLinkType()) !== "supersedes") linked.add(String(edge.to));
     }
     for (const edge of incoming(root.id)) linked.add(String(edge.from));
     const liveTokens = live.map((node) => ({ node, tokens: tokensOfNode(node) }));
@@ -321,27 +332,32 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
         // 2026-12-09：memory_read 的「相近未连」段要显示摘要；write 的渲染不动。
         summary: String(item.node.summary ?? ""),
       }));
-    } catch {
-      return [];
+    } catch (error) {
+      // EN-26（2026-12-12）：只有「候选源不存在」才是空结果；权限/坏 JSON/ENOTDIR 等必须冒出去，
+      // 空结果与读不到不能是同一句话（现场要能看出推导坏了）。
+      if (error?.code === "ENOENT") return [];
+      throw error;
     }
   }
 
   /**
    * 加载期冒烟：从当前图里取第一条 active 节点，按它的 key 真召回一次。
-   * 命中 → 通过；空库 → 跳过；未命中 → 失败。放在器官里，index 不碰节点字段（静态守卫）。
+   * 返回**结构化结果**（2026-12-12）：`{ status: "ok" | "skipped" | "failed", text }`——
+   * status 是唯一判据，text 只是状态行文案；调用方不再匹配「失败」两个字（改文案不该改行为）。
+   * 命中 → ok；空库 / key 分不出 token → skipped；未命中 → failed。放在器官里，index 不碰节点字段（静态守卫）。
    * area 必须传 ["*"]：首节点可能只属于专项区，而默认检索只查公共区——
    * 不放开就会把「节点在、但被区挡住」误报成冒烟失败（2026-11-30 实测）。
    */
   function smoke() {
     // 2026-12-05（低20）：先展开再 find——迭代器上的 .find 是 Node 22+ 的 helper，别把兼容性赌在它上面。
-    const first = [...ledger.values()].find((node) => node.status === "active" && node.kind !== "area");
-    if (!first) return "冒烟：跳过（空库）";
+    const first = [...ledger.values()].find((node) => node.status === ACTIVE && !isAreaNode(node));
+    if (!first) return { status: "skipped", text: "冒烟：跳过（空库）" };
     // 2026-12-02（Q-3）：key 分不出 token（全角/单字/生僻字）时检索必然空——那是「测不了」，
     // 不是「失败」。原先这会让状态行每回合常驻一条假警报，久了真异常没人看。
-    if (tokenize(String(first.key ?? "")).size === 0) return "冒烟：跳过（key 分不出 token）";
+    if (tokenize(String(first.key ?? "")).size === 0) return { status: "skipped", text: "冒烟：跳过（key 分不出 token）" };
     const { results } = search({ query: first.key, limit: 5, area: ["*"] });
     const hit = results.some((item) => (item.node?.id ?? item.id) === first.id);
-    return hit ? "冒烟：通过" : `冒烟：失败（key=${first.key} 未命中）`;
+    return hit ? { status: "ok", text: "冒烟：通过" } : { status: "failed", text: `冒烟：失败（key=${first.key} 未命中）` };
   }
 
   return { search, similar, near, smoke };

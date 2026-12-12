@@ -2,7 +2,7 @@
 // 文档同步的 CLI：**唯一写者**（2026-11-25 起；插件加载只读校验，不写盘）。
 //
 // 什么时候用它：
-//   node sync-docs.mjs --check   闸门（gate 的 doc-check 与 guards 跑同一套判定）：漂移、文件地图漏项、文档策略错误 → exit 2；行数超限只告警
+//   node sync-docs.mjs --check   闸门（gate 的 doc-check 与 guards 跑同一套判定）：漂移、文件地图漏项、文档策略错误、源码/文档读不到（坏编码或占用） → exit 2；行数超限只告警
 //   node sync-docs.mjs           重写自动区 + 补文件地图（改了版本/工具/区表，或文档被手改之后跑）
 //   node sync-docs.mjs --doc X [--file-map Y]
 //                              换一份文档（自检用它造漂移副本）；地图默认写在副本旁边，--file-map 可显式指定
@@ -97,8 +97,11 @@ function localePlan(version) {
 }
 
 function uncomputable(result) {
+  // PS-N2（2026-12-11）：读不到（坏编码 / 被占用）原先是裸栈 exit 1，与 --check 自己的
+  // 「文档有问题 → exit 2」口径相反。算不出就是 doc-check 不通过，统一 exit 2、只给一句
+  // 可读话术；exit 1 留给「算得出但写不进去」（下面的写失败分支）。
   console.error(`算不出该写什么：${result.reason ?? "未知原因"}。文档未改动。`);
-  process.exit(1);
+  process.exit(2);
 }
 
 if (CHECK) {

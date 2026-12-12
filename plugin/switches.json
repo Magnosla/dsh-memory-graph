@@ -1,16 +1,216 @@
 {
+  "$howTo": [
+    "开关（env / config）与数据文件键的唯一声明表（批 C21b / 接入点 #9「配置面」）：同一份表，两个消费者——lib/switch-check.mjs 查未登记/死开关/single，tests/decl/config.mjs 查四列（type/empty/default/reader）与读点。不另开第二张表。",
+    "列：file（读者所在文件，switch-check 用）/ why（为什么存在）/ single（env 只许登记文件读）/ source（host-config | env | data-file）/ type（接受什么类型）/ empty（空串、未设、falsy 各算什么）/ default（缺省值）/ reader（生产代码里的读点 file:line）/ baseline（路径类按哪个基准解析）/ intentional（设计内保留，运行期不消费时必须写 why）/ runtimeConsumer（false 表示只有 CLI/测试消费者）。",
+    "data 段的项没有 config. / process.env. 前缀，静态推不出键名：用 reader + pattern 登记（先例是 params.json 的 match），扫描器只验证 pattern 出现在 reader 文件里。",
+    "增删键：先改这里，再跑 node tests/decl-engine.mjs --only=config 与 node tests/selftest.mjs --only=policy。"
+  ],
   "env": {
-    "CHANGELOG_MANUAL": { "file": "lib/changelog-guard.mjs", "why": "设为 1 时放行对 变更记录.md 的 edit/write（手工重排历史时用，用完就关）" },
-    "DSH_MEMORY_DATA": { "file": "lib/paths.mjs", "single": true, "why": "数据目录覆盖：改过目录名/搬迁时用；缺省按目录约定算" },
-    "DSH_PROFILE_DIR": { "file": "lib/paths.mjs", "single": true, "why": "profile 目录：profilePatchPath 用它定位 cordis.patch.yml；gate/reload 经它推算，不再各自读 env" },
-    "DSH_SESSION_ID": { "file": "diary.mjs", "why": "日记 CLI 的作者身份；未设或空串时 add 记 unknown 并警告（rate/comment 命令已下线）" }
+    "CHANGELOG_MANUAL": {
+      "file": "lib/changelog-guard.mjs",
+      "why": "设为 1 时放行对 变更记录.md 的 edit/write（手工重排历史时用，用完就关）",
+      "source": "env",
+      "type": "字符串 \"1\" 才生效",
+      "empty": "非 \"1\"（含未设/空串/true）一律关",
+      "default": "关",
+      "reader": "lib/changelog-guard.mjs:40",
+      "baseline": "n/a"
+    },
+    "DSH_MEMORY_DATA": {
+      "file": "lib/paths.mjs",
+      "single": true,
+      "why": "数据目录覆盖：改过目录名/搬迁时用；缺省按目录约定算",
+      "source": "env",
+      "type": "string(path)",
+      "empty": "空串 = 未设 → 回退 profile 提示，再回退默认",
+      "default": "<plugin>/../data（DEFAULT_DATA）",
+      "reader": "lib/paths.mjs:79",
+      "baseline": "cwd（相对路径按进程 cwd resolve）"
+    },
+    "DSH_PROFILE_DIR": {
+      "file": "lib/paths.mjs",
+      "single": true,
+      "why": "profile 目录：profilePatchPath 用它定位 cordis.patch.yml；gate/reload 经它推算，不再各自读 env",
+      "source": "env",
+      "type": "string(dir)",
+      "empty": "空串 = 没有 patch → profilePatchPath 返空",
+      "default": "\"\"（无 patch）",
+      "reader": "lib/paths.mjs:42",
+      "baseline": "绝对目录"
+    },
+    "DSH_SESSION_ID": {
+      "file": "diary.mjs",
+      "why": "日记 CLI 的作者身份；未设或空串时 add 记 unknown 并警告（rate/comment 命令已下线）",
+      "source": "env",
+      "type": "string",
+      "empty": "空串 = 未设 → 作者记 unknown 并警告",
+      "default": "\"unknown\"",
+      "reader": "diary.mjs:100",
+      "baseline": "n/a"
+    }
   },
   "config": {
-    "maintenance": { "file": "index.js", "why": "维护工具（restore/retitle 等）默认不注册，true 才挂上" },
-    "root": { "file": "index.js", "why": "数据目录；缺省 MEMORY_DIR" },
-    "diaryIndex": { "file": "index.js", "why": "日记索引路径；测试指到临时目录" },
-    "docPath": { "file": "index.js", "why": "手册路径；check-injection 指到不存在处，做到真只读" },
-    "fileMapPath": { "file": "index.js", "why": "文件地图路径；测试用" },
-    "loadState": { "file": "index.js", "why": "加载自检写 data/memory/load-state.json；false 关闭（体检/夹具实例用，免刷真实库状态）" }
+    "maintenance": {
+      "file": "index.js",
+      "why": "维护工具（restore/retitle 等）默认不注册，true 才挂上",
+      "source": "host-config",
+      "type": "boolean（严格 === true）",
+      "empty": "非 true 一律关",
+      "default": "false",
+      "reader": "index.js:158",
+      "baseline": "n/a"
+    },
+    "root": {
+      "file": "index.js",
+      "why": "数据目录；缺省 MEMORY_DIR。相对路径会与 CLI 各用一棵库",
+      "source": "host-config",
+      "type": "string(path)",
+      "empty": "空串/纯空白 = 未配置 → 取 default",
+      "default": "MEMORY_DIR（<数据根>/memory）",
+      "reader": "index.js:123",
+      "baseline": "cwd（相对路径按进程 cwd resolve）"
+    },
+    "diaryIndex": {
+      "file": "index.js",
+      "why": "日记索引路径；测试指到临时目录",
+      "source": "host-config",
+      "type": "string(path)",
+      "empty": "falsy（\"\"/null/undefined）= 未配置 → 取 default",
+      "default": "DIARY_DIR/index.jsonl",
+      "reader": "index.js:185",
+      "baseline": "cwd（相对路径按进程 cwd resolve，与 docPath 基准不同）"
+    },
+    "docPath": {
+      "file": "index.js",
+      "why": "手册路径；check-injection 指到不存在处，做到真只读。配置了但文件不存在要给可见告警（C21b）",
+      "source": "host-config",
+      "type": "string(path)",
+      "empty": "空串/纯空白 = 未配置 → 取 default",
+      "default": "<记忆系统根>/手册.md（数据根上两级）",
+      "reader": "index.js:200",
+      "baseline": "memory-root（数据根上两级，不按 cwd）"
+    },
+    "fileMapPath": {
+      "file": "index.js",
+      "why": "文件地图路径；测试用",
+      "source": "host-config",
+      "type": "string(path)",
+      "empty": "falsy = 未配置 → 取 default",
+      "default": "<docPath 同目录>/file-map.json",
+      "reader": "index.js:208",
+      "baseline": "docDir（显式路径按原样用）"
+    },
+    "loadState": {
+      "file": "index.js",
+      "why": "加载自检写 data/memory/load-state.json；false 关闭（体检/夹具实例用，免刷真实库状态）",
+      "source": "host-config",
+      "type": "boolean（现状判定是 !== false：0/\"\"/\"false\" 也算开，P1 未修）",
+      "empty": "只有字面 false 关；严格布尔：字符串/数字都是配置错（整个省略该字段才取默认）",
+      "default": "true",
+      "reader": "index.js:126",
+      "baseline": "n/a"
+    },
+    "docSync": {
+      "file": "index.js",
+      "why": "文档自动区校验的显式开关；false 关闭（不再拿「docPath 指向不存在」当哨兵）",
+      "source": "host-config",
+      "type": "boolean（严格：只接受 true/false；字符串/数字都是配置错）",
+      "empty": "不接空串：整个省略该字段才取默认（空串按配置错）",
+      "default": "true",
+      "reader": "index.js:220",
+      "baseline": "n/a"
+    }
+  },
+  "data": {
+    "inject.json#budgetChars": {
+      "reader": "lib/inject-read.mjs:45",
+      "pattern": "budgetChars",
+      "source": "data-file",
+      "type": "number（正整数）",
+      "empty": "空串 = 未设置 → 取 default（C21b 与 maxChars 统一口径）",
+      "default": "DEFAULT_BUDGET = 6000",
+      "baseline": "n/a",
+      "why": "注入总预算；非空非数字（含 0/负数/布尔/数组）一律抛配置错误"
+    },
+    "inject.json#budgetBytes": {
+      "reader": "lib/inject-read.mjs:45",
+      "pattern": "budgetBytes",
+      "source": "data-file",
+      "type": "number（正整数）",
+      "empty": "空串 = 未设置 → 取 default",
+      "default": "同 budgetChars（正名优先）",
+      "baseline": "n/a",
+      "why": "旧键兼容别名；文档不承诺，新配置用 budgetChars"
+    },
+    "inject.json#maxChars": {
+      "reader": "lib/inject-read.mjs:26",
+      "pattern": "maxChars",
+      "source": "data-file",
+      "type": "number（≥1）",
+      "empty": "空串 = 未设置 → 取 default（C21b 与 budgetChars 统一口径）",
+      "default": "DEFAULT_CAP = 4000",
+      "baseline": "n/a",
+      "why": "单条注入源上限；0 不是「关掉这段」，要关就删该段"
+    },
+    "inject.json#maxBytes": {
+      "reader": "lib/inject-read.mjs:26",
+      "pattern": "maxBytes",
+      "source": "data-file",
+      "type": "number（≥1）",
+      "empty": "空串 = 未设置 → 取 default",
+      "default": "同 maxChars（正名优先）",
+      "baseline": "n/a",
+      "why": "旧键兼容别名；文档不承诺，新配置用 maxChars"
+    },
+    "inject.json#protocol.path": {
+      "reader": "lib/inject-read.mjs:88",
+      "pattern": "manifest.protocol",
+      "source": "data-file",
+      "type": "string(path)",
+      "empty": "空串 = 缺失 → 显式缺失提示（不静默）",
+      "default": "无（必填）",
+      "baseline": "inject.json 所在目录（HS-4）",
+      "why": "协议源文件路径；相对路径按清单目录解析，不按 cwd"
+    },
+    "turn-kind.json#kinds": {
+      "reader": "lib/turn-kind.mjs:144",
+      "pattern": "parsed?.kinds",
+      "source": "data-file",
+      "type": "array<{ id, label?, budget?, keywords?[] }>",
+      "empty": "文件缺 = default 内置规则；合法 JSON 但坏条目被丢，五类协议 id 缺一即整体回退",
+      "default": "DEFAULT_RULES.kinds（lib/turn-kind.mjs:42）",
+      "baseline": "n/a",
+      "why": "本轮类型关键词；用户可编辑，60s 缓存"
+    },
+    "turn-kind.json#priority": {
+      "reader": "lib/turn-kind.mjs:130",
+      "pattern": "base?.priority",
+      "source": "data-file",
+      "type": "array<string>",
+      "empty": "缺/空 = default 内置序",
+      "default": "DEFAULT_RULES.priority",
+      "baseline": "n/a",
+      "why": "类型优先序：主序决定同分归属"
+    },
+    "memory-root.json#root": {
+      "reader": "lib/paths.mjs:62",
+      "pattern": "parsed?.root",
+      "source": "data-file",
+      "type": "string(绝对路径)",
+      "empty": "空/非绝对 = 视作没有提示（静默回退）",
+      "default": "无（回退默认 / DSH_MEMORY_DATA）",
+      "baseline": "绝对路径",
+      "why": "宿主写的记忆根提示（profile 旁），CLI 读同一份"
+    },
+    "memory-root.json#plugin": {
+      "reader": "lib/paths.mjs:60",
+      "pattern": "parsed?.plugin",
+      "source": "data-file",
+      "type": "string(path)",
+      "empty": "空/不匹配本插件树 = 视作没有提示",
+      "default": "无",
+      "baseline": "绝对路径",
+      "why": "归属校验：提示只对写它的那棵插件树有效，副本不许拿真树的根"
+    }
   }
 }

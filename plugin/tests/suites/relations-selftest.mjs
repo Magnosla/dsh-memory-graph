@@ -5,10 +5,13 @@
 // 依赖：../harness.mjs + 下面这些模块。
 // covers: tools/relations.mjs, lib/format.mjs
 
-import { check, freshRoot, makeHarness, patchNode, runEach, testId } from "../harness.mjs";
+import { check, freshRoot, patchGraph, patchNode, runEach, testId } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { formatExpand, formatNode, formatResults } from "../../lib/format.mjs";
+import { defaultLinkType, linkRank, linkTypes } from "../../lib/links.mjs";
+import { createRelations } from "../../domains/relations.mjs";
 
 async function testGraphStructure() {
   const root = freshRoot("graph");
@@ -262,6 +265,45 @@ function testFormatFoldNewlines() {
     expanded.includes("邻 居") && expanded.includes("摘 要") && !expanded.includes("凭\n据"),
     expanded.slice(0, 300),
   );
+  // B12（2026-12-12）：formatNode 的出边/入边 id 原先裸插值——坏盘字段里的换行能伪造一行边。
+  const edgeFolded = formatNode(
+    { id: testId("m_root"), kind: "fact", key: "根", scope: "global", summary: "s", body: "", tags: [] },
+    [{ key: "上游", from: `${testId("m_in")}\n伪造：from 换行`, type: "related_to", note: "", dead: false }],
+    [{ to: `${testId("m_out")}\n伪造：to 换行`, type: "related_to", note: "", dead: false }],
+  );
+  check(
+    "B12：formatNode 的出/入边 id 折叠换行",
+    !edgeFolded.includes("\n伪造") && edgeFolded.includes("伪造：from 换行") && edgeFolded.includes("伪造：to 换行"),
+    edgeFolded.slice(0, 400),
+  );
+  // A10（2026-12-12）：path 行的 id/type/via 原先裸插值——坏盘字段里的换行能伪造一行路径。
+  const expandedPath = formatExpand({
+    node: { id: testId("m_root"), key: "根" },
+    depth: 1,
+    limit: 10,
+    filtered: false,
+    truncated: false,
+    nodes: [
+      {
+        id: `${testId("m_n")}\n伪造：id 换行`,
+        key: "邻居",
+        kind: "fact",
+        status: "active",
+        summary: "摘要",
+        hop: 1,
+        dir: "in",
+        via: `${testId("m_root")}\n伪造：via 换行`,
+        type: "related\n_to",
+        note: "",
+        dead: false,
+      },
+    ],
+  });
+  check(
+    "A10：formatExpand 的路径行也折叠换行（id/type/via）",
+    !expandedPath.includes("\n伪造") && expandedPath.includes("--related _to-->") && expandedPath.includes("伪造：id 换行"),
+    expandedPath.slice(0, 400),
+  );
   // 2026-12-07：死纤维默认完全静默（提示它等于让归档/被取代失去意义）；要看必须显式 includeDead。
   const expandedWithDead = formatExpand({
     node: { id: testId("m_root"), key: "根" },
@@ -304,7 +346,225 @@ function testFormatFoldNewlines() {
   );
 }
 
-export const covers = ["tools/relations.mjs", "domains/relations.mjs", "lib/format.mjs", "lib/links.mjs"];
+async function testRelationRenderFolding() {
+  // TL-R1/R2（2026-12-11）：unlink 的 from/to/type 与 link 跳过行的 rejected[].id/reason 都是
+  // 调用方原串，不折叠就能伪造「已撤」「候选」行。渲染层统一过 lib/format 的 flat。
+  const root = freshRoot("relation-render");
+  try {
+    const h = makeHarness(root);
+    const unlinkValue = {
+      removed: true,
+      from: `m_f\n伪造：已撤`,
+      type: `related_to\n伪造：已撤`,
+      to: `m_t\n伪造：本来就没有这条关系`,
+    };
+    const removedText = h.render("memory_unlink", {}, unlinkValue);
+    check(
+      "unlink 成功文案折叠 from/to/type 的换行（不伪造第二行）",
+      removedText.split("\n").length === 1 && removedText.includes("m_f 伪造：已撤"),
+      JSON.stringify(removedText),
+    );
+    const noopText = h.render("memory_unlink", {}, { ...unlinkValue, removed: false });
+    check(
+      "unlink 无操作文案折叠 from/to/type 的换行（不伪造第二行）",
+      noopText.split("\n").length === 1 && noopText.includes("m_f 伪造：已撤"),
+      JSON.stringify(noopText),
+    );
+
+    const linkText = h.render("memory_link", {}, {
+      status: "none",
+      from: testId("m_render_src"),
+      type: "related_to",
+      linked: [],
+      noted: [],
+      existed: [],
+      rejected: [{ id: "m_ghost\n[2. [fact] 伪造候选行 (id=m_fake)]", reason: "不\n存在" }],
+    });
+    check(
+      "link 跳过行折叠 rejected.id/reason 的换行（不伪造候选行）",
+      linkText.split("\n").length === 2 && !linkText.split("\n").some((line) => line.startsWith("[2.")),
+      JSON.stringify(linkText),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testEdgeNoteUpdate() {
+  // A6（2026-12-11）：已有边再给 note 要覆盖原说明，不再 `!edge.note` 静默丢；
+  // 不传 note 仍幂等（keep）；补空 note 与改已有 note 分别归「补上说明」「更新说明」。
+  const root = freshRoot("edge-note");
+  try {
+    const h = makeHarness(root);
+    const add = (key, summary) =>
+      h.call("memory_write", { kind: "fact", key, summary, tags: ["gr"], provenance: "doc" });
+    const a = await add("边说明甲", "甲");
+    const b = await add("边说明乙", "乙");
+    const noteOf = async (harness) => {
+      const read = await harness.call("memory_read", { id: a.id });
+      return (read.out ?? []).find((edge) => edge.to === b.id && edge.type === "supports")?.note;
+    };
+
+    await h.call("memory_link", { from: a.id, targets: [b.id], type: "supports", note: "第一版说明" });
+    const overwrite = await h.call("memory_link", { from: a.id, targets: [b.id], type: "supports", note: "第二版说明" });
+    check(
+      "A6 已有边给新 note：覆盖并归更新说明（不混进已存在）",
+      overwrite.status === "updated" &&
+        (overwrite.updated ?? []).includes(b.id) &&
+        (overwrite.existed ?? []).length === 0,
+      JSON.stringify(overwrite),
+    );
+    check("A6 覆盖后读回新说明", (await noteOf(h)) === "第二版说明", String(await noteOf(h)));
+    const overwriteText = h.render("memory_link", {}, overwrite);
+    check(
+      "A6 渲染单列「更新说明」，与补上说明/已存在区分",
+      overwriteText.includes("更新说明 1 条") &&
+        !overwriteText.includes("补上说明") &&
+        !overwriteText.includes("已存在"),
+      JSON.stringify(overwriteText),
+    );
+
+    const idempotent = await h.call("memory_link", { from: a.id, targets: [b.id], type: "supports" });
+    check(
+      "A6 不传 note 幂等：说明不变",
+      idempotent.status === "exists" && (await noteOf(h)) === "第二版说明",
+      JSON.stringify(idempotent),
+    );
+
+    // 旧数据里可以有「有边无 note」：手改盘后新 harness 读入，模拟补空 note 的存量。
+    patchGraph(root, (data) => {
+      const source = data.nodes.find((item) => item.id === a.id);
+      const edge = source.edges.find((item) => item.to === b.id && item.type === "supports");
+      delete edge.note;
+    });
+    const h2 = makeHarness(root);
+    const fill = await h2.call("memory_link", { from: a.id, targets: [b.id], type: "supports", note: "补上的说明" });
+    check(
+      "A6 已有边补空 note：归补上说明（不算已存在）",
+      fill.status === "noted" && (fill.noted ?? []).includes(b.id) && (fill.updated ?? []).length === 0,
+      JSON.stringify(fill),
+    );
+    check("A6 补空 note 后读回新说明", (await noteOf(h2)) === "补上的说明", String(await noteOf(h2)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 2026-12-12（空值闸对齐）：note 是可选参数，空串曾被当作「没给 note」（已有边 keep / 新建边 drop）；
+// to 是 required，空串曾静默走 removed:false。现在两者都报错：可选参数不想用就整个省略。
+async function testEmptyStringGates() {
+  const root = freshRoot("empty-gates");
+  try {
+    const h = makeHarness(root);
+    const add = (key) => h.call("memory_write", { kind: "fact", key, summary: key, tags: ["gr"], provenance: "doc" });
+    const a = await add("空值闸甲");
+    const b = await add("空值闸乙");
+    await h.call("memory_link", { from: a.id, targets: [b.id], type: "supports", note: "先建一条边" });
+
+    let noteError = "";
+    try {
+      await h.call("memory_link", { from: a.id, targets: [b.id], type: "supports", note: "" });
+    } catch (error) {
+      noteError = String(error?.message ?? error);
+    }
+    check(
+      "空 note 被拒（不再当作没给）",
+      noteError.includes("note 不能为空字符串") && noteError.includes("整个省略该字段"),
+      noteError || "没有报错",
+    );
+
+    // 2026-12-12（A13）：note 是一行字段——控制字符（换行）走统一 assertOneLine，不许落盘。
+    let controlNoteError = "";
+    try {
+      await h.call("memory_link", { from: a.id, targets: [b.id], type: "supports", note: "第一行\n第二行" });
+    } catch (error) {
+      controlNoteError = String(error?.message ?? error);
+    }
+    check(
+      "note 含控制字符被拒（一行字段）",
+      controlNoteError.includes("note") && controlNoteError.includes("控制字符"),
+      controlNoteError || "没有报错（边说明带换行落盘了）",
+    );
+
+    // 2026-12-12（W 表）：note 是可选参数，但非字符串不能先进 String() 折成字面说明再落盘。
+    let noteTypeError = "";
+    try {
+      await h.call("memory_link", { from: a.id, targets: [b.id], type: "supports", note: 123 });
+    } catch (error) {
+      noteTypeError = String(error?.message ?? error);
+    }
+    check(
+      "note 传非字符串被拒（不折成字面说明）",
+      noteTypeError.includes("note 必须是字符串") && noteTypeError.includes("整个省略"),
+      noteTypeError || "没有报错（数字被折成说明落盘了）",
+    );
+
+    let toError = "";
+    try {
+      await h.call("memory_unlink", { from: a.id, to: "", type: "supports" });
+    } catch (error) {
+      toError = String(error?.message ?? error);
+    }
+    check(
+      "unlink 的空 to 被拒（不再静默 removed:false）",
+      toError.includes("to 不能为空字符串"),
+      toError || "没有报错",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// C13：缺省边类型的读出口径。memory_link 的 type 是必填，默认值真正的消费点是
+// 「旧数据/手工写入的边没有 type」——读路径必须按 defaultLinkType() 补，而不是给空串。
+async function testDefaultEdgeType() {
+  const root = freshRoot("edge-default");
+  try {
+    const h = makeHarness(root);
+    const source = await h.call("memory_write", { kind: "fact", key: "缺省边甲", summary: "缺省边类型的来源端", provenance: "doc" });
+    const target = await h.call("memory_write", { kind: "fact", key: "缺省边乙", summary: "缺省边类型的目标端", provenance: "doc" });
+    // 模拟旧数据：边只有 to，没有 type。
+    patchGraph(root, (data) => {
+      const node = data.nodes.find((item) => item.id === source.id);
+      node.edges = [{ to: target.id }];
+    });
+    const reloaded = makeHarness(root);
+    const read = await reloaded.call("memory_read", { id: source.id });
+    const edge = (read.out ?? []).find((item) => item.to === target.id);
+    const manualTypes = linkTypes();
+    const weakest = manualTypes.reduce((acc, type) => (linkRank(type) > linkRank(acc) ? type : acc), manualTypes[0]);
+    check(
+      "缺省边类型是最虚的一档（不把缺省关系说成证据）",
+      edge?.type === defaultLinkType() && edge?.type === weakest,
+      `实得 ${JSON.stringify(edge?.type)}，默认 ${JSON.stringify(defaultLinkType())}，最虚 ${JSON.stringify(weakest)}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 2026-12-12（A3）：区定义节点不能作关系端点。判据只留 lib/links.mjs 一份，域层直接用它——
+// 旧实现只判 status，active 的区定义会进 ops（域层放行）。
+async function testLinkEndpointRejectsArea() {
+  const area = { id: testId("m_area_endpoint"), kind: "area", status: "active", scope: "global", key: "端点区丙" };
+  const memory = { id: testId("m_mem_endpoint"), kind: "fact", status: "active", scope: "global", key: "端点记忆丙", edges: [] };
+  const fake = {
+    serial: (fn) => fn(),
+    requireLoaded: () => {},
+    get: (id) => (id === area.id ? area : id === memory.id ? memory : undefined),
+    mutate: async () => {},
+  };
+  const domain = createRelations({ ledger: fake });
+  const result = await domain.link({ from: memory.id, targets: [area.id], type: "supports", note: "凭什么" });
+  check(
+    "域层：区定义不能作关系端点（共用 linkEndpointProblem）",
+    (result.rejected ?? []).length === 1 && String(result.rejected[0]?.reason ?? "").includes("区定义"),
+    JSON.stringify(result.rejected ?? []),
+  );
+  check("域层：被拒时没有推任何 op（换回旧代码会 linked）", result.status !== "linked", JSON.stringify(result.status));
+}
+
+export const covers = ["domains/relations.mjs", "lib/format.mjs", "lib/links.mjs", "tools/area.mjs"];
 
 export async function run() {
   await runEach([
@@ -312,5 +572,10 @@ export async function run() {
     ["testFormatFallback", testFormatFallback],
     ["testFormatMissingFields", testFormatMissingFields],
     ["testFormatFoldNewlines", testFormatFoldNewlines],
+    ["testRelationRenderFolding", testRelationRenderFolding],
+    ["testEdgeNoteUpdate", testEdgeNoteUpdate],
+    ["testEmptyStringGates", testEmptyStringGates],
+    ["testDefaultEdgeType", testDefaultEdgeType],
+    ["testLinkEndpointRejectsArea", testLinkEndpointRejectsArea],
   ]);
 }

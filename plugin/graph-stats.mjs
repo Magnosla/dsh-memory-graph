@@ -5,9 +5,16 @@ import { parseGraph } from "./lib/graph-file.mjs";
 import { MEMORY_DIR, graphFilePath } from "./lib/paths.mjs";
 import { readText } from "./lib/text-io.mjs";
 import { coerceStats } from "./lib/model.mjs";
-import { projectAreaTable } from "./lib/area-table.mjs";
+import { isAreaNode, projectAreaTable } from "./lib/area-table.mjs";
+import { ACTIVE, ARCHIVED, SUPERSEDED } from "./lib/node-tables.mjs";
+import { enforceCli } from "./lib/cli-args.mjs";
 
-const R = String(process.argv[2] ?? MEMORY_DIR);
+const GRAPH_STATS_SPEC = {
+  flags: [],
+  positionals: [{ name: "rest", rest: true }],
+};
+const GRAPH_STATS_CLI = enforceCli(process.argv.slice(2), GRAPH_STATS_SPEC);
+const R = String(GRAPH_STATS_CLI.rest[0] ?? MEMORY_DIR);
 const graphPath = graphFilePath(R);
 let data;
 try {
@@ -22,13 +29,13 @@ try {
 const all = data.nodes.map((node) => ({ ...node, stats: coerceStats(node.stats, node.ts) }));
 const by = (status) => all.filter((node) => node.status === status).length;
 const lessons = all.filter(
-  (node) => node.kind === "lesson" && node.status !== "archived" && node.status !== "superseded",
+  (node) => node.kind === "lesson" && node.status !== ARCHIVED && node.status !== SUPERSEDED,
 );
 // 区表是图上 kind=area 节点的投影（2026-12-09）；没有独立区文件、没有种子/生长之分。
 const areaTable = projectAreaTable(all);
 const areaIds = new Set(areaTable.byId.keys());
 // 区定义节点不是记忆：可召回数、未分区、悬空区都只数知识节点。
-const live = all.filter((node) => node.status === "active" && node.kind !== "area");
+const live = all.filter((node) => node.status === ACTIVE && !isAreaNode(node));
 const know = [];
 const chains = [];
 for (const node of all) {
@@ -63,9 +70,9 @@ console.log(
     {
       字节: statSync(graphPath).size,
       节点: all.length,
-      active: by("active"),
-      superseded: by("superseded"),
-      archived: by("archived"),
+      active: by(ACTIVE),
+      superseded: by(SUPERSEDED),
+      archived: by(ARCHIVED),
       可召回: live.length,
       教训: lessons.length,
       教训已检验: lessons.filter((node) => node.tested === true).length,

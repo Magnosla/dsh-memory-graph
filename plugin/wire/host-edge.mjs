@@ -2,7 +2,7 @@
 //
 // 从 index.js 搬出（2026-11-14）。为什么是 wire 不是器官：它不持状态、不读文件，
 // 只收宿主服务并把器官的输出翻译成宿主契约（投影 schema / 命令 / HTTP）。
-// 架构 D13 管的是 flows（编排、不碰宿主）；这里是反向的——只碰宿主、不编排器官。
+// 架构 §2.1 管的是 flows（编排、不碰宿主）；这里是反向的——只碰宿主、不编排器官。
 //
 // 拥有：badgeDiag/badgeView（读投影快照）、recordCorrection（写 correction 日志）、
 //       投影注册、五条判错命令、/memory-turn-kind 路由。
@@ -16,6 +16,7 @@
 import { CORRECTION_PREFIX, commandUpdate, correctableKinds } from "../lib/confirm.mjs";
 import { kindLabel } from "../lib/turn-kind.mjs";
 import { contentText, isInternalSource, latestUserTextFromSession } from "../lib/host-text.mjs";
+import { flat } from "../lib/format.mjs";
 
 export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review = null }) {
   // 2026-12-10（接线端口）：宿主服务一律**使用时现取**。apply 期这些服务可能还没 ACTIVE
@@ -202,6 +203,11 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
                   label: result.label,
                   budget: result.budget,
                   evidence: result.evidence,
+                  // 2026-12-11（H1）：混合型不是协议类型，但徽标/判错菜单要它——turnkind.view
+                  // 判出 mixed 时随投影透传；非 mixed 时**不出现这个键**。不能写成 undefined：
+                  // 宿主事件转发要求 lossless JSON，undefined 会被拒（2026-12-11 事故：
+                  // `api-session/added ... is not lossless JSON data`，子代理创建失败）。
+                  ...(result.mixed === true ? { mixed: true } : {}),
                   turn: state.turn,
                   manual: confirm,
                   // 词表随投影一次下发（2026-12-10 M-06）：客户端的徽标/工具提示/判错菜单都从它取，
@@ -263,7 +269,7 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
               const request = review.add(sessionId);
               return { kind: "success", text: `已登记回顾请求（${request.id}）：下回合开头用子代理审阅` };
             } catch (error) {
-              return { kind: "error", text: `回顾请求未登记：${String(error?.message ?? error)}` };
+              return { kind: "error", text: `回顾请求未登记：${flat(String(error?.message ?? error))}` };
             }
           },
         });

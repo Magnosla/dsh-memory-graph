@@ -5,11 +5,13 @@
 // 依赖：../harness.mjs + 下面这些模块。
 // covers: domains/intake.mjs, tools/read.mjs（写后回读）
 
-import { check, freshRoot, makeHarness, patchNode, runEach, testId } from "../harness.mjs";
+import { check, freshRoot, patchNode, runEach, testId } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createIntake } from "../../domains/intake.mjs";
 import { BODY_MAX, SCOPE_MAX } from "../../lib/limits.mjs";
+import { DEFAULT_PROVENANCE, isInferredProvenance } from "../../lib/node-tables.mjs";
 
 async function testSupersede() {
   const root = freshRoot("supersede");
@@ -620,7 +622,95 @@ async function testJsonBodyHidden() {
   }
 }
 
-export const covers = ["domains/intake.mjs", "tools/read.mjs", "tools/write.mjs"];
+async function testEmptyArgGates() {
+  // 02 §0：空串默认 = 类型错；未设置的唯一表达 = 省略字段。空数组同理（只有 area: [] 显式 meaningful）。
+  // 这些参数过去会在 schema 层「typeof 就放行」，然后被 intake 折算（"" → global、[] → 空标签），
+  // 调用方以为写的是原值。闸必须在 execute 入口、写盘前。
+  const root = freshRoot("empty-args");
+  try {
+    const h = makeHarness(root);
+    const rejected = async (label, patch, pieces) => {
+      let message = "";
+      try {
+        await h.call("memory_write", {
+          kind: "fact",
+          key: `空值闸 ${label}`,
+          summary: "空值应被拒",
+          provenance: "doc",
+          ...patch,
+        });
+      } catch (error) {
+        message = String(error?.message ?? error);
+      }
+      check(
+        `空值：${label} 被拒并给出省略出路`,
+        message !== "" && pieces.every((piece) => message.includes(piece)),
+        message || "没有报错（写进去了）",
+      );
+    };
+    await rejected("body 空串", { body: "" }, ["body", "空串", "整个省略该字段"]);
+    await rejected("scope 空串", { scope: "" }, ["scope", "空串", "整个省略该字段"]);
+    await rejected("tags 空数组", { tags: [] }, ["tags", "空数组", "整个省略该字段"]);
+    await rejected("supersedes 数字", { supersedes: 123 }, ["supersedes", "必须是字符串 id", "整个省略该字段"]);
+    await rejected("supersedes 空串", { supersedes: "" }, ["supersedes", "必须是字符串 id", "整个省略该字段"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// C13：省略参数的默认值必须从单源取。这里钉「省略 provenance → DEFAULT_PROVENANCE」；
+// 值不写字面量，改 DEFAULT_PROVENANCE 时这条断言必须跟着变红（2026-12-12）。
+async function testDefaultProvenance() {
+  const root = freshRoot("default-provenance");
+  try {
+    const h = makeHarness(root);
+    const written = await h.call("memory_write", { kind: "fact", key: "缺省来源", summary: "省略 provenance 的写入" });
+    check("省略 provenance 的写入成功", written.status === "created", JSON.stringify(written.status));
+    const back = await h.call("memory_read", { id: written.id });
+    check(
+      "省略 provenance 时落盘为默认来源（且默认是「推断」）",
+      back.node?.provenance === DEFAULT_PROVENANCE && isInferredProvenance(back.node?.provenance),
+      `实得 ${JSON.stringify(back.node?.provenance)}，DEFAULT=${JSON.stringify(DEFAULT_PROVENANCE)}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 2026-12-12（A13）：tags 按元素、test.note 统一走一行字段的控制字符闸——控制字符不许落盘。
+async function testOneLineGates() {
+  const root = freshRoot("one-line");
+  try {
+    const h = makeHarness(root);
+    let tagsError = "";
+    try {
+      await h.call("memory_write", { kind: "fact", key: "坏 tag", summary: "x", tags: ["ok", "第二行\n伪造"] });
+    } catch (error) {
+      tagsError = String(error?.message ?? error);
+    }
+    check(
+      "tags 第 2 个元素含换行被拒（点名第几个 + 省略出路）",
+      tagsError.includes("tags[2]") && tagsError.includes("控制字符") && tagsError.includes("整个省略"),
+      tagsError || "没有报错（写进去了）",
+    );
+    const lesson = await h.call("memory_write", { kind: "lesson", key: "坏 note 检验", summary: "x" });
+    let noteError = "";
+    try {
+      await h.call("memory_test", { id: lesson.id, verdict: "held", note: "第一行\n第二行" });
+    } catch (error) {
+      noteError = String(error?.message ?? error);
+    }
+    check(
+      "test.note 含控制字符被拒（走 assertOneLine）",
+      noteError.includes("note") && noteError.includes("控制字符"),
+      noteError || "没有报错（note 落盘了）",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export const covers = ["domains/intake.mjs", "lib/model.mjs", "organs/ledger.mjs", "lib/limits.mjs", "domains/recall.mjs", "tools/write.mjs"];
 
 export async function run() {
   await runEach([
@@ -634,5 +724,8 @@ export async function run() {
     ["testWeightRange", testWeightRange],
     ["testWriteLimits", testWriteLimits],
     ["testWriteAreaHint", testWriteAreaHint],
+    ["testEmptyArgGates", testEmptyArgGates],
+    ["testDefaultProvenance", testDefaultProvenance],
+    ["testOneLineGates", testOneLineGates],
   ]);
 }

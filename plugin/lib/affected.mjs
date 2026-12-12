@@ -56,6 +56,10 @@ export function affectedSuites({ changedTests, testGraph, suiteNames }) {
   if (dataOnly.length > 0) return { full: true, suites: [] };
   const scripts = changedTests.filter((file) => file.endsWith(".mjs"));
   if (scripts.length !== changedTests.length) changedTests = scripts;
+  // harness/聚合入口（2026-12-12）：tests/selftest.mjs 是套件的入口，不被任何套件 import——
+  // 图里永远不可达。它的变更影响全部套件，所以按**全量（computed）**算，并带具名 reason，
+  // 不做「不可达 → unknown」那档（那样会要求 --allow-full）。
+  if (changedTests.includes("tests/selftest.mjs")) return { full: true, suites: [], reason: "harness" };
   // 改的是套件文件本身：它就在测试图里（不用经 import 才可达），直接归自己，不要回落全量。
   // 之前没这条时，改一个套件 → 不在 reachable → full=true → 每次跑全表（2026-11-22 发现）。
   const suiteSelf = changedTests.filter((file) => suiteFiles.includes(file));

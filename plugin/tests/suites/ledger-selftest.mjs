@@ -4,7 +4,8 @@
 // 不拥有：夹具（../harness.mjs）、其他套件的断言、场景编排（../selftest.mjs）。
 // covers: organs/ledger.mjs, lib/graph-file.mjs, lib/model.mjs, lib/atomic.mjs
 
-import { check, freshRoot, makeHarness, PLUGIN, runEach, testId } from "../harness.mjs";
+import { check, freshRoot, PLUGIN, runEach, testId } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import {
   existsSync,
   mkdirSync,
@@ -94,6 +95,36 @@ async function testWriteKeyCollision() {
       "write 撞同 key active 被拒（byKey 仍指原节点）",
       message.includes("key 冲突") && ledger.byKeyOf("global", "同 key 直写")?.id === testId("m_first"),
       message,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testWriteRejectsAreaNode() {
+  // EN-24（2026-12-12）：write 与 areaDef 是两条语义通道。write 携带 kind=area 会绕过去重/复活、
+  // recallable 语义与区表缓存的失效订阅（持写权直连器官即可造同名双 active）。器官入口必须拒。
+  const root = freshRoot("write-area");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    const id = testId("m_area_via_write");
+    let message = "";
+    try {
+      await appendWrite(ledger, node(id, { kind: "area", key: "写进来的区", desc: "", recallable: true, keywords: [] }));
+    } catch (error) {
+      message = String(error?.message ?? error);
+    }
+    check(
+      "write 拒收 kind=area 节点（区定义只走 areaDef）",
+      message.includes("areaDef") && message.includes("kind=area"),
+      message || "没有报错",
+    );
+    check("被拒的区节点没有落盘", ledger.get(id) === undefined, JSON.stringify(ledger.get(id)?.key ?? null));
+    await ledger.append({ t: "areaDef", id: "写进来的区", recallable: true, desc: "" });
+    check(
+      "同一区名仍可走 areaDef 正常建",
+      [...ledger.values()].some((item) => item.kind === "area" && item.key === "写进来的区" && item.status === "active"),
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -609,7 +640,7 @@ async function testReplayRechecksLinkTarget() {
 
     let message = "";
     try {
-      await ledger.append({ t: "link", from: testId("m_src"), to: testId("m_dst"), type: "related_to" });
+      await ledger.append({ t: "link", from: testId("m_src"), to: testId("m_dst"), type: "related_to", note: "重放探针" });
     } catch (error) {
       message = String(error?.message ?? error);
     }
@@ -842,6 +873,8 @@ async function testAreaOpBrand() {
       areaError = String(error?.message ?? error);
     }
     check("器官层 area 事件拒控制字符区名", /控制字符/.test(areaError), areaError || "没有报错");
+    // EN-21 之后成员名必须指向存在的区：先立区，再验品牌归一。
+    await ledger.append({ t: "areaDef", id: "临时区", recallable: false, desc: "" });
     await ledger.append({ t: "area", id: testId("m_brand"), area: [" 临时区 "] });
     check(
       "器官层 area 事件走品牌归一（trim）",
@@ -875,15 +908,320 @@ function testCountDangling() {
   check("E-15 countDangling 语义", counts.danglingEdges === 2 && counts.danglingReplaces === 1, JSON.stringify(counts));
 }
 
-export const covers = ["organs/ledger.mjs", "lib/graph-file.mjs", "lib/model.mjs", "lib/atomic.mjs"];
+async function testLinkNoteUpdateAtOrgan() {
+  // A6（2026-12-11）：器官侧门与域共用 lib/links 的 planEdgeChange——
+  // 已有边给 note 覆盖、不给 note keep、新建边缺 note drop（这里表现为整批拒绝）。
+  const root = freshRoot("organ-link-note");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    const from = testId("m_note_src");
+    const to = testId("m_note_dst");
+    await appendWrite(ledger, node(from, { key: "器官边说明源" }));
+    await appendWrite(ledger, node(to, { key: "器官边说明目标" }));
+    const noteOf = (type = "supports") =>
+      (ledger.get(from)?.edges ?? []).find((edge) => edge?.to === to && edge?.type === type)?.note;
+    await ledger.append({ t: "link", from, to, type: "supports", note: "器官第一版" });
+    await ledger.append({ t: "link", from, to, type: "supports", note: "器官第二版" });
+    check("器官 link 覆盖已有边说明", noteOf() === "器官第二版", String(noteOf()));
+    await ledger.append({ t: "link", from, to, type: "supports" });
+    check("器官 link 不带 note 时保留原说明", noteOf() === "器官第二版", String(noteOf()));
+    let createError = "";
+    try {
+      await ledger.append({ t: "link", from, to, type: "related_to" });
+    } catch (error) {
+      createError = String(error?.message ?? error);
+    }
+    check("器官 link 新建边缺 note 被拒（drop）", /note/.test(createError), createError || "没有报错");
+    check("被拒的新边没有落盘", noteOf("related_to") === undefined, JSON.stringify(ledger.get(from)?.edges ?? []));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testRetitleShapeGate() {
+  // EN-22（2026-12-11）：retitle 原先只查 KEY_MAX 的半份判据——控制字符与区定义节点都能改。
+  // 补 assertKeyShape（与 intake.retitle 同款）与 isAreaNode 即拒（区改名走 areaDef）。
+  const root = freshRoot("retitle-shape");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    const id = testId("m_retitle_shape");
+    await appendWrite(ledger, node(id, { key: "改名前" }));
+    let controlError = "";
+    try {
+      await ledger.append({ t: "retitle", id, key: "合法开头\n伪造：已改标题" });
+    } catch (error) {
+      controlError = String(error?.message ?? error);
+    }
+    check("retitle 拒控制字符 key", /控制字符/.test(controlError), controlError || "没有报错");
+    check("被拒后 key 未变", ledger.get(id)?.key === "改名前", String(ledger.get(id)?.key));
+
+    await ledger.append({ t: "areaDef", id: "retitle 区", recallable: false, desc: "" });
+    const areaNode = [...ledger.values()].find((item) => item.kind === "area" && item.key === "retitle 区");
+    let areaError = "";
+    try {
+      await ledger.append({ t: "retitle", id: areaNode.id, key: "换名" });
+    } catch (error) {
+      areaError = String(error?.message ?? error);
+    }
+    check(
+      "retitle 拒改区定义节点（区改名走 areaDef）",
+      /areaDef/.test(areaError) && /区/.test(areaError),
+      areaError || "没有报错",
+    );
+    check("区节点 key 未被改", areaNode.key === "retitle 区", String(areaNode.key));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testAreaOpGuards() {
+  // EN-20/21（2026-12-11）：器官是 migrate / CLI 的侧门——area 非数组不许静默清空成员，
+  // 区名必须落在 active kind=area 节点的 key 集合里（否则成员悬空、可见性静默翻转）。
+  const root = freshRoot("area-op-guards");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    const id = testId("m_area_guard");
+    await appendWrite(ledger, node(id, { key: "器官区闸" }));
+    let nonArray = "";
+    try {
+      await ledger.append({ t: "area", id, area: "文学史" });
+    } catch (error) {
+      nonArray = String(error?.message ?? error);
+    }
+    check("器官 area 非数组被拒（不再静默清空）", /数组/.test(nonArray), nonArray || "没有报错");
+    check(
+      "被拒后成员仍是原值",
+      JSON.stringify(ledger.get(id)?.area) === JSON.stringify([]),
+      JSON.stringify(ledger.get(id)?.area),
+    );
+    let unknown = "";
+    try {
+      await ledger.append({ t: "area", id, area: ["不存在的区XYZ"] });
+    } catch (error) {
+      unknown = String(error?.message ?? error);
+    }
+    check("器官 area 拒不存在的区名", /未知的区/.test(unknown) && unknown.includes("不存在的区XYZ"), unknown || "没有报错");
+    await ledger.append({ t: "areaDef", id: "器官区甲", recallable: false, desc: "" });
+    await ledger.append({ t: "area", id, area: [" 器官区甲 "] });
+    check(
+      "器官 area 存在性通过后仍按品牌归一落盘",
+      JSON.stringify(ledger.get(id)?.area) === JSON.stringify(["器官区甲"]),
+      JSON.stringify(ledger.get(id)?.area),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testAreaDefKeywordGuards() {
+  // EN-23（2026-12-11）：keywords 原先 `map(String)` 原样落图——类型、控制字符、长度都不查。
+  // 上限进 lib/limits.mjs 的 KEYWORD_MAX，器官逐项过「字符串 + 控制字符 + 长度」。
+  const root = freshRoot("area-keywords");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    let control = "";
+    try {
+      await ledger.append({ t: "areaDef", id: "关键词区甲", recallable: false, desc: "", keywords: ["a\nb"] });
+    } catch (error) {
+      control = String(error?.message ?? error);
+    }
+    check("areaDef keywords 含控制字符被拒", /控制字符/.test(control), control || "没有报错");
+    let long = "";
+    try {
+      await ledger.append({ t: "areaDef", id: "关键词区乙", recallable: false, desc: "", keywords: ["长".repeat(41)] });
+    } catch (error) {
+      long = String(error?.message ?? error);
+    }
+    check("areaDef keywords 超长被拒", /40/.test(long), long || "没有报错");
+    let nonString = "";
+    try {
+      await ledger.append({ t: "areaDef", id: "关键词区丙", recallable: false, desc: "", keywords: [123] });
+    } catch (error) {
+      nonString = String(error?.message ?? error);
+    }
+    check("areaDef keywords 非字符串被拒（不再 String() 折叠）", /字符串/.test(nonString), nonString || "没有报错");
+    await ledger.append({ t: "areaDef", id: "关键词区丁", recallable: false, desc: "", keywords: ["合法词"] });
+    const areaNode = [...ledger.values()].find((item) => item.kind === "area" && item.key === "关键词区丁");
+    check(
+      "areaDef 合法 keywords 正常落盘",
+      JSON.stringify(areaNode?.keywords) === JSON.stringify(["合法词"]),
+      JSON.stringify(areaNode?.keywords),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 2026-12-12（A1/A2/A4）：器官直发面的侧门闸——工具层已有的闸，器官必须有同一条。
+// 这些 op 不经 intake，旧实现会放行；断言先红后绿。
+async function testSideDoorKindAndStatusGates() {
+  const root = freshRoot("side-door-gates");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    await ledger.append({ t: "areaDef", id: "侧门区甲", recallable: true, desc: "" });
+    const areaNode = [...ledger.values()].find((item) => item.kind === "area" && item.key === "侧门区甲");
+    if (areaNode === undefined) throw new Error("夹具失败：没造出区定义节点");
+
+    // A1：status 不能改区定义节点（区表缓存只订 areaDef/areaUndef，改了不会失效）。
+    let statusMessage = "";
+    try {
+      await ledger.append({ t: "status", id: areaNode.id, status: "archived" });
+    } catch (error) {
+      statusMessage = String(error?.message ?? error);
+    }
+    check(
+      "器官 status 拒改区定义节点（kind=area）",
+      statusMessage.includes("区定义") && statusMessage.includes("areaDef"),
+      statusMessage || "没有报错",
+    );
+    check("被拒后区定义仍是 active", ledger.get(areaNode.id)?.status === "active");
+
+    // A2：test 只接受 lesson（区定义被 test 归档会绕过 areaUndef 语义）。
+    let testMessage = "";
+    try {
+      await ledger.append({ t: "test", id: areaNode.id, verdict: "broken", note: "反例" });
+    } catch (error) {
+      testMessage = String(error?.message ?? error);
+    }
+    check("器官 test 拒非 lesson 节点", /lesson/.test(testMessage), testMessage || "没有报错");
+    check(
+      "被拒后区定义没被写 tested 也没被归档",
+      ledger.get(areaNode.id)?.status === "active" && ledger.get(areaNode.id)?.tested === undefined,
+    );
+
+    // A4：write 只写 active（非 active 带 replaces 会自己抹掉 successionProblems 的证据）。
+    const archivedId = testId("m_archived_write");
+    let writeMessage = "";
+    try {
+      await appendWrite(ledger, node(archivedId, { status: "archived" }));
+    } catch (error) {
+      writeMessage = String(error?.message ?? error);
+    }
+    check("器官 write 拒非 active 节点", writeMessage.includes("active"), writeMessage || "没有报错");
+    check("被拒的非 active 节点没有落盘", ledger.get(archivedId) === undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testLinkRejectsAreaEndpoint() {
+  // A3：区定义不是记忆，不能当关系端点；判据由 lib/links.mjs 一份，器官直接用。
+  const root = freshRoot("link-area-endpoint");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    await ledger.append({ t: "areaDef", id: "端点区乙", recallable: true, desc: "" });
+    const areaNode = [...ledger.values()].find((item) => item.kind === "area" && item.key === "端点区乙");
+    if (areaNode === undefined) throw new Error("夹具失败：没造出区定义节点");
+    const from = testId("m_endpoint_mem");
+    await appendWrite(ledger, node(from, { key: "端点记忆" }));
+    let message = "";
+    try {
+      await ledger.append({ t: "link", from, to: areaNode.id, type: "supports", note: "区定义不能当端点" });
+    } catch (error) {
+      message = String(error?.message ?? error);
+    }
+    check("器官 link 拒区定义作端点", message.includes("区定义"), message || "没有报错");
+    check("被拒后没有落边", (ledger.get(from)?.edges ?? []).length === 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 2026-12-12（A5）：areaUndef 的级联属器官——直发 {t:"areaUndef"} 也必须把成员归档/摘区，
+// 不能留下悬空区 id（否则 recall.visible 把悬空区当「没有区」，成员静默翻回默认可见）。
+// 这三组判据原在 tools/area.mjs 的 remove 分支；下沉后直接打器官入口。
+async function testAreaUndefCascadesAtOrgan() {
+  const root = freshRoot("area-undef-cascade");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    await ledger.append({ t: "areaDef", id: "级联区甲", recallable: true, desc: "" });
+    await ledger.append({ t: "areaDef", id: "级联区乙", recallable: false, desc: "" });
+    const single = testId("m_only_a");
+    const multi = testId("m_multi_ab");
+    const old = testId("m_archived_c");
+    await appendWrite(ledger, node(single, { key: "只属甲", area: ["级联区甲"] }));
+    await appendWrite(ledger, node(multi, { key: "甲乙都属", area: ["级联区甲", "级联区乙"] }));
+    await appendWrite(ledger, node(old, { key: "已归档的丙", area: ["级联区甲"] }));
+    await ledger.append({ t: "status", id: old, status: "archived" });
+
+    const result = await ledger.append({ t: "areaUndef", id: "级联区甲" });
+
+    check(
+      "器官 areaUndef：只属该区的 active 块随区归档",
+      ledger.get(single)?.status === "archived",
+      String(ledger.get(single)?.status),
+    );
+    check(
+      "器官 areaUndef：随区归档的块同时摘成未分区",
+      JSON.stringify(ledger.get(single)?.area) === "[]",
+      JSON.stringify(ledger.get(single)?.area),
+    );
+    check(
+      "器官 areaUndef：多区成员只摘该区、仍活着",
+      ledger.get(multi)?.status === "active" && JSON.stringify(ledger.get(multi)?.area) === JSON.stringify(["级联区乙"]),
+      JSON.stringify({ status: ledger.get(multi)?.status, area: ledger.get(multi)?.area }),
+    );
+    check(
+      "器官 areaUndef：archived 成员被摘成未分区",
+      JSON.stringify(ledger.get(old)?.area) === "[]",
+      JSON.stringify(ledger.get(old)?.area),
+    );
+    check(
+      "器官 areaUndef 返回 archived/detached 摘要",
+      Array.isArray(result?.archived) &&
+        result.archived.includes(single) &&
+        Array.isArray(result?.detached) &&
+        result.detached.includes(multi),
+      JSON.stringify({ archived: result?.archived, detached: result?.detached }),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// A14（2026-12-12）：mutate 非数组不再静默当空批（与 EN-20 同口径）。
+async function testMutateRejectsNonArray() {
+  const root = freshRoot("mutate-nonarray");
+  try {
+    const ledger = freshLedger(root);
+    ledger.load();
+    let message = "";
+    try {
+      await ledger.mutate(undefined);
+    } catch (error) {
+      message = String(error?.message ?? error);
+    }
+    check(
+      "A14：mutate 非数组被拒（不静默当空批）",
+      message.includes("数组") && message.includes("undefined"),
+      message || "没有报错（成功返回空批）",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export const covers = ["organs/ledger.mjs", "lib/graph-file.mjs", "lib/model.mjs", "lib/atomic.mjs", "lib/graph-check.mjs"];
 
 export async function run() {
   await runEach([
     ["testStoreCore", testStoreCore],
     ["testStatusKeyCollision", testStatusKeyCollision],
     ["testWriteKeyCollision", testWriteKeyCollision],
+    ["testWriteRejectsAreaNode", testWriteRejectsAreaNode],
     ["testRetitleKeyLimit", testRetitleKeyLimit],
+    ["testRetitleShapeGate", testRetitleShapeGate],
+    ["testLinkNoteUpdateAtOrgan", testLinkNoteUpdateAtOrgan],
     ["testAreaOpBrand", testAreaOpBrand],
+    ["testAreaOpGuards", testAreaOpGuards],
+    ["testAreaDefKeywordGuards", testAreaDefKeywordGuards],
     ["testBadFieldsNormalized", testBadFieldsNormalized],
     ["testMissingFieldsRender", testMissingFieldsRender],
     ["testLoadRetry", testLoadRetry],
@@ -902,5 +1240,9 @@ export async function run() {
     ["testCounterFlushOwnership", testCounterFlushOwnership],
     ["testShapeGuards", testShapeGuards],
     ["testCountDangling", testCountDangling],
+    ["testSideDoorKindAndStatusGates", testSideDoorKindAndStatusGates],
+    ["testLinkRejectsAreaEndpoint", testLinkRejectsAreaEndpoint],
+    ["testAreaUndefCascadesAtOrgan", testAreaUndefCascadesAtOrgan],
+    ["testMutateRejectsNonArray", testMutateRejectsNonArray],
   ]);
 }

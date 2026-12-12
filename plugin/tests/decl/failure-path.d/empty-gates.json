@@ -1,0 +1,34 @@
+{
+  "entries": {
+    "domains/relations.mjs::link#throw:throw new Error(~5233f2aa~3": {
+      "why": "note 是可选参数：空串曾被折成「没给 note」（已有边 keep / 新建边 drop），两种含义都说不出口；可选参数不想写说明就整个省略该字段。",
+      "assertion": "relations「空 note 被拒（不再当作没给）」触发这条 throw。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/relations.mjs::link#throw:throw new Error(~5233f2aa~2": {
+      "why": "note 是可选参数但不是「非字符串也收」：数字/对象曾被 String() 折成字面说明落盘；非字符串一律拒。",
+      "assertion": "relations「note 传非字符串被拒（不折成字面说明）」触发这条 throw。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "domains/relations.mjs::unlink#throw:throw new Error(`to 不能为空字符串；收到 ${JSON.st~f80233ba": {
+      "why": "to 是 required：空串曾静默走 removed:false，把「没撤到」伪装成幂等无操作；required 参数没有省略出路。",
+      "assertion": "relations「unlink 的空 to 被拒（不再静默 removed:false）」触发这条 throw。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/ps.mjs::validateArgs#throw:throw new Error(~5233f2aa": {
+      "why": "workdir 是可选参数：空串曾被 resolveWorkdir 折成 session cwd，与身份卡 empty=illegal 相反；不想指定就整个省略该字段。",
+      "assertion": "ps「ps：workdir 空串被拒（不落 session cwd）」触发这条 throw。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "tools/search.mjs::execute#throw:throw new Error(~5233f2aa~3": {
+      "why": "scope 是可选参数：空串曾被 scopeKeyOf 折成「不限定」，让「传错了」与「不想限定」分不开；不想限定就整个省略该字段。",
+      "assertion": "tools「空 scope 被拒（不再折成不限定）」触发这条 throw。",
+      "semantic": "rejected",
+      "check": "executable"
+    }
+  }
+}

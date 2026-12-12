@@ -11,12 +11,12 @@
 // 与宿主的 edit/write 同基准。
 
 import { existsSync } from "./fs-kernel.mjs";
-import { dirname, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { parseArgs, pathArg } from "./guard-args.mjs";
 import { readText } from "./text-io.mjs";
 import { checkDocs, collectDocs } from "./doc-policy.mjs";
 import { checkRefs } from "./doc-refs.mjs";
-import { WORKSPACE_ROOT_MISSING, pathKey, posixPath, resolveTarget, workspaceRootProvider } from "./guard-path.mjs";
+import { WORKSPACE_ROOT_MISSING, posixPath, resolveTarget, workspaceRootProvider } from "./guard-path.mjs";
 import { isMemoryDoc } from "./docs-backup.mjs";
 import { isChangelog } from "./paths.mjs";
 

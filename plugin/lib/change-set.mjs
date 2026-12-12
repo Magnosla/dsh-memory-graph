@@ -165,20 +165,17 @@ export function pkgRuntimeFingerprint(pkg) {
   return JSON.stringify(PKG_RUNTIME_FIELDS.map((key) => [key, pkg?.[key] ?? null]));
 }
 
-/** 旧目录判据（只在没传 runtime 的兜底路径用；新调用方传 runtimeFiles 的结果）。 */
-const LOADED_DIRS = ["lib/", "organs/", "tools/", "wire/"];
-
 /**
  * file 改了要不要 set_plugin 重载。
  * 规则在 INPUT_RULES（2026-12-06 单源）：always=是、never=否、pkg=看运行期字段（gate 比指纹）、
- * runtime=按 import 闭包判；不传 runtime 时退回按目录判（旧调用方兜底，会多报）。
+ * runtime=按 import 闭包判；不传 runtime 直接抛错（目录兜底已删，2026-12-12）。
  */
 export function needsReload(file, runtime) {
   const rule = inputRuleOf(file);
   if (rule.reload === "always") return true;
   if (rule.reload === "never" || rule.reload === "pkg") return false;
-  if (runtime !== undefined) return runtime.has(file);
-  return file === entryName() || LOADED_DIRS.some((dir) => file.startsWith(dir));
+  if (!(runtime instanceof Set)) throw new Error("needsReload 需要 runtime：无 runtime 的目录兜底已删（2026-12-12）");
+  return runtime.has(file);
 }
 
 /** 不进插件进程、但换掉之后要刷新页面才看到的资源。 */

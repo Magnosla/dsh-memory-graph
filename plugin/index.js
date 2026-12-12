@@ -14,6 +14,7 @@ import { createDiaryWrite } from "./organs/diary-write.mjs";
 import { protocolAuthority, statusStepHealth } from "./lib/inject.mjs";
 import { WORKSPACE_ROOT_FIX, WORKSPACE_ROOT_REASON } from "./lib/guard-path.mjs";
 import { pwshPostExecute } from "./lib/post-execute.mjs";
+import { rewriteDecisionContent } from "./lib/post-execute-rewrite.mjs";
 import { createGrepSummary } from "./organs/grep-summary.mjs";
 import { createHostEdgeWire } from "./wire/host-edge.mjs";
 import { createPsTool } from "./tools/ps.mjs";
@@ -36,10 +37,9 @@ import { createRecall } from "./domains/recall.mjs";
 import { createUsage } from "./organs/usage.mjs";
 import { createInjection } from "./organs/injection.mjs";
 import { createDiary } from "./organs/diary.mjs";
-import { createDocSync } from "./lib/doc-sync.mjs";
+import { createDocSync, DOC_MISSING } from "./lib/doc-sync.mjs";
 import { createTurnKind } from "./organs/turn-kind.mjs";
 import { createIntake } from "./domains/intake.mjs";
-import { nodeKinds, PROVENANCES } from "./lib/node-tables.mjs";
 import { backupBeforeEdit } from "./profile-backup.mjs";
 import { expectedToolNames, maintenanceNames } from "./lib/tool-face.mjs";
 import { createGuards } from "./organs/guards.mjs";
@@ -122,6 +122,15 @@ export function apply(ctx, config) {
   // 2026-12-07：root 必须 resolve——相对路径会被宿主按当前 cwd 解释，CLI 又不认非绝对提示，
   // 两边会各用一棵库。
   const root = dataDirFrom(config?.root, MEMORY_DIR);
+  // A7–A9：布尔配置只接受 true/false；字符串 "true"/"yes"/1 都是配置错（整个省略该字段才取默认）。
+  const configProblems = [];
+  for (const name of ["maintenance", "loadState", "docSync"]) {
+    const value = config?.[name];
+    if (value !== undefined && typeof value !== "boolean") {
+      configProblems.push(`config.${name} 必须是布尔（true/false），收到 ${JSON.stringify(value)}；不要用字符串或数字，整个省略该字段才取默认`);
+    }
+  }
+  if (configProblems.length > 0) throw new Error(`配置错误：\n- ${configProblems.join("\n- ")}`);
   const loadState = createLoadState({ root });
   // 自检写入是副作用：检查/夹具类的一次性实例可关掉，免把真实库的 load-state 刷成自己。
   const enabled = config?.loadState !== false;
@@ -198,11 +207,26 @@ function applyPlugin(ctx, config) {
   // 相对路径以**手册所在的记忆系统根**（数据根的上两级，与默认值同源）为基准，不按宿主 cwd：
   // 按 cwd 解释时宿主与 CLI 各读一份，而文档校验照样绿。
   const docBase = resolve(root, "..", "..");
-  const configuredDoc = String(config?.docPath ?? "").trim();
-  const docPath = configuredDoc === "" ? join(docBase, "手册.md") : resolve(docBase, configuredDoc);
+  // A7（2026-12-12 定稿口径）：「未设置」= 省略字段。显式配置了就必须解析成功；
+  // 空串不是「未设置」，按类型错处理（docPath 不声明「空有意义」）。
+  const hasDocConfig = Object.prototype.hasOwnProperty.call(config ?? {}, "docPath");
+  let docConfigError = "";
+  let docPath;
+  if (!hasDocConfig) {
+    docPath = join(docBase, "手册.md");
+  } else if (typeof config.docPath !== "string") {
+    docConfigError = `docPath 必须是字符串（收到 ${JSON.stringify(config.docPath)}）；不配置就整个省略该字段`;
+    docPath = join(docBase, "手册.md");
+  } else if (config.docPath.trim() === "") {
+    docConfigError = "docPath 配成了空串——空串不是「未设置」（省略该字段才用默认）；改成有效路径，或删掉这项配置";
+    docPath = join(docBase, "手册.md");
+  } else {
+    docPath = resolve(docBase, config.docPath.trim());
+  }
   // 现场手册 vs 副本（C-11）：只有现场手册才把数据根显式交给 doc-sync——副本（测试/临时树）
   // 旁边没有 data/ 是正常的，不该被当成「区表算不出」。
   const isLiveDoc = resolve(docPath) === resolve(join(PLUGIN_DIR, "..", "手册.md"));
+  const DOC_SYNC = config?.docSync !== false;
   const docSync = createDocSync({
     pluginDir: PLUGIN_DIR,
     docPath,
@@ -290,8 +314,17 @@ function applyPlugin(ctx, config) {
   }
   writeRootHintOnce();
   try {
-    const docResult = docSync.plan();
-    if (docResult.missing !== true) {
+    const docResult = DOC_SYNC ? docSync.plan() : { ok: false, missing: true, reason: "disabled", drift: [], uncovered: [], stale: [] };
+    // 2026-12-12（C21b）：哨兵的另一半——配置了 docPath 却指向不存在的文件，原先落进
+    // plan() 的 `missing:true` 分支，状态行一个字都不说，文档校验整段静默关闭。
+    // check-injection 是「指到不存在处做只读体检」的设计内用法，由 config-decl 标 intentional；
+    // 正常用户打错一个字也走到同一条路，所以必须说出来。默认路径缺失（副本/临时库）仍静默。
+    if (docConfigError !== "") {
+      // A7：显式配置坏了（空串/非字符串）是最该说的一类——不能落进「默认路径缺失」的静默分支。
+      docWarn = `，【配置错误：${docConfigError}】`;
+    } else if (docResult.missing === true && docResult.reason === DOC_MISSING) {
+      docWarn = `，【文档校验：docPath 指向的文件不存在：${docPath}（改对路径或删掉这项配置）】`;
+    } else if (docResult.missing !== true) {
       if (!docResult.ok) {
         docWarn = `，【文档校验：算不出该写什么（${docResult.reason ?? "未知原因"}）】`;
       } else {
@@ -453,7 +486,7 @@ function applyPlugin(ctx, config) {
           budget: staticText.budget,
         });
       } catch (error) {
-        return `【记忆插件：静态注入读失败】${String(error?.message ?? error).slice(0, 200)}。修好 inject.json 的单文件上限再重载；在此期间记忆工具照常可用。`;
+        return `【记忆插件：静态注入读失败】${String(error?.message ?? error).slice(0, 200)}。修好 inject.json 的上限/总预算再重载；在此期间记忆工具照常可用。`;
       }
     },
   });
@@ -557,23 +590,16 @@ function applyPlugin(ctx, config) {
       guards.dropRead(exec);
     }
     // grep 结果过大：全文写临时目录，只回摘要（前 20 条 + 按文件的本地行号范围）。
+    // 内容改写是纯函数（lib/post-execute-rewrite.mjs）：本 handler 不再自己拼 content，只决定调不调。
     if (exec?.name === "grep" && decision?.kind === "accept" && result?.isError !== true) {
       try {
-        const blocks = Array.isArray(decision.content)
-          ? decision.content
-          : Array.isArray(result?.content)
-            ? result.content
-            : [];
-        const text = blocks.map((block) => (block?.type === "text" ? String(block.text ?? "") : "")).join("\n");
-        const summarized = grepSummary.summarize(text);
-        if (summarized !== null) {
-          decision = {
-            // 宿主契约把 additionalContexts 当批结果的一部分；重建 content 不能把它丢掉（对齐 glob 分支）。
-            ...(decision.additionalContexts !== undefined ? { additionalContexts: decision.additionalContexts } : {}),
-            kind: "accept",
-            content: [{ type: "text", text: summarized.summary }],
-          };
-        }
+        const rewritten = rewriteDecisionContent({
+          exec,
+          result,
+          decision,
+          summarize: (text) => grepSummary.summarize(text),
+        });
+        if (rewritten !== null) decision = rewritten;
       } catch {
         // 摘要失败保留原结果：不能让 grep 整体坏掉。
       }
@@ -754,7 +780,7 @@ function applyPlugin(ctx, config) {
   }
 
   registerTool(
-    createWriteTool({ defineTool, KINDS: nodeKinds(), PROVENANCES, ledger, write, usage, nearOf }),
+    createWriteTool({ defineTool, ledger, write, usage, nearOf }),
   );
 
   registerTool(createTestTool({ defineTool, ledger, write }));

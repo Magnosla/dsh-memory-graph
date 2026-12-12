@@ -2,7 +2,7 @@
 //
 // 拥有：
 //   ① 命令前缀（无 BOM UTF8 + 静默进度 + 文本 cmdlet 默认 UTF8）——拼进命令串，不依赖 profile；
-//   ② 失败分类（spawn / decode = 通道坏；超时、非零退出不是）；
+//   ② 失败分类（spawn = 通道坏；超时、非零退出、输出里的 U+FFFD 都不是）；
 //   ③ resolvePsSpec / foregroundPsResult / runPsCommand：一次 resolve → execute → result；
 //   ④ 作业适配（psJobHooks / psJobSources / jobOutcomeOf）：进程仍由本侧经 ctx.shell 起，
 //      作业只把它的生命周期（done / kill / 两条拉取式输出流）接到宿主的作业注册表上。
@@ -12,7 +12,7 @@
 // 依赖：无（不读文件、不读时钟；不 import 宿主包）。
 // 契约：
 //   commandWithPrefix(command) → string
-//   classifyRun(result) → { broken:boolean, reason:'spawn'|'decode'|null }
+//   classifyRun(result) → { broken:boolean, reason:'spawn'|null }
 //   validateEscalationArgs(sandboxPermissions, justification) → void（不成对/空理由抛 PsEscalationError）
 //   approvePsEscalation(request) → Promise<SandboxMode>（同 mode 直返；不更宽/none/拒绝各有 code）
 //   modeRank(mode) / isWider(requested, effective)：宽度阶梯的唯一判断；未知模式抛错
@@ -45,25 +45,29 @@ export function commandWithPrefix(command) {
   return ENCODING_PREFIX + String(command ?? "");
 }
 
-/** 输出解码失败：UTF-8 解码器遇到非法字节会写 U+FFFD；出现它说明字节流不是 UTF-8。 */
-export function looksDecodeBroken(text) {
-  return String(text ?? "").includes("\uFFFD");
+/**
+ * 截断的**边界伪影**：宿主契约见 `immunity/tables/host-contracts.mjs#HC-1`（保留尾部、字节级丢头、
+ * 保留段整段解码）。切口落在多字节字符中间时，解码器只在**保留段第一个字符**给出一个 U+FFFD——
+ * 这是本函数只剥 `text[0]` 的根据；其余位置的 U+FFFD 是内容，不剥、也不判病。
+ */
+function withoutTruncationArtifact(stream) {
+  if (stream?.truncated !== true || typeof stream.text !== "string" || stream.text[0] !== "\uFFFD") return stream;
+  return { ...stream, text: stream.text.slice(1) };
 }
 
 /**
- * 失败分类：通道坏只有两类——起进程失败、输出解码失败。
- * 命令非零退出是命令自己的结果；`timeoutMs` 是调用方给的参数，超时是命令没跑完，
- * 不是通道的病；调用方取消也不是。这三类都不进「通道坏」计数。
+ * 失败分类：通道坏只有一类——起进程失败。
+ * 命令非零退出是命令自己的结果；`timeoutMs` 是调用方给的参数，超时是命令没跑完；
+ * 调用方取消也不是；输出里的 U+FFFD 同样不是——它可能是命令自己写出的内容，也可能是截断边界
+ * 那一位（后者由 {@link withoutTruncationArtifact} 按位置剥掉）。宿主拿到的是原始字节、按 UTF-8
+ * 解码（`output.js` 的 readFrom/finalize），解码后的文本无法区分「非法字节」与「字面 FFFD」，
+ * 再判 decode 只会误伤合法输出（2026-12-12 实测：`Select-String | Format-Table` 的截断输出里
+ * 出现中段 U+FFFD，曾被误报成 `[ps: output decode failed]`）。
  * @param {object|null} result ShellRunResult 形状；null/非对象按 spawn 处理（调用方没拿到结果）。
- * @returns {{broken:boolean, reason:'spawn'|'decode'|null}}
+ * @returns {{broken:boolean, reason:'spawn'|null}}
  */
 export function classifyRun(result) {
   if (result === null || typeof result !== "object") return { broken: true, reason: "spawn" };
-  // 截断是从尾部切的，可能把多字节字符切在中间，产生边界 U+FFFD；那不是解码病。
-  const decodeBroken = (stream) => stream?.truncated !== true && looksDecodeBroken(stream?.text);
-  if (decodeBroken(result.stdout) || decodeBroken(result.stderr)) {
-    return { broken: true, reason: "decode" };
-  }
   return { broken: false, reason: null };
 }
 
@@ -163,7 +167,15 @@ export function validateEscalationArgs(sandboxPermissions, justification) {
       "SANDBOX_ESCALATION_INVALID_ARGUMENT",
     );
   }
-  if (justification !== undefined && String(justification).trim().length === 0) {
+  // NULL-1（2026-12-12）：先判类型再判空。String(null) = "null" 非空，旧实现会让 null 一路进审批，
+  // 话术渲染成「权限：null」；JSON 的 null 不是「没给」，是类型错。
+  if (justification !== undefined && typeof justification !== "string") {
+    throw escalationNotRun(
+      `ps：justification 必须是字符串；收到 ${JSON.stringify(justification)}（null/数字不会渲染成提权理由）。`,
+      "SANDBOX_ESCALATION_INVALID_ARGUMENT",
+    );
+  }
+  if (typeof justification === "string" && justification.trim().length === 0) {
     throw escalationNotRun("ps：justification 必须是一句非空说明", "SANDBOX_ESCALATION_INVALID_ARGUMENT");
   }
 }
@@ -297,8 +309,8 @@ export function psResultOf(cwd, result) {
     timedOut: result.timedOut,
     aborted: result.aborted,
     timeoutMs: result.timeoutMs,
-    stdout: result.stdout,
-    stderr: result.stderr,
+    stdout: withoutTruncationArtifact(result.stdout),
+    stderr: withoutTruncationArtifact(result.stderr),
     ...result.sandbox !== undefined ? { sandbox: result.sandbox } : {},
     channel: classifyRun(result),
   };

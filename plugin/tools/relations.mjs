@@ -2,8 +2,9 @@
 //
 // 拥有：schema、execute 的形状校验入口（required 不是运行时保证，域里还会逐项再查）、渲染。
 // 不拥有：关系语义、扇出收集（域）、节点表（ledger，由 index 注入域）。
-// 依赖：lib/links 的类型枚举、注入的 relations 端口。
+// 依赖：lib/links 的类型枚举、注入的 relations 端口、lib/format 的 flat（渲染折叠换行）。
 import { linkTypes } from "../lib/links.mjs";
+import { flat } from "../lib/format.mjs";
 
 export function createRelationTools({ defineTool, relations }) {
   const link = defineTool({
@@ -19,7 +20,7 @@ export function createRelationTools({ defineTool, relations }) {
         // 非必填（2026-12-02）：描述承诺「已存在的边重连不必再写」，schema 标 required 就让这句
         // 承诺永远不可达。真正的要求在领域里——新建边缺 note 会被拒（domains/relations.mjs）。
         required: false,
-        description: "一句话写明凭什么连（证据、推理或出处）。新建边必填；已存在的边重连不必再写",
+        description: "一句话写明凭什么连（证据、推理或出处）。新建边必填；已存在的边重连不必再写。可选；不想用就整个省略，不要传 null",
       },
     },
     output: {
@@ -27,17 +28,20 @@ export function createRelationTools({ defineTool, relations }) {
       render: (_args, value) => {
         const lines = [`从 ${value.from} --${value.type}-->：`];
         if ((value.linked ?? []).length > 0) {
-          lines.push(`新连 ${value.linked.length} 条（${value.linked.join("、")}）`);
+          lines.push(`新连 ${value.linked.length} 条（${value.linked.map(flat).join("、")}）`);
         }
         if ((value.noted ?? []).length > 0) {
-          lines.push(`补上说明 ${value.noted.length} 条（${value.noted.join("、")}）`);
+          lines.push(`补上说明 ${value.noted.length} 条（${value.noted.map(flat).join("、")}）`);
+        }
+        if ((value.updated ?? []).length > 0) {
+          lines.push(`更新说明 ${value.updated.length} 条（${value.updated.map(flat).join("、")}）`);
         }
         if ((value.existed ?? []).length > 0) {
-          lines.push(`已存在 ${value.existed.length} 条（${value.existed.join("、")}）`);
+          lines.push(`已存在 ${value.existed.length} 条（${value.existed.map(flat).join("、")}）`);
         }
         if ((value.rejected ?? []).length > 0) {
           lines.push(
-            `跳过 ${value.rejected.length} 条：${value.rejected.map((r) => `${r.id}（${r.reason}）`).join("、")}`,
+            `跳过 ${value.rejected.length} 条：${value.rejected.map((r) => `${flat(r?.id)}（${flat(r?.reason)}）`).join("、")}`,
           );
         }
         return [{ type: "text", text: lines.join("\n") }];
@@ -69,8 +73,8 @@ export function createRelationTools({ defineTool, relations }) {
         {
           type: "text",
           text: value.removed
-            ? `已撤：${value.from} --${value.type}--> ${value.to}`
-            : `本来就没有这条关系：${value.from} --${value.type}--> ${value.to}`,
+            ? `已撤：${flat(value.from)} --${flat(value.type)}--> ${flat(value.to)}`
+            : `本来就没有这条关系：${flat(value.from)} --${flat(value.type)}--> ${flat(value.to)}`,
         },
       ],
     },

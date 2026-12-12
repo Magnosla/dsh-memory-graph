@@ -10,6 +10,7 @@ import { createReloadGuard } from "../../lib/reload-guard.mjs";
 import { isUnder } from "../../lib/guard-path.mjs";
 import { createPwshGuard, isMutationVerb, lex } from "../../lib/pwsh-guard.mjs";
 import { createMutationGuard } from "../../lib/mutation-guard.mjs";
+import { createSelftestGuard } from "../../lib/selftest-guard.mjs";
 import { isShellCall, shellToolNames } from "../../lib/shell-tools.mjs";
 import { createPluginManagerGuard } from "../../lib/plugin-manager-guard.mjs";
 import { mutationInFlight } from "../../lib/mutation-lock.mjs";
@@ -24,6 +25,7 @@ export const covers = [
   "lib/reload-guard.mjs",
   "lib/pwsh-guard.mjs",
   "lib/mutation-guard.mjs",
+  "lib/selftest-guard.mjs",
   "lib/shell-tools.mjs",
   "lib/shell-workdir.mjs",
   "lib/plugin-manager-guard.mjs",
@@ -94,6 +96,16 @@ export async function run() {
     check("pwsh 守卫：rm -rf 首次警告", typeof forced === "string", String(forced));
     const outside = call("Remove-Item D:\\other\\x");
     check("pwsh 守卫：工作区外绝对路径首次警告", typeof outside === "string", String(outside));
+    // 2026-12-12：`~`/`~/`/`~\` 由 shell 展开到用户主目录，永远不在工作目录里——按「工作目录外」处理。
+    const home = call("Remove-Item ~\\x");
+    check("pwsh 守卫：~ 开头目标按工作目录外首次警告", typeof home === "string", String(home));
+    check(
+      "pwsh 守卫：~ 目标文案不猜绝对路径",
+      typeof home === "string" && home.includes("目标：目标无法确定"),
+      String(home),
+    );
+    check("pwsh 守卫：~/ 形态的移动同样警告", typeof call("Move-Item ~/docs/data") === "string");
+    check("pwsh 守卫：裸 ~ 同样警告", typeof call("Remove-Item ~") === "string");
     check("pwsh 守卫：-Force 首次警告", typeof call("Remove-Item .\\a -Force") === "string");
     check("pwsh 守卫：通配目标首次警告", typeof call("Remove-Item .\\a*") === "string");
     check("pwsh 守卫：变量目标首次警告", typeof call("Remove-Item $x") === "string");
@@ -240,6 +252,48 @@ export async function run() {
       JSON.stringify(verbSamples.map((word) => [word, isMutationVerb(word)])),
     );
 
+    // GW-N1（2026-12-12）：脚本块 `{ … }` 递归后块内命令位置可见；判定口径不变（三形态照旧）。
+    const blockVisible = (command) =>
+      lex(command).statements.some((s) => isMutationVerb(s.trim().split(/\s+/)[0] ?? ""));
+    for (const [label, command] of [
+      ["%{ } 块", "%{ Remove-Item .\\x -Recurse }"],
+      ["% { } 带空格块", "% { Remove-Item .\\x }"],
+      ["& { } 块", "& { Remove-Item .\\x }"],
+      ["if ($true) { } 块", "if ($true) { Remove-Item .\\x }"],
+      ["foreach … { } 块", "foreach ($i in 1..3) { Remove-Item $i }"],
+      ["$x = { } 赋值位", "$x = { Remove-Item .\\x }"],
+    ]) {
+      check(`pwsh 守卫：块内命令位置可见（${label}）`, blockVisible(command), JSON.stringify(lex(command).statements));
+    }
+    check("pwsh 守卫：块内 -Recurse 会警告", typeof call("%{ Remove-Item .\\x -Recurse }") === "string");
+    check("pwsh 守卫：块内变量目标会警告", typeof call("foreach ($i in 1..3) { Remove-Item $i }") === "string");
+    check(
+      "pwsh 守卫：块内单文件相对删除与顶层同判（都不拦）",
+      call("& { Remove-Item .\\x }") === undefined && call("Remove-Item .\\x") === undefined,
+    );
+    check("pwsh 守卫：${var} 不算块（变量语法不展开）", call("Get-ChildItem ${env:PATH}") === undefined);
+    check("pwsh 守卫：哈希字面量不误报", call("$h = @{ a = 1; b = 'x' }") === undefined);
+    // 2026-12-12 补（GW-N1 复查）：注释里的 `}` 不是块尾——matchBrace 跳 `#` 注释，块体不被截断。
+    const commentStatements = lex("{ # } 注释里的右括号\n Remove-Item .\\x -Recurse }").statements;
+    check(
+      "pwsh 守卫：注释里的 } 不当块尾（语句无残留 }）",
+      !commentStatements.some((s) => s.includes("}")),
+      JSON.stringify(commentStatements),
+    );
+    check(
+      "pwsh 守卫：注释块后的删除仍在块内被看见",
+      commentStatements.length === 1 && isMutationVerb(commentStatements[0].split(/\s+/)[0] ?? ""),
+      JSON.stringify(commentStatements),
+    );
+    check("pwsh 守卫：注释块后的 -Recurse 仍警告", typeof call("{ # } 注释里的右括号\n Remove-Item .\\x -Recurse }") === "string");
+    const loopStatements = lex("foreach ($i in 1..3) { # } \n Remove-Item $i }").statements;
+    check(
+      "pwsh 守卫：foreach 块注释里的 } 不当块尾",
+      !loopStatements.some((s) => s.includes("}")) && loopStatements.length === 2,
+      JSON.stringify(loopStatements),
+    );
+    check("pwsh 守卫：foreach 块注释后的删除仍警告", typeof call("foreach ($i in 1..3) { # } \n Remove-Item $i }") === "string");
+
     // ---- 变异守卫：手跑 tests/mutate-check.mjs 的二次确认 ----
     const mutationGuard = createMutationGuard({ resolveDir: (execution) => execution?.dir ?? "" });
     const mutation = (command, workdir = "C:\\ws") =>
@@ -278,6 +332,45 @@ export async function run() {
     check(
       "变异守卫：失败不清票（退回 pending，重发直接放行）",
       mutation("node tests/mutate-check.mjs --changed=lib/x.mjs") === undefined,
+    );
+
+    // ---- selftest-guard（2026-12-12）：手跑无参数全量 selftest 的二次确认 ----
+    const selftestGuard = createSelftestGuard({ resolveDir: (execution) => execution?.dir ?? "" });
+    const fullRun = (command, workdir = "C:\\ws") => selftestGuard({ name: "ps", arguments: { command }, dir: workdir });
+    const firstFull = fullRun("node tests/selftest.mjs");
+    check("selftest-guard：无参数全量首次警告", typeof firstFull === "string", String(firstFull));
+    check(
+      "selftest-guard：首拒文案准确（gate 选套件 / --all / 白跑）",
+      typeof firstFull === "string" &&
+        firstFull.includes("默认不手跑全量") &&
+        firstFull.includes("node gate.mjs") &&
+        firstFull.includes("--all") &&
+        firstFull.includes("白跑") &&
+        firstFull.includes("原样再发一次") &&
+        firstFull.includes("5 分钟内有效"),
+      String(firstFull),
+    );
+    check("selftest-guard：同键 5 分钟内重发放行", fullRun("node tests/selftest.mjs") === undefined);
+    selftestGuard.settle({ name: "ps", arguments: { command: "node tests/selftest.mjs" }, dir: "C:\\ws" }, true);
+    check("selftest-guard：成功后票被删（再发重新首拒）", typeof fullRun("node tests/selftest.mjs") === "string");
+    const selftestExempt = createSelftestGuard({ resolveDir: () => "C:\\ws" });
+    const exemptSelftest = (command) => selftestExempt({ name: "ps", arguments: { command } });
+    check("selftest-guard：--only 放行", exemptSelftest("node tests/selftest.mjs --only=decl") === undefined);
+    check("selftest-guard：--help 放行", exemptSelftest("node tests/selftest.mjs --help") === undefined);
+    check("selftest-guard：node gate.mjs 放行", exemptSelftest("node gate.mjs") === undefined);
+    check("selftest-guard：node gate.mjs --json 放行", exemptSelftest("node gate.mjs --json") === undefined);
+    // 2026-12-12：重定向/`--json` 不再把全量伪装成「有参数」。
+    check(
+      "selftest-guard：*> 重定向仍判全量（拦）",
+      typeof exemptSelftest("node tests/selftest.mjs *> log.txt") === "string",
+    );
+    check(
+      "selftest-guard：2>&1 仍判全量（拦）",
+      typeof exemptSelftest("node tests/selftest.mjs 2>&1") === "string",
+    );
+    check(
+      "selftest-guard：--json 仍判全量（拦）",
+      typeof exemptSelftest("node tests/selftest.mjs --json") === "string",
     );
 
     // 不拦：gate 任何参数、--check（纯锚点校验）、参数位置的同名文件。

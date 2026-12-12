@@ -1,10 +1,11 @@
 // 结构守卫：导入白名单、schema 形状、空参数必报错、头注释依赖对账。
 // 这三条以前只在手册 §3 的散文里；现在由测试盯着，谁回退谁红。
-import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
-import { check, errorHint, freshRoot, makeHarness, PLUGIN } from "../harness.mjs";
-import { isAllowedImport, sanitize } from "../../lib/policy-scan.mjs";
-import { GATED_DIRS, libWriteProblems } from "../../lib/layers.mjs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, posix } from "node:path";
+import { check, errorHint, freshRoot, PLUGIN } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
+import { headerDependencyClaims, isAllowedImport, sanitize } from "../../lib/policy-scan.mjs";
+import { GATED_DIRS, RUNTIME_DIRS, libWriteProblems } from "../../lib/layers.mjs";
 import { createLedger } from "../../organs/ledger.mjs";
 import { isManualLinkType, isLinkType, isSupersedes, linkRank, linkTypes } from "../../lib/links.mjs";
 import { canarySha } from "../../lib/state-read.mjs";
@@ -27,9 +28,11 @@ import { NEEDS as WRITE_NEEDS } from "../../lib/write-guard.mjs";
 import { NEEDS as DOC_NEEDS } from "../../lib/doc-guard.mjs";
 import { NEEDS as CHANGELOG_NEEDS } from "../../lib/changelog-guard.mjs";
 import { NEEDS as DOCS_NEEDS } from "../../lib/docs-backup.mjs";
+import { scanCalls } from "../calls-scan.mjs";
+import { HOST_CONTRACTS } from "../../immunity/tables/host-contracts.mjs";
 
 // covers-gap 不认 "*"（2026-12-04 已核），新文件必须点名——否则"全树静态检查"只是没分类。
-export const covers = ["*", "lib/contracts.mjs", "lib/scope.mjs", "lib/call-sites.mjs"];
+export const covers = ["*", "lib/contracts.mjs", "lib/scope.mjs", "lib/call-sites.mjs", "immunity/tables/host-contracts.mjs", "lib/policy-scan.mjs", "tools/read.mjs", "domains/intake.mjs", "lib/layers.mjs", "tools/search.mjs", "organs/usage.mjs", "lib/graph-check.mjs", "lib/paths.mjs", "lib/guard-path.mjs"];
 
 function walk(dir, prefix) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -128,6 +131,9 @@ const importSpecs = (source) =>
 // 2026-12-05：改用 policy-scan 的词法状态机——原先的 `/*…*/` 正则会把行注释里的 `/*`
 // （index.js 的 "@deepseek-ai/*"）当成块注释开头，把后面几十行整段抹掉，M532 因此永远打不中。
 const withoutComments = (source) => sanitize(source, { keepStrings: true, keepRegex: true });
+// 只认代码标识符：剥注释 + 空白化字符串/正则。声明表（如 immunity/tables/facts.mjs）在字符串里
+// 写 owner 名字是「登记」，不是消费/重写；只有代码里 import 或重写同名表才算第二处。
+const codeOnly = (source) => sanitize(source);
 const bareNumberIn = (source, number) =>
   new RegExp(`(?<![\\w.$])${number}(?![\\w.])`).test(withoutComments(source));
 
@@ -155,24 +161,7 @@ const bareFileHits = (entries) => {
   return hits;
 };
 
-// 头注释的「依赖：」行：注释是资产，注释里的方法名却会随器官换代慢慢失真
-// （2026-12-01：domains/intake 同时挂着 ledger 的 archived 与 lib/replay）。
-// 只认「目标 的 名字/名字」这一段；散文（注入的 incoming 读端口）、node:* 与层目录名不判。
-function depClaims(source) {
-  const match = String(source).match(/^\/\/ 依赖：(.+)$/m);
-  if (match === null) return [];
-  const claims = [];
-  for (const segment of match[1].replace(/。$/, "").split("、")) {
-    const parsed = segment.trim().match(/^(\S+) 的 (.+)$/);
-    if (parsed === null) continue;
-    const names = parsed[2]
-      .split("/")
-      .map((item) => item.trim())
-      .filter((item) => /^[A-Za-z_$][\w$]*$/.test(item));
-    if (names.length > 0) claims.push({ target: parsed[1], names });
-  }
-  return claims;
-}
+// 头注释「依赖：」行的解析已收进 lib/policy-scan.mjs 的 headerDependencyClaims（规则集中一处、可被变异钉住）。
 
 // 判据只认「名字在目标器官真实返回的面里」。扫源码文本会让状态值冒充方法名：
 // intake 的 `archived` 在源码里出现 3 次（都是 status 字符串），恰好是这次误判的来源。
@@ -198,7 +187,57 @@ function depProblems(claims, surfaces) {
   }
   return { organ, lib };
 }
-export async function run() {
+
+let runtimeSources = null;
+let runtimeSpreadSources = null;
+let callsRuntimeSources = null;
+let prodCode = null;
+let hostRefsOf = null;
+let prologueReady = false;
+
+async function prologue() {
+  if (prologueReady) return;
+  prologueReady = true;
+  prodCode = (rel) => withoutComments(readFileSync(join(PLUGIN, rel), "utf8"));
+  hostRefsOf = (src) => [...String(src).matchAll(/host-contracts\.mjs#HC-(\d+)/g)].map((match) => `HC-${match[1]}`);
+}
+
+function ensureRuntimeSources() {
+  if (runtimeSources !== null) return;
+  runtimeSources = RUNTIME_DIRS.flatMap((dir) => {
+    const base = join(PLUGIN, dir);
+    if (!existsSync(base)) return [];
+    return walk(base, "")
+      .filter((rel) => rel.endsWith(".mjs"))
+      .map((rel) => ({ rel: `${dir}/${rel}`, src: readFileSync(join(base, rel), "utf8") }));
+  });
+}
+
+function ensureSpreadSources() {
+  ensureRuntimeSources();
+  if (runtimeSpreadSources !== null) return;
+  runtimeSpreadSources = [
+    ...runtimeSources,
+    { rel: "index.js", src: readFileSync(join(PLUGIN, "index.js"), "utf8") },
+  ];
+}
+
+function ensureCallsSources() {
+  if (callsRuntimeSources !== null) return;
+  callsRuntimeSources = [
+    ...RUNTIME_DIRS.flatMap((dir) => {
+      const base = join(PLUGIN, dir);
+      return walk(base, "")
+        .filter((rel) => rel.endsWith(".mjs"))
+        .map((rel) => ({ rel: `${dir}/${rel}`, src: readFileSync(join(base, rel), "utf8") }));
+    }),
+    ...readdirSync(PLUGIN)
+      .filter((name) => /\.(mjs|js)$/.test(name))
+      .map((name) => ({ rel: name, src: readFileSync(join(PLUGIN, name), "utf8") })),
+  ];
+}
+
+async function block_S1_imports() {
   const offenders = productionFiles().flatMap((file) =>
     importSpecs(readFileSync(file, "utf8"))
       .filter((spec) => !isAllowedImport(spec))
@@ -209,6 +248,282 @@ export async function run() {
     "导入白名单能抓住裸包名",
     importSpecs('import "left-pad";').filter((spec) => !isAllowedImport(spec)).length === 1,
     "",
+  );
+
+}
+
+async function block_S2_immunity() {
+  // ===== 2026-12-12（批 C11）：运行期层不得 import 验证工作台（immunity/）=====
+  // 判据：RUNTIME_DIRS（lib/domains/organs/tools/wire，从 LAYERS 派生，不另抄清单）下每个源文件，
+  // 剥注释后解析「相对 import 的目标」；目标落在 immunity/ 即红——运行时只许 import lib。
+  // 豁免 0：验证工作台只进 CLI（gate/check-injection）与测试；运行期拿到的只能是 lib 的能力。
+  const immunityImports = (entries) =>
+    entries.flatMap(({ rel, src }) => {
+      const dir = posix.dirname(rel);
+      return importSpecs(withoutComments(String(src)))
+        .filter((spec) => spec.startsWith("."))
+        .map((spec) => ({ spec, target: posix.normalize(posix.join(dir, spec)) }))
+        .filter(({ target }) => target === "immunity" || target.startsWith("immunity/"))
+        .map(({ spec }) => `${rel} → ${spec}`);
+    });
+  ensureRuntimeSources();
+  const runtimeImmunityHits = immunityImports(runtimeSources);
+  check(
+    "运行期层不 import immunity（验证工作台只进 CLI/测试）",
+    runtimeImmunityHits.length === 0,
+    runtimeImmunityHits.slice(0, 5).join("；"),
+  );
+  // 判据自身要能红：合成两行运行期 import 必须命中；字符串里的路径（不是 import）不算。
+  check(
+    "immunity 引入扫描能抓住运行期 import（自检）",
+    immunityImports([
+      { rel: "lib/synthetic-immunity.mjs", src: 'import { readBaseline } from "../immunity/state.mjs";' },
+      { rel: "domains/synthetic-immunity.mjs", src: 'import { OPS } from "../immunity/tables/op-table.mjs";' },
+      { rel: "lib/synthetic-immunity.mjs", src: 'const p = "immunity/state.mjs";' },
+    ]).length === 2,
+    "",
+  );
+
+}
+
+async function block_S3_spread() {
+  // ===== 2026-12-12（收尾）：运行期层不得把整个实参对象整体展开给下游 =====
+  // 判据：`...args` / `...op` 后面**不接 `.`**（`...args.timeoutMs`、`...args.x ? {…} : {}` 是显式
+  // 字段，放行）；以及 `Object.assign(x, args)`。扫剥注释/字符串后的源码（文档里的示例不算）。
+  // 为什么现在加：生产树当前 0 处整体透传；它守的不是已存在的 bug，而是「将来有人写整体透传」
+  // 这一种可观测的回归——纯静态、零运行期成本，所以不做运行期拒收。
+  const wholeArgsSpreads = (entries) =>
+    entries.flatMap(({ rel, src }) => {
+      const code = sanitize(String(src));
+      const hits = [];
+      for (const match of code.matchAll(/\.\.\.\s*(args|op)\b(?!\s*\.)/g)) {
+        const line = code.slice(0, match.index).split("\n").length;
+        hits.push(`${rel}:${line} 整体展开 ${match[0].trim()}`);
+      }
+      for (const match of code.matchAll(/Object\s*\.\s*assign\s*\(\s*[^,()]+,\s*(args|op)\s*\)/g)) {
+        const line = code.slice(0, match.index).split("\n").length;
+        hits.push(`${rel}:${line} Object.assign(..., ${match[1]})`);
+      }
+      return hits;
+    });
+  ensureSpreadSources();
+  const runtimeSpreadHits = wholeArgsSpreads(runtimeSpreadSources);
+  check(
+    "运行期层不整体展开实参（...args / ...op 不接 .）",
+    runtimeSpreadHits.length === 0,
+    `${runtimeSpreadHits.slice(0, 5).join("；")}${runtimeSpreadHits.length > 5 ? `；…共 ${runtimeSpreadHits.length} 处` : ""}`,
+  );
+  // 判据自身要能红：整体展开与 Object.assign 必须被抓且点名文件；显式字段/注释里的示例放行。
+  const spreadCanary = wholeArgsSpreads([
+    { rel: "lib/synthetic-spread.mjs", src: "const merged = { ...args };" },
+    { rel: "domains/synthetic-spread.mjs", src: "const merged = { ...op };" },
+    { rel: "tools/synthetic-spread.mjs", src: "const merged = Object.assign({}, args);" },
+    { rel: "lib/synthetic-spread.mjs", src: "const spec = { ...args.timeoutMs ? { timeoutMs: args.timeoutMs } : {} };" },
+    { rel: "lib/synthetic-spread.mjs", src: "// const merged = { ...args };" },
+  ]);
+  check(
+    "整体展开实参扫描能抓红并点名文件（自检）",
+    spreadCanary.length === 3 && spreadCanary.some((hit) => hit.startsWith("lib/synthetic-spread.mjs")),
+    spreadCanary.join("；") || "一条都没抓到",
+  );
+
+}
+
+async function block_S4_host_mentions() {
+  ensureSpreadSources();
+  // ===== 2026-12-12（宿主契约台账）：宿主行为假设只有一处出处 =====
+  // 判据一：运行期层文件里出现**已登记**宿主包名（HOST_CONTRACTS 的 hostPackage）时，同文件必须
+  // 带 `host-contracts.mjs#HC-x` 引用，否则红并点名文件:行；判据二：生产树所有 `#HC-x` 引用都必须
+  // 落在台账里（悬空引用红）。扫 RAW 源码——包名通常只出现在头注里，剥注释就看不见了。
+  const contractIds = new Set(HOST_CONTRACTS.map((item) => item.id));
+  const hostPackageNames = HOST_CONTRACTS.map((item) => item.hostPackage);
+  const unlinkedHostMentions = (entries, names, ids) => {
+    const problems = [];
+    for (const { rel, src } of entries) {
+      const text = String(src);
+      const mentioned = names.filter((name) => text.includes(name));
+      if (mentioned.length === 0) continue;
+      if (hostRefsOf(text).some((id) => ids.has(id))) continue;
+      const line = text.slice(0, text.indexOf(mentioned[0])).split("\n").length;
+      problems.push(`${rel}:${line} 提到 ${mentioned.join(", ")} 但没引用 host-contracts.mjs#HC-x`);
+    }
+    return problems;
+  };
+  const danglingHostRefs = (entries, ids) => {
+    const problems = [];
+    for (const { rel, src } of entries) {
+      for (const ref of hostRefsOf(src)) if (!ids.has(ref)) problems.push(`${rel} 引用悬空 ${ref}`);
+    }
+    return problems;
+  };
+  const runtimeHostMentions = unlinkedHostMentions(runtimeSpreadSources, hostPackageNames, contractIds);
+  check(
+    "运行期层提宿主包名必须引用 host-contracts.mjs#HC-x",
+    runtimeHostMentions.length === 0,
+    `${runtimeHostMentions.slice(0, 5).join("；")}${runtimeHostMentions.length > 5 ? `；…共 ${runtimeHostMentions.length} 处` : ""}`,
+  );
+  const hostRefEntries = productionFiles().map((file) => ({
+    rel: file.slice(PLUGIN.length + 1).split("\\").join("/"),
+    src: readFileSync(file, "utf8"),
+  }));
+  const danglingHostRefHits = danglingHostRefs(hostRefEntries, contractIds);
+  check(
+    "host-contracts 引用都必须落在台账里（无悬空）",
+    danglingHostRefHits.length === 0,
+    danglingHostRefHits.slice(0, 5).join("；"),
+  );
+  // 判据自身要能红：夹具里一行宿主包名、无引用 → 红并点名文件:行；同文件带引用 → 放行。
+  const mentionCanary = unlinkedHostMentions(
+    [{ rel: "lib/synthetic-host.mjs", src: "// 依据 dsh-jobs-local 的同步语义" }],
+    hostPackageNames,
+    contractIds,
+  );
+  const mentionAllowed = unlinkedHostMentions(
+    [{ rel: "lib/synthetic-host.mjs", src: "// dsh-jobs-local 契约见 host-contracts.mjs#HC-2" }],
+    hostPackageNames,
+    contractIds,
+  );
+  check(
+    "宿主包名引用扫描能抓红并点名（自检）",
+    mentionCanary.length === 1 && mentionCanary[0].startsWith("lib/synthetic-host.mjs:1"),
+    mentionCanary.join("；") || "一条都没抓到",
+  );
+  check("宿主包名引用扫描放行带引用的文件（自检）", mentionAllowed.length === 0, mentionAllowed.join("；"));
+  // 删掉一条 HC（这里去掉 HC-2）→ 原引用变成悬空 → 必须红。
+  const reducedContractIds = new Set([...contractIds].filter((id) => id !== "HC-2"));
+  const danglingCanary = danglingHostRefs(
+    [
+      { rel: "lib/synthetic-host.mjs", src: "// 契约见 host-contracts.mjs#HC-2" },
+      { rel: "lib/synthetic-host.mjs", src: "// 契约见 host-contracts.mjs#HC-1" },
+    ],
+    reducedContractIds,
+  );
+  check(
+    "删掉一条 HC 后台账引用变悬空（自检）",
+    danglingCanary.length === 1 && danglingCanary[0].includes("HC-2"),
+    danglingCanary.join("；") || "没抓红",
+  );
+
+}
+
+async function block_S5_bijection() {
+  ensureSpreadSources();
+  // ===== B2（2026-12-12）：台账条目 ↔ 代码引用的双向性 =====
+  // 已有「引用悬空红」（引用不在台账）；这里补反向：**台账登记了却零引用** → no-consumer（点名 id）。
+  // 同时核 codeRefs 的 `file::symbol` 真实存在（符号级）→ no-owner。判据写成可注入纯函数，红例用合成输入。
+  const readLedgerSource = (rel) => {
+    const file = join(PLUGIN, rel);
+    return existsSync(file) ? readFileSync(file, "utf8") : null;
+  };
+  const hostContractBijection = (contracts, entries, readSource) => {
+    const problems = [];
+    const referenced = new Set();
+    for (const { src } of entries) for (const ref of hostRefsOf(src)) referenced.add(ref);
+    for (const contract of contracts) {
+      if (!referenced.has(contract.id)) problems.push(`no-consumer ${contract.id}`);
+      for (const ref of Array.isArray(contract.codeRefs) ? contract.codeRefs : []) {
+        const [file, symbol] = String(ref).split("::");
+        const source = readSource(file);
+        if (source === null) {
+          problems.push(`no-owner ${contract.id} ${ref}`);
+          continue;
+        }
+        if (symbol === undefined) continue;
+        const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (!new RegExp(`\\b${escaped}\\b`).test(withoutComments(source))) problems.push(`no-owner ${contract.id} ${ref}`);
+      }
+    }
+    return problems;
+  };
+  const realBijection = hostContractBijection(HOST_CONTRACTS, runtimeSpreadSources, readLedgerSource);
+  check(
+    "host-contracts 条目与代码引用双向齐（no-consumer / no-owner）",
+    realBijection.length === 0,
+    realBijection.slice(0, 5).join("；"),
+  );
+  // 红例：① 合成台账多一条 HC-99、代码零引用 → no-consumer 1；② codeRefs 指不存在的符号 → no-owner 1。
+  const bijectionCanary = [
+    ...hostContractBijection([...HOST_CONTRACTS, { id: "HC-99", codeRefs: [] }], runtimeSpreadSources, readLedgerSource),
+    ...hostContractBijection([{ id: "HC-1", codeRefs: ["lib/ps-shell.mjs::noSuchSymbol"] }], runtimeSpreadSources, readLedgerSource),
+  ];
+  const noConsumerCanary = bijectionCanary.filter((item) => item.startsWith("no-consumer"));
+  const noOwnerCanary = bijectionCanary.filter((item) => item.startsWith("no-owner"));
+  check(
+    "双射扫描能抓 no-consumer 与 no-owner（自检）",
+    noConsumerCanary.length === 1 &&
+      noConsumerCanary[0] === "no-consumer HC-99" &&
+      noOwnerCanary.length === 1 &&
+      noOwnerCanary[0].includes("noSuchSymbol"),
+    bijectionCanary.join("；") || "一条都没抓到",
+  );
+
+}
+
+async function block_S6_cjk() {
+  ensureSpreadSources();
+  // ===== 2026-12-12（B 类第 2 件）：中文文案不进分支判据 =====
+  // 运行期层禁止把中文文案当分支判据：`.includes/startsWith/endsWith("<中文…>")` 与
+  // `.indexOf("<中文…>") >= 0`。文案改一个字，判据就静默失效（本次修的就是 smoke 靠「失败」两字识别）。
+  // 豁免只给**文档结构标记**（解析器与生成器一起改，不存在静默失效），每条写 why；其余一律红。
+  const CJK_BRANCH_EXEMPT = [
+    {
+      file: "lib/changelog.mjs",
+      literal: "## 附：",
+      why: "解析变更记录的附录标题：格式由本插件定义，改格式时解析器与生成器一起改，不会静默失效",
+    },
+    {
+      file: "lib/doc-sync.mjs",
+      literal: "（自动）",
+      why: "解析手册文件地图里的角色标记：同样是格式契约，读写两侧同改",
+    },
+  ];
+  const CJK_TEXT_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+  const cjkExemptKey = (rel, literal) => `${rel}\u0000${literal}`;
+  const cjkBranchHits = (entries, exemptions = CJK_BRANCH_EXEMPT) => {
+    const exempted = new Set(exemptions.map((item) => cjkExemptKey(item.file, item.literal)));
+    const hits = [];
+    const patterns = [
+      /\.(?:includes|startsWith|endsWith)\(\s*(["'])((?:(?!\1)[^\\]|\\.)*)\1\s*\)/g,
+      /\.indexOf\(\s*(["'])((?:(?!\1)[^\\]|\\.)*)\1\s*\)\s*(?:>=|>)\s*(?:0|-1)/g,
+    ];
+    for (const { rel, src } of entries) {
+      const code = withoutComments(String(src));
+      for (const pattern of patterns) {
+        for (const match of code.matchAll(pattern)) {
+          if (!CJK_TEXT_RE.test(match[2])) continue;
+          if (exempted.has(cjkExemptKey(rel, match[2]))) continue;
+          const line = code.slice(0, match.index).split("\n").length;
+          hits.push(`${rel}:${line} ${match[0].trim()}`);
+        }
+      }
+    }
+    return hits;
+  };
+  const cjkBranchHitsReal = cjkBranchHits(runtimeSpreadSources);
+  check(
+    "运行期层不拿中文文案当分支判据（豁免 2 条：文档格式解析）",
+    cjkBranchHitsReal.length === 0,
+    `${cjkBranchHitsReal.slice(0, 8).join("；")}${cjkBranchHitsReal.length > 8 ? `；…共 ${cjkBranchHitsReal.length} 处` : ""}`,
+  );
+  check(
+    "中文判据豁免表只登记文档格式标记，且每条写 why",
+    CJK_BRANCH_EXEMPT.length === 2 &&
+      CJK_BRANCH_EXEMPT.every((item) => item.file !== "" && item.literal !== "" && item.why.trim() !== ""),
+    JSON.stringify(CJK_BRANCH_EXEMPT),
+  );
+  const cjkCanary = cjkBranchHits([
+    { rel: "lib/synthetic-cjk.mjs", src: 'if (s.includes("失败")) { return 1; }' },
+    { rel: "lib/synthetic-cjk.mjs", src: 'if (s.startsWith("冒烟：")) { return 1; }' },
+    { rel: "lib/synthetic-cjk.mjs", src: 'if (s.indexOf("未命中") >= 0) { return 1; }' },
+    { rel: "lib/synthetic-cjk.mjs", src: 'if (s.includes("failed")) { return 1; }' },
+    { rel: "lib/synthetic-cjk.mjs", src: '// if (s.includes("失败")) { return 1; }' },
+    { rel: "lib/changelog.mjs", src: 'if (line.startsWith("## 附：")) { return 1; }' },
+    { rel: "lib/synthetic-cjk.mjs", src: 'if (line.startsWith("## 附：")) { return 1; }' },
+  ]);
+  check(
+    "中文文案判据扫描能抓红、且豁免只按文件+字面量生效（自检）",
+    cjkCanary.length === 4,
+    cjkCanary.join("；") || "一条都没抓到",
   );
 
   // 文件名闸：活树 *.mjs/*.js 里这五个字符串只许出现在 lib/paths.mjs。豁免 0 条——
@@ -237,6 +552,243 @@ export async function run() {
       bareFileHits([bareCanary[1]]).length === 0 &&
       bareFileHits([bareCanary[2]]).length === 0,
     "",
+  );
+
+}
+
+async function block_S7_revision() {
+  // ===== 2026-12-12（C12）：compact / keep 是**两套枚举**，各自单源 =====
+  // 取代方式（revision，二值）住在 lib/node-tables.mjs 的 REVISIONS；边计划（plan，四值
+  // keep/update/create/drop）住在生产者 lib/links.mjs 的 PLAN_KINDS。两套枚举只是撞了 "keep"
+  // 一个词，不是同一事实。判据：生产树出现 "compact" / "keep" 字符串字面量即红并点名文件:行
+  // （注释里的解释不算第二份值域）。豁免三条，各是**一个枚举的定义处或第三种语义**：
+  //   lib/node-tables.mjs —— REVISIONS 定义处；
+  //   lib/links.mjs       —— PLAN_KINDS 定义处（planEdgeChange 的返回值形状）；
+  //   backup.mjs          —— `row.keep ? "keep" : "extra"` 是备份清单的输出标签，第三种语义。
+  const REVISION_LITERAL_RE = /(["'`])(compact|keep)\1/g;
+  const REVISION_LITERAL_EXEMPT = new Set(["lib/node-tables.mjs", "lib/links.mjs", "backup.mjs"]);
+  const revisionLiteralHits = (entries) => {
+    const hits = [];
+    for (const { rel, src } of entries) {
+      if (REVISION_LITERAL_EXEMPT.has(rel)) continue;
+      withoutComments(String(src))
+        .split("\n")
+        .forEach((line, index) => {
+          for (const match of line.matchAll(REVISION_LITERAL_RE)) hits.push(`${rel}:${index + 1} ${match[0]}`);
+        });
+    }
+    return hits;
+  };
+  const revisionLiteralSources = productionFiles().map((file) => ({
+    rel: file.slice(PLUGIN.length + 1).split("\\").join("/"),
+    src: readFileSync(file, "utf8"),
+  }));
+  const revisionLiteralSourceHits = revisionLiteralHits(revisionLiteralSources);
+  check(
+    "compact/keep 字面量各自只在定义处（两个枚举各自单源）",
+    revisionLiteralSourceHits.length === 0,
+    `${revisionLiteralSourceHits.slice(0, 5).join("；")}${revisionLiteralSourceHits.length > 5 ? `；…共 ${revisionLiteralSourceHits.length} 处` : ""}`,
+  );
+  // 判据自身要能红：夹具目录里放一个含 `kind = "compact"` 的文件，必须被抓到并点名文件:行。
+  const revisionFixtureDir = join(freshRoot("revision-literal"), "fixtures");
+  mkdirSync(revisionFixtureDir, { recursive: true });
+  const revisionFixturePath = join(revisionFixtureDir, "synthetic-revision.mjs");
+  writeFileSync(revisionFixturePath, 'const kind = "compact";\n', "utf8");
+  const revisionFixtureHits = revisionLiteralHits([
+    { rel: "fixtures/synthetic-revision.mjs", src: readFileSync(revisionFixturePath, "utf8") },
+  ]);
+  check(
+    "取代方式字面量扫描能抓住并点名文件（自检）",
+    revisionFixtureHits.length === 1 && revisionFixtureHits[0].startsWith("fixtures/synthetic-revision.mjs:1"),
+    revisionFixtureHits.join("；") || "一条都没抓到",
+  );
+  rmSync(revisionFixtureDir, { recursive: true, force: true });
+
+}
+
+async function block_S8_schema_enum() {
+  // ===== 2026-12-12（C15）：tools 的 schema enum 必须引用常量 =====
+  // 判据：tools/*.mjs 剥注释后出现 `enum: [` 字面量即红——值域抄进 schema 就是第二份，
+  // 加/删一个取值时 schema 与实现在两处各改各的。豁免 0：schema 要枚举就导出能力函数
+  // （linkTypes()/escalationTargets()/areaActions() 同形）。点名 file:line。
+  const schemaEnumLiteralHits = (entries) =>
+    entries.flatMap(({ rel, src }) =>
+      withoutComments(String(src))
+        .split("\n")
+        .flatMap((line, index) =>
+          /enum\s*:\s*\[/.test(line) ? [`${rel}:${index + 1} ${line.trim().slice(0, 80)}`] : [],
+        ),
+    );
+  const toolsDir = join(PLUGIN, "tools");
+  const toolSchemaSources = readdirSync(toolsDir)
+    .filter((name) => name.endsWith(".mjs"))
+    .map((name) => ({ rel: `tools/${name}`, src: readFileSync(join(toolsDir, name), "utf8") }));
+  const schemaEnumHits = schemaEnumLiteralHits(toolSchemaSources);
+  check("tools schema 的 enum 只引用常量（不写字面量）", schemaEnumHits.length === 0, schemaEnumHits.join("；"));
+  // 判据自身要能红：夹具里一个 schema 用字面量、一个引用常量；只有字面量那条被点名。
+  const schemaEnumCanary = schemaEnumLiteralHits([
+    { rel: "tools/synthetic-schema.mjs", src: 'x: { type: "string", enum: ["x"] },' },
+    { rel: "tools/synthetic-schema.mjs", src: "y: { type: \"string\", enum: KINDS }," },
+  ]);
+  check(
+    "schema enum 字面量扫描能抓住并点名（自检）",
+    schemaEnumCanary.length === 1 && schemaEnumCanary[0].startsWith("tools/synthetic-schema.mjs:1"),
+    schemaEnumCanary.join("；") || "一条都没抓到",
+  );
+
+}
+
+async function block_S9_calls() {
+  // ===== 2026-12-12（C16）：调用表接线 + 孤儿导入 + 禁动态派发 =====
+  ensureCallsSources();
+
+  // 冒烟：两个夹具文件、一个 `import { a as b }` + 一处 `b(` → 1 条导入边 + 1 个使用点。
+  const callsSmoke = scanCalls({
+    files: [
+      { file: "a.mjs", source: 'import { a as b } from "./b.mjs";\nb();\n' },
+      { file: "b.mjs", source: "export function a() { return 1; }\n" },
+    ],
+  });
+  check(
+    "调用表扫描器冒烟：1 条导入边 + 1 个使用点",
+    callsSmoke.imports.length === 1 &&
+      callsSmoke.imports[0].symbols.length === 1 &&
+      callsSmoke.imports[0].symbols[0].imported === "a" &&
+      callsSmoke.imports[0].symbols[0].local === "b" &&
+      callsSmoke.callSites.length === 1 &&
+      callsSmoke.callSites[0].kind === "call",
+    JSON.stringify({ imports: callsSmoke.imports.length, sites: callsSmoke.callSites.length }),
+  );
+
+  // 孤儿导入：运行期层「导入了但零使用」即红；side-effect 导入（无符号）不算孤儿。
+  const callsResult = scanCalls({ files: callsRuntimeSources.map(({ rel, src }) => ({ file: rel, source: src })) });
+  const orphanList = callsResult.orphans.map((item) => `${item.importer}:${item.line} ${item.local}（来自 ${item.source}）`);
+  check("运行期层没有孤儿导入（导入零使用）", orphanList.length === 0, orphanList.join("；"));
+  const orphanCanary = scanCalls({
+    files: [
+      { file: "lib/synthetic-orphan-a.mjs", source: 'import { a } from "./b.mjs";\n' },
+      { file: "lib/synthetic-orphan-a.mjs", source: 'import "./side-effect.mjs";\nimport { c } from "./d.mjs";\nc();\n' },
+    ],
+  });
+  check(
+    "孤儿导入扫描能抓住只导入不用（自检）",
+    orphanCanary.orphans.length === 1 && orphanCanary.orphans[0].local === "a",
+    JSON.stringify(orphanCanary.orphans),
+  );
+
+  // 禁动态派发：`x[expr](` / `x?.[k](`。普通属性调用 x.foo( 与宿主注册（ctx.on / ctx.tools.register /
+  // wire register）都是属性调用，不在判据内。具名豁免恰 1 条（池分发），总数钉在断言里。
+  const computedCallHits = (entries) =>
+    entries.flatMap(({ rel, src }) => {
+      const hits = [];
+      sanitize(String(src))
+        .split("\n")
+        .forEach((line, index) => {
+          if (/(?:\?\.)?\[[^\[\]\n]+\]\s*\(/.test(line)) {
+            hits.push({ file: rel, line: index + 1, text: line.trim().slice(0, 120) });
+          }
+        });
+      return hits;
+    });
+  const COMPUTED_CALL_EXEMPT = [
+    { file: "lib/verify/pool.mjs", line: 34, why: "worker 池按索引取任务回调（池分发），是必要形态" },
+  ];
+  const computedHits = computedCallHits(callsRuntimeSources);
+  const computedUncovered = computedHits.filter(
+    (hit) => !COMPUTED_CALL_EXEMPT.some((item) => item.file === hit.file && item.line === hit.line),
+  );
+  check(
+    "运行期层没有未豁免的 computed call（禁动态派发）",
+    computedUncovered.length === 0 &&
+      COMPUTED_CALL_EXEMPT.length <= 1 &&
+      COMPUTED_CALL_EXEMPT.every((item) => typeof item.why === "string" && item.why.trim() !== ""),
+    computedUncovered.map((hit) => `${hit.file}:${hit.line} ${hit.text}`).join("；"),
+  );
+  const computedCanary = computedCallHits([
+    { rel: "lib/synthetic-dispatch.mjs", src: "handlers[name]();\n" },
+    { rel: "lib/synthetic-dispatch.mjs", src: 'x.foo(); ctx.on("x", () => {}); ctx.tools.register(t);\n' },
+  ]);
+  check(
+    "computed call 扫描能抓住并放行属性调用（自检）",
+    computedCanary.length === 1 && computedCanary[0].file === "lib/synthetic-dispatch.mjs" && computedCanary[0].line === 1,
+    computedCanary.map((hit) => `${hit.file}:${hit.line}`).join("；") || "一条都没抓到",
+  );
+
+}
+
+async function block_S10_kind_area() {
+  ensureCallsSources();
+  // ===== 2026-12-12（C17）：kind 值语境的 "area" 字面量（单源 isAreaNode / AREA_KIND）=====
+  // 判据：kind 的比较/赋值里出现字符串字面量 "area" 即红。定义处只有 lib/area-table.mjs；
+  // 运行期其余 "area" 字符串是第二种语义（op 动词 t、节点字段名），不是同一个值，不在判据内。
+  const kindAreaLiteralHits = (entries) =>
+    entries.flatMap(({ rel, src }) => {
+      const hits = [];
+      withoutComments(String(src))
+        .split("\n")
+        .forEach((line, index) => {
+          if (/(?:\?\.)?kind\s*(?:===|!==|==|!=)\s*["']area["']|kind\s*:\s*["']area["']/.test(line)) {
+            hits.push(`${rel}:${index + 1} ${line.trim().slice(0, 120)}`);
+          }
+        });
+      return hits;
+    });
+  const kindAreaHits = kindAreaLiteralHits(callsRuntimeSources);
+  check(
+    "运行期层 kind 值语境没有 area 字面量（单源 isAreaNode/AREA_KIND，豁免 0）",
+    kindAreaHits.length === 0,
+    kindAreaHits.join("；"),
+  );
+  const kindAreaCanary = kindAreaLiteralHits([
+    { rel: "lib/synthetic-area.mjs", src: 'if (node.kind === "area") {}\n' },
+    { rel: "lib/synthetic-area.mjs", src: "if (node.kind === AREA_KIND) {}\n" },
+    { rel: "lib/synthetic-area.mjs", src: 'ops.push({ t: "area", id });\n' },
+  ]);
+  check(
+    "kind=area 字面量扫描能抓住并放行第二语义（自检）",
+    kindAreaCanary.length === 1 && kindAreaCanary[0].startsWith("lib/synthetic-area.mjs:1"),
+    kindAreaCanary.join("；") || "一条都没抓到",
+  );
+
+}
+
+async function block_S11_status_labels() {
+  ensureCallsSources();
+  // ===== 2026-12-12（C18）：节点状态字面量只许在 lib/node-tables.mjs =====
+  // 判据（状态语境）：同一行出现 status 的比较/赋值/默认值语境 + 三个状态字面量之一；点名 file:line。
+  // 豁免恰 1 条 = lib/node-tables.mjs（STATUSES 定义处 + 转移表）。
+  // 翻转点：若将来出现「经别名传出去的 status 字面量漂移」（如 `const st = node.status; st === "active"`）
+  // 而本判据漏了 → 升级成 blanket + 具名豁免，别继续往语境模式上加。
+  const STATUS_LITERAL_EXEMPT = ["lib/node-tables.mjs"];
+  const STATUS_LITERAL_RE = /(?:\.status|\bstatus)\s*(?:===|!==|==|!=|\?\?|=|:)\s*["'](?:active|superseded|archived)["']/;
+  const statusLiteralHits = (entries) =>
+    entries.flatMap(({ rel, src }) => {
+      if (STATUS_LITERAL_EXEMPT.includes(rel)) return [];
+      const hits = [];
+      withoutComments(String(src))
+        .split("\n")
+        .forEach((line, index) => {
+          if (STATUS_LITERAL_RE.test(line)) hits.push(`${rel}:${index + 1} ${line.trim().slice(0, 120)}`);
+        });
+      return hits;
+    });
+  const statusLiteralHitsReal = statusLiteralHits(callsRuntimeSources);
+  check(
+    "运行期层状态语境没有 active/superseded/archived 字面量（单源 node-tables，豁免 1）",
+    statusLiteralHitsReal.length === 0 && STATUS_LITERAL_EXEMPT.length === 1,
+    statusLiteralHitsReal.join("；"),
+  );
+  // 自检：状态语境命中；diary 的 row.state 与「常量」不误伤。
+  const statusLiteralCanary = statusLiteralHits([
+    { rel: "lib/synthetic-status-a.mjs", src: 'if (node.status === "active") {}\n' },
+    { rel: "lib/synthetic-status-a.mjs", src: 'ops.push({ status: "archived" });\n' },
+    { rel: "lib/synthetic-status-a.mjs", src: 'if (row.state === "archived") {}\n' },
+    { rel: "lib/synthetic-status-a.mjs", src: "if (node.status === ACTIVE) {}\n" },
+  ]);
+  check(
+    "状态字面量扫描能抓住状态语境并放行 state/常量（自检）",
+    statusLiteralCanary.length === 2 && statusLiteralCanary.every((hit) => hit.startsWith("lib/synthetic-status-a.mjs:")),
+    statusLiteralCanary.join("；") || "一条都没抓到",
   );
 
   // M-06（2026-12-10）：根 *.js（index.js / client.js）里不得再出现 kind 中文标签字面量。
@@ -295,9 +847,11 @@ export async function run() {
     "",
   );
 
+}
+
+async function block_S12_uniqueness() {
   // ===== 批 5.5：P4 收口的静态唯一性断言 =====
   // 2026-12-10：E-04 / E-15 / E-17 / E-06 / E-11 / E-19。判据都在「生产代码剥注释后」。
-  const prodCode = (rel) => withoutComments(readFileSync(join(PLUGIN, rel), "utf8"));
   const countMatches = (rel, pattern) => [...prodCode(rel).matchAll(pattern)].length;
 
   // E-04：关系类型排除只有一份（lib/links.mjs 的 isManualLinkType / linkTypes）。
@@ -399,6 +953,9 @@ export async function run() {
     "",
   );
 
+}
+
+async function block_S13_p45() {
   // ===== 批 5.6：P4-F 五条唯一性扫描 =====
   // 每条：活树断言 + 合成坏输入自检 + 唯一豁免（理由写在注释里）。
   // E-12 日记文件名正则：唯一实现 = lib/diary-write.mjs 的 FILE_RE / isDiaryFileName。
@@ -487,7 +1044,7 @@ export async function run() {
     `${canaryActual} vs ${selfCheck.sha256}`,
   );
 
-  // E-18 今天日期：唯一实现 = lib/changelog.mjs 的 localTodayDate（+08 口径）。
+  // E-18 今天日期：唯一实现 = lib/changelog.mjs 的 localTodayDate（本地时区偏移；2026-12-12 起不再固定 +08）。
   // 豁免：lib/changelog.mjs（它就是唯一实现）；两个根 CLI 只许调它。
   check(
     "E-18 今天日期只有一份（lib/changelog.mjs 的 localTodayDate）",
@@ -504,6 +1061,9 @@ export async function run() {
     "",
   );
 
+}
+
+async function block_S14_p5() {
   // ===== 批 P5：只导出能力，不导出数据（2026-12-10） =====
   // 五个数据表删除导出后，名字只许留在 owner 文件里；消费方再 import/重写同名表 → 红。
   // 局限：把表换个名字在本地重写抓不到（删导出后没有名字可扫）——这一半只能靠评审，见报告。
@@ -534,7 +1094,7 @@ export async function run() {
     productionFiles()
       .map((file) => ({
         rel: file.slice(PLUGIN.length + 1).split("\\").join("/"),
-        code: withoutComments(readFileSync(file, "utf8")),
+        code: codeOnly(readFileSync(file, "utf8")),
       }))
       .filter((item) => item.rel !== owner)
       .filter((item) => new RegExp(`\\b${name}\\b`).test(item.code))
@@ -632,12 +1192,12 @@ export async function run() {
   const upgradeLeak = productionFiles()
     .map((file) => file.slice(PLUGIN.length + 1).split("\\").join("/"))
     .filter((rel) => rel !== "lib/upgrade.mjs")
-    .filter((rel) => /\b(UPGRADE_CHECKS|UPGRADE_LIVE)\b/.test(prodCode(rel)));
+    .filter((rel) => /\b(UPGRADE_CHECKS|UPGRADE_LIVE)\b/.test(codeOnly(prodCode(rel))));
   check(
     "P6-C 升级清单表只留在 lib/upgrade.mjs（gate 走 upgradePlan）",
     upgradeLeak.length === 0 &&
-      !/\b(UPGRADE_CHECKS|UPGRADE_LIVE)\b/.test(prodCode("gate.mjs")) &&
-      /upgradePlan\(/.test(prodCode("gate.mjs")),
+      !/\b(UPGRADE_CHECKS|UPGRADE_LIVE)\b/.test(codeOnly(prodCode("gate.mjs"))) &&
+      /upgradePlan\(/.test(codeOnly(prodCode("gate.mjs"))),
     upgradeLeak.join("、"),
   );
 
@@ -653,7 +1213,10 @@ export async function run() {
     "",
   );
 
-  const root = freshRoot("static-guards");
+}
+
+async function block_S15_schema_harness() {
+const root = freshRoot("static-guards");
   try {
     const h = makeHarness(root);
     const names = h.names();
@@ -720,11 +1283,17 @@ export async function run() {
     };
     const claims = productionFiles().flatMap((file) => {
       const rel = file.slice(PLUGIN.length + 1).split("\\").join("/");
-      return depClaims(readFileSync(file, "utf8")).map((claim) => ({ ...claim, file: rel }));
+      return headerDependencyClaims(readFileSync(file, "utf8")).map((claim) => ({ ...claim, file: rel }));
     });
     const drift = depProblems(claims, surfaces);
     check("头注释依赖的器官方法都在实际接口上", drift.organ.length === 0, drift.organ.slice(0, 5).join("；"));
     check("头注释点名的 lib 文件存在且含该符号", drift.lib.length === 0, drift.lib.slice(0, 5).join("；"));
+    check(
+      "头注释依赖：合成注释能解析出目标与方法",
+      JSON.stringify(headerDependencyClaims("// 依赖：ledger 的 byKeyOf/live/append、lib/model 的 normKey。")) ===
+        '[{"target":"ledger","names":["byKeyOf","live","append"]},{"target":"lib/model","names":["normKey"]}]',
+      JSON.stringify(headerDependencyClaims("// 依赖：ledger 的 byKeyOf/live/append、lib/model 的 normKey。")),
+    );
     // 两条检查自己也要能红：假的依赖必须被点出来，否则「全绿」只是没查。
     check(
       "依赖检查能抓住不存在的器官方法",
@@ -739,6 +1308,14 @@ export async function run() {
 
     // data 边：声明图在 lib/contracts.mjs；扫描面 = 每行 refs 的文件 + 声明 NEEDS 的五个守卫。
     // 不再手挑第二个清单——refs 就是声明面；调用点与 refs 的对账在 call-sites 里做。
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function block_S16_contracts() {
+const root = freshRoot("static-guards");
+  try {
     const sourceOf = (rel) => readFileSync(join(PLUGIN, rel), "utf8");
     const consumers = [
       ["lib/backup-guard.mjs", NEEDS],
@@ -1042,7 +1619,9 @@ export async function run() {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
 
+async function block_S17_claims() {
   // 11. 声明锁：注释里的承诺 ↔ 断言（2026-12-10 判据 2）。
   // 三向：声明原句还在、断言名还在、活树里没有表外的承诺注释。
   {
@@ -1126,4 +1705,310 @@ export async function run() {
       JSON.stringify(fake),
     );
   }
+}
+
+export const blocks = [
+  {
+    name: "S1-imports",
+    asserts: [
+      "生产代码只 import node: 与相对路径",
+      "导入白名单能抓住裸包名",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S1_imports();
+    },
+  },
+  {
+    name: "S2-immunity",
+    asserts: [
+      "运行期层不 import immunity（验证工作台只进 CLI/测试）",
+      "immunity 引入扫描能抓住运行期 import（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S2_immunity();
+    },
+  },
+  {
+    name: "S3-spread",
+    asserts: [
+      "运行期层不整体展开实参（...args / ...op 不接 .）",
+      "整体展开实参扫描能抓红并点名文件（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S3_spread();
+    },
+  },
+  {
+    name: "S4-host-mentions",
+    asserts: [
+      "运行期层提宿主包名必须引用 host-contracts.mjs#HC-x",
+      "host-contracts 引用都必须落在台账里（无悬空）",
+      "宿主包名引用扫描能抓红并点名（自检）",
+      "宿主包名引用扫描放行带引用的文件（自检）",
+      "删掉一条 HC 后台账引用变悬空（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S4_host_mentions();
+    },
+  },
+  {
+    name: "S5-bijection",
+    asserts: [
+      "host-contracts 条目与代码引用双向齐（no-consumer / no-owner）",
+      "双射扫描能抓 no-consumer 与 no-owner（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S5_bijection();
+    },
+  },
+  {
+    name: "S6-cjk",
+    asserts: [
+      "运行期层不拿中文文案当分支判据（豁免 2 条：文档格式解析）",
+      "中文判据豁免表只登记文档格式标记，且每条写 why",
+      "中文文案判据扫描能抓红、且豁免只按文件+字面量生效（自检）",
+      "文件名请走 lib/paths.mjs 的能力函数",
+      "文件名扫描能抓住裸写（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S6_cjk();
+    },
+  },
+  {
+    name: "S7-revision",
+    asserts: [
+      "compact/keep 字面量各自只在定义处（两个枚举各自单源）",
+      "取代方式字面量扫描能抓住并点名文件（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S7_revision();
+    },
+  },
+  {
+    name: "S8-schema-enum",
+    asserts: [
+      "tools schema 的 enum 只引用常量（不写字面量）",
+      "schema enum 字面量扫描能抓住并点名（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S8_schema_enum();
+    },
+  },
+  {
+    name: "S9-calls",
+    asserts: [
+      "调用表扫描器冒烟：1 条导入边 + 1 个使用点",
+      "运行期层没有孤儿导入（导入零使用）",
+      "孤儿导入扫描能抓住只导入不用（自检）",
+      "运行期层没有未豁免的 computed call（禁动态派发）",
+      "computed call 扫描能抓住并放行属性调用（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S9_calls();
+    },
+  },
+  {
+    name: "S10-kind-area",
+    asserts: [
+      "运行期层 kind 值语境没有 area 字面量（单源 isAreaNode/AREA_KIND，豁免 0）",
+      "kind=area 字面量扫描能抓住并放行第二语义（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S10_kind_area();
+    },
+  },
+  {
+    name: "S11-status-labels",
+    asserts: [
+      "运行期层状态语境没有 active/superseded/archived 字面量（单源 node-tables，豁免 1）",
+      "状态字面量扫描能抓住状态语境并放行 state/常量（自检）",
+      "kind 中文标签只在宿主（根 *.js 里零字面量）",
+      "kind 标签扫描能抓住写回 client（自检）",
+      "日期形状正则只许出现在 lib/changelog.mjs（唯一日期入口）",
+      "日期形状判据扫描能抓住第二份（自检）",
+      "唯一日期入口内部仍有形状判据（豁免不是空条目）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S11_status_labels();
+    },
+  },
+  {
+    name: "S12-uniqueness",
+    asserts: [
+      "E-04 关系类型排除只有一份",
+      "E-04 tools/relations 的 enum 走 linkTypes()",
+      "E-04 links 的判据是三个函数",
+      "E-04 扫描能抓住旧写法（自检）",
+      "E-15 悬空计数只有一份",
+      "E-15 ledger 与 migrate 都调 countDangling(nodes)",
+      "E-17 pidAlive 只有一份且导出在 mutation-lock",
+      "E-17 ledger 反向 import pidAlive",
+      "E-06 截断标记字面量只在 post-execute（ps 0 处）",
+      "E-11 recall 不手写尾注条件",
+      "E-11 尾注文案只在 hiddenHintOf",
+      "E-19 gate-report 的变异解析走 parseMutationTable",
+      "E-19 扫描能抓住旧解析块（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S12_uniqueness();
+    },
+  },
+  {
+    name: "S13-p45",
+    asserts: [
+      "E-12 日记文件名判据只有一份（lib/diary-write.mjs）",
+      "E-12 扫描能抓住 diary.mjs 里的第二份（自检）",
+      "E-13 脏树判据只有一份（lib/state-read.mjs 的 baselineDiff）",
+      "E-13 扫描能抓住手写三类集合（自检）",
+      "E-14 baseline 路径只由 baselinePathOf 拼（全树，唯一豁免 lib/state-read.mjs）",
+      "E-14 gate/reload 调 baselinePathOf",
+      "E-14 扫描能抓住 lib 里写回的旧拼装（自检）",
+      "E-16 canary 哈希只有一份（lib/state-read.mjs 的 canarySha）",
+      "E-16 扫描能抓住 createHash（自检）",
+      "E-16 canarySha 等于 self-check.json 的 sha256",
+      "E-18 今天日期只有一份（lib/changelog.mjs 的 localTodayDate）",
+      "E-18 扫描能抓住手写 +8（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S13_p45();
+    },
+  },
+  {
+    name: "S14-p5",
+    asserts: [
+      "P5 数据表只留在 owner 文件里（消费方不 import 表）",
+      "P5 扫描能抓住消费方 import 表（自检）",
+      "P5 kindOfLabel（含旧别名「继续型」，未知 undefined）",
+      "P5 protocolLabels 只给协议五类标签（含别名，不含 mixed）",
+      "P5 toolFaceNames / expectedToolNames（维护模式才多维护工具）",
+      "P5 shellToolNames / isShellToolName",
+      "P5 isStatus",
+      "P5 linkRank（未知兜底 9）",
+      "P6 correctableKinds / kindLabel",
+      "P6 isLinkType（supersedes 不是手工类型）",
+      "P6 isNodeKind / nodeKinds（area 不是知识 kind）",
+      "P6 fieldNames / fieldWeight",
+      "P6 docNames / isDocName",
+      "P6 externalDocNames / isExternalDocName",
+      "P6 hostGatedNames（宿主三件 + shell 类）",
+      "P6-C rulesWithOverrides 合并 + 回退原因一处",
+      "P6-C 升级清单表只留在 lib/upgrade.mjs（gate 走 upgradePlan）",
+      "lib 里只有冻结名单在写盘（只准减少）",
+      "lib 写盘扫描能抓住新写点",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S14_p5();
+    },
+  },
+  {
+    name: "S15-schema-harness",
+    asserts: [
+      "每个工具的 parameters 都是 object schema（含 properties/required）",
+      "每个工具空参数都会报错",
+      "空参数错误里带参数名",
+      "TDZ 崩溃会指出修法",
+      "认不出的崩溃不附会",
+      "头注释依赖的器官方法都在实际接口上",
+      "头注释点名的 lib 文件存在且含该符号",
+      "头注释依赖：合成注释能解析出目标与方法",
+      "依赖检查能抓住不存在的器官方法",
+      "依赖检查能抓住不存在的 lib 文件",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S15_schema_harness();
+    },
+  },
+  {
+    name: "S16-contracts",
+    asserts: [
+      "契约图：workspace.root 基线绿",
+      "契约图：forbid 扫全树（声明面除外）",
+      "契约图：15 行已登记",
+      "契约图：调用点都已声明",
+      "契约图：未声明的调用点会被点出",
+      "契约图：过期 refs 会被点出",
+      "契约图：表里的形状/归属/kind 都在白名单",
+      "契约图：白名单拦截拼错/未登记",
+      "契约图：kind 必须在白名单",
+      "契约图：五处消费者声明同形",
+      "契约图：消费者都真的接上",
+      "契约图：空 refs（消费者）被拒",
+      "契约图：核不到消费者就红",
+      "契约图：import 不算自己推导",
+      "契约图：裸用仍被抓",
+      "契约图：profile.patch 的 CLI 生产者返回绝对路径",
+      "契约冒烟：每行都有 probe",
+      "提示文件只在 paths 一处",
+      "提示文件检查能抓住别处读取",
+      "契约图：没有任何 workspaceRootOf 调用（三层推断已删）",
+      "契约图：旧白名单文件再调 workspaceRootOf 也点出",
+      "路径分隔符归一只有 guard-path 一处",
+      "key 槽只有 model.keyIndex 一处",
+      "覆盖写只有 atomic 的 checked 入口",
+      "页参数只在 limits 一处（10/20/8）",
+      "缓存容量只在 limits 一处（512/60000/30000）",
+      "工具名清单只在 tool-face 一处（数组形态）",
+      "契约图：抓手写路径归一",
+      "契约图：抓手拼 key 槽",
+      "契约图：抓 plain 覆盖写",
+      "契约图：backup-guard 真的读了 workspaceRoot",
+      "契约图：抓原始推导",
+      "契约图：抓漏接",
+      "契约图：抓形状升版",
+      "契约图：抓同形同归属",
+      "契约冒烟：workspace.root",
+      "契约冒烟：data.root",
+      "契约冒烟：session.id",
+      "契约冒烟：profile.patch",
+      "契约冒烟：path.fileArg",
+      "契约冒烟：path.canon",
+      "契约冒烟：key.normalized",
+      "契约冒烟：scope.shape",
+      "契约冒烟：area.field",
+      "契约冒烟：doc.owned",
+      "契约冒烟：write.text",
+      "契约冒烟：limits.page",
+      "契约冒烟：registries",
+      "契约冒烟：gate.inputs",
+      "契约冒烟：fs.capability",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S16_contracts();
+    },
+  },
+  {
+    name: "S17-claims",
+    asserts: [
+      "声明锁：表可读且形状合法",
+      "声明锁：登记的声明都还在源码里",
+      "声明锁：每条声明都有成对断言",
+      "声明锁：活树里的承诺注释都已登记或豁免",
+      "声明锁：表外新增承诺会红（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S17_claims();
+    },
+  },
+];
+
+export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
 }

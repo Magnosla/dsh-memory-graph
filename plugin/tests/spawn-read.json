@@ -1,0 +1,33 @@
+{
+  "": "spawn/read 声明表（2026-12-12，§L 前置 2）：套件/脚本对 CLI 的 spawn 与运行期数据文件的读点。正向：spawn 声明必须在 by 源码的 spawn/execFile 参数里出现；read 声明必须在生产源码里有该文件的字面读写点。反向：套件源码里出现在 spawn/execFile 行上的 *.mjs 必须登记。untested = 真零覆盖候选里没有任何套件 spawn/读点的文件（只能归 untested，不硬造声明）。",
+  "entries": [
+    { "file": "backup.mjs", "by": ["tests/backup-selftest.mjs"], "kind": "spawn", "why": "backup-selftest 用 CLI 跑备份/恢复" },
+    { "file": "diary.mjs", "by": ["tests/diary-selftest.mjs", "tests/suites/diary-write-selftest.mjs"], "kind": "spawn", "why": "日记 CLI 的 list/add/rm 与写入口径" },
+    { "file": "diary-selftest.mjs", "by": ["tests/diary-mutate.mjs", "tests/suites/diary-cli-selftest.mjs"], "kind": "spawn", "why": "日记套件自身被 CLI 形态拉起" },
+    { "file": "check-injection.mjs", "by": ["tests/suites/guards-selftest.mjs"], "kind": "spawn", "why": "guards 调注入体检 CLI 验注入清单" },
+    { "file": "code-overview.mjs", "by": ["tests/suites/guards-selftest.mjs"], "kind": "spawn", "why": "guards 调代码总览 CLI" },
+    { "file": "covers-gap.mjs", "by": ["tests/suites/guards-selftest.mjs"], "kind": "spawn", "why": "guards 跑 covers-gap --strict" },
+    { "file": "migrate.mjs", "by": ["tests/suites/guards-selftest.mjs"], "kind": "spawn", "why": "guards 用迁移 CLI 验迁移后图合法性" },
+    { "file": "sync-docs.mjs", "by": ["tests/suites/guards-selftest.mjs", "tests/suites/release-selftest.mjs"], "kind": "spawn", "why": "文档同步 CLI 的 --check/写入" },
+    { "file": "release.mjs", "by": ["tests/suites/release-selftest.mjs"], "kind": "spawn", "why": "发布 CLI 的版本/记录写序" },
+    { "file": "changelog.mjs", "by": ["tests/suites/release-selftest.mjs"], "kind": "spawn", "why": "变更记录 CLI 的 --check" },
+    { "file": "train-turn-kind.mjs", "by": ["tests/suites/turnkind-selftest.mjs"], "kind": "spawn", "why": "turn-kind 训练 CLI" },
+    { "file": "mutate-check.mjs", "by": ["tests/suites/guards-selftest.mjs"], "kind": "spawn", "why": "guards 的锚点预检" },
+    { "file": "verify.mjs", "by": ["tests/mutate-check.mjs"], "kind": "spawn", "why": "变异检查调用 verify 跑套件" },
+    { "file": "selftest.mjs", "by": ["tests/suites/affected-selftest.mjs"], "kind": "spawn", "why": "affected 用 --only=policy 验选择结果" },
+    { "file": "backup-selftest.mjs", "by": ["tests/suites/guards-selftest.mjs"], "kind": "spawn", "why": "guards 再拉起备份套件" },
+    { "file": "graph.json", "by": ["lib/graph-file.mjs", "lib/paths.mjs"], "kind": "read", "why": "图的读写文件名唯一出处（paths 常量 + graph-file 解析）" },
+    { "file": "switches.json", "by": ["lib/switch-check.mjs"], "kind": "read", "why": "开关对账读它" },
+    { "file": "params.json", "by": ["lib/params-check.mjs"], "kind": "read", "why": "参数对账读它" },
+    { "file": "inject.json", "by": ["check-injection.mjs", "index.js"], "kind": "read", "why": "注入清单的读点" },
+    { "file": "memory-root.json", "by": ["lib/paths.mjs"], "kind": "read", "why": "宿主写解析后根的提示文件" },
+    { "file": "reload-failure.json", "by": ["lib/reload-monitor.mjs"], "kind": "read", "why": "重载失败标记" },
+    { "file": "hmr-events.jsonl", "by": ["lib/reload-monitor.mjs"], "kind": "read", "why": "重载事件流水（追加读）" }
+  ],
+  "untested": [
+    { "file": "graph-report.mjs", "why": "没有套件 spawn 它（unified-graph：连字面引用都没有）" },
+    { "file": "graph-stats.mjs", "why": "没有套件 spawn 它（只有断言文本提及）" },
+    { "file": "tables.mjs", "why": "没有套件 spawn 它" },
+    { "file": "turn-kind.json", "why": "生产源码没有它的读点（规则由测试夹具提供）" }
+  ]
+}

@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check, PLUGIN } from "../harness.mjs";
 import { readChecked, textSha, writeTextAtomicChecked } from "../../lib/atomic.mjs";
-import { classify, coverageLine, createGate, failureLines, instanceLoadedAtOf, restoreBaselineAfterReloadFailure, runSelftestStep, treeHash, writeFailureDigest } from "../../gate.mjs";
+import { baselineRestoreLines, classify, coverageLine, createGate, declReportDir, declReportStep, failureLines, instanceLoadedAtOf, partitionSelection, restoreBaselineAfterReloadFailure, runSelftestStep, shadowSelection, treeHash, writeFailureDigest, GATE_SPEC, gateCli } from "../../gate.mjs";
+import { helpText, parseArgs } from "../../lib/cli-args.mjs";
+import { selectSuites, selectionProblems } from "../../lib/select-suites.mjs";
+import { buildSelectionGraph, selectionInputs } from "../../lib/selection-graph.mjs";
+import { parseMutationTable } from "../../lib/mutation-table.mjs";
+import { DECL_POINTS as LIB_DECL_POINTS } from "../../immunity/tables/decl-points.mjs";
 import { gatedFiles, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles, stableTreeHash } from "../../lib/change-set.mjs";
 import { PATCH_FILE, clientName, entryFileNames, entryName, isEntryFile } from "../../lib/paths.mjs";
 import { upgradePlan } from "../../lib/upgrade.mjs";
@@ -22,7 +27,7 @@ import { isInstanceFresh } from "../../lib/code-freshness.mjs";
 import { protocolAuthority } from "../../lib/inject.mjs";
 import { failureLine } from "../../lib/reload-monitor.mjs";
 
-export const covers = ["gate.mjs", "reload.mjs", "lib/gate-report.mjs", "lib/gate-steps.mjs", "lib/upgrade.mjs", "lib/reload-monitor.mjs", "organs/reload-monitor.mjs", "immunity/state.mjs", "lib/verify/expects.mjs", "lib/verify/timeouts.mjs"];
+export const covers = ["gate.mjs", "reload.mjs", "lib/gate-report.mjs", "lib/gate-steps.mjs", "lib/upgrade.mjs", "lib/reload-monitor.mjs", "organs/reload-monitor.mjs", "immunity/state.mjs", "lib/verify/expects.mjs", "lib/verify/timeouts.mjs", "lib/cli-args.mjs", "lib/check-names.mjs", "lib/select-suites.mjs", "lib/change-set.mjs", "lib/verify/judge.mjs", "lib/selection-graph.mjs"];
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "memory-gate-"));
@@ -40,6 +45,222 @@ function fixture() {
 }
 
 export async function run() {
+  // 套件选择器（2026-12-12，§L）：合成图六例——import 闭包、covers-only、spawn-only、violation、边界、反向。
+  {
+    const graph = new Map([
+      ["tests/suites/a-selftest.mjs", ["lib/b.mjs"]],
+      ["tests/suites/b-selftest.mjs", ["lib/only-covers.mjs"]],
+      ["tests/suites/c-selftest.mjs", ["lib/unreached.mjs"]],
+      ["lib/b.mjs", []],
+      ["lib/only-covers.mjs", []],
+      ["lib/unreached.mjs", []],
+    ]);
+    const covers = new Map([["a", ["lib/only-covers.mjs"]]]);
+    const spawnRead = [{ file: "tools/spawn-only.mjs", by: ["tests/suites/b-selftest.mjs"], kind: "spawn" }];
+    check(
+      "选择器：import 闭包（改 B → 选中 import 它的 A，不靠 covers）",
+      JSON.stringify(selectSuites({ changed: ["lib/b.mjs"], graph, covers: new Map() }).suites) === JSON.stringify(["a"]),
+    );
+    check(
+      "选择器：只被 covers 声明 → 选中",
+      JSON.stringify(selectSuites({ changed: ["lib/only-covers.mjs"], graph: new Map(), covers }).suites) === JSON.stringify(["a"]),
+    );
+    const withCovers = selectSuites({ changed: ["lib/only-covers.mjs"], graph: new Map(), covers });
+    check(
+      "选择器：reasons 记下 covers 来源",
+      (withCovers.reasons.get("a") ?? []).includes("covers: lib/only-covers.mjs"),
+    );
+    const selfSuite = selectSuites({ changed: ["tests/suites/a-selftest.mjs"], graph, covers: new Map() });
+    check(
+      "选择器：reasons 记下「自身」",
+      (selfSuite.reasons.get("a") ?? []).includes("自身"),
+    );
+    check(
+      "选择器：只被 spawn 声明 → 选中",
+      JSON.stringify(selectSuites({ changed: ["tools/spawn-only.mjs"], graph: new Map(), covers: new Map(), spawnRead }).suites) ===
+        JSON.stringify(["b"]),
+    );
+    const violation = selectSuites({ changed: ["lib/unreached.mjs"], graph, covers: new Map() });
+    check(
+      "选择器：完全未登记的文件 → violation（不静默空）",
+      violation.violations.length === 1 && violation.violations[0].file === "lib/unreached.mjs" && violation.violations[0].kind === "violation",
+      JSON.stringify(violation),
+    );
+    const boundary = selectSuites({ changed: ["package.json"], graph, covers: new Map() });
+    check(
+      "选择器：只改 package.json → 空选择 + reason",
+      boundary.suites.length === 0 && boundary.reason.includes("package.json"),
+      JSON.stringify(boundary),
+    );
+    const reverse = selectSuites({ changed: ["lib/b.mjs"], graph, covers: new Map() });
+    check(
+      "选择器：不选不可达套件（反向）",
+      !reverse.suites.includes("c") && reverse.suites.length === 1,
+      JSON.stringify(reverse),
+    );
+  }
+
+  // 变异 ⇒ 选择器（2026-12-12 P2）：假 select 覆盖 选中 / 漏选 / violation 三例。
+  {
+    const mutations = [
+      { name: "M-ok", file: "lib/ok.mjs", expect: "断言 A" },
+      { name: "M-miss", file: "lib/miss.mjs", expect: "断言 A" },
+      { name: "M-violation", file: "lib/violation.mjs", expect: "断言 A" },
+    ];
+    const expectToSuite = new Map([["断言 A", "a"]]);
+    const fakeSelect = (files) => {
+      if (files.includes("lib/ok.mjs")) return { suites: ["a"], violations: [] };
+      if (files.includes("lib/violation.mjs")) return { suites: [], violations: [{ file: "lib/violation.mjs", kind: "violation" }] };
+      return { suites: [], violations: [] };
+    };
+    const problems = selectionProblems({ mutations, expectToSuite, select: fakeSelect });
+    check(
+      "选择器对拍：选中/漏选/violation 三例各归其位",
+      problems.length === 2 &&
+        problems.some((item) => item.mutation === "M-miss" && item.kind === "miss") &&
+        problems.some((item) => item.mutation === "M-violation" && item.kind === "violation"),
+      JSON.stringify(problems),
+    );
+  }
+
+  // 影子选择（2026-12-12 P2）：index.js 作 opaque root——不展开它的 import，但自身改动仍可达。
+  {
+    const dir = mkdtempSync(join(tmpdir(), "opaque-root-"));
+    try {
+      mkdirSync(join(dir, "lib"), { recursive: true });
+      mkdirSync(join(dir, "tests", "suites"), { recursive: true });
+      writeFileSync(join(dir, "index.js"), 'import "./lib/only-via-index.mjs";\n', "utf8");
+      writeFileSync(join(dir, "lib", "only-via-index.mjs"), "export const x = 1;\n", "utf8");
+      writeFileSync(join(dir, "tests", "suites", "a-selftest.mjs"), 'import "../../index.js";\n', "utf8");
+      const normal = selectSuites({ changed: ["lib/only-via-index.mjs"], graph: buildSelectionGraph(dir) });
+      const opaque = selectSuites({
+        changed: ["lib/only-via-index.mjs"],
+        graph: buildSelectionGraph(dir, { opaqueRoots: ["index.js"] }),
+      });
+      check(
+        "影子选择：index.js 不展开后，只经它可达的文件不再选中上游套件",
+        normal.suites.includes("a") && !opaque.suites.includes("a"),
+        JSON.stringify({ normal: normal.suites, opaque: opaque.suites }),
+      );
+      const opaqueSelf = selectSuites({ changed: ["index.js"], graph: buildSelectionGraph(dir, { opaqueRoots: ["index.js"] }) });
+      check(
+        "影子选择：index.js 自身改动仍选中 import 它的套件",
+        opaqueSelf.suites.includes("a"),
+        JSON.stringify(opaqueSelf),
+      );
+      const partitioned = shadowSelection({
+        changed: ["lib/with-evidence.mjs", "lib/without-evidence.mjs"],
+        mutationFiles: new Set(["lib/with-evidence.mjs"]),
+        selectNormal: () => ({ suites: ["conservative"], violations: [], reasons: new Map() }),
+        selectOpaque: () => ({ suites: ["truncated"], violations: [], reasons: new Map() }),
+      });
+      check(
+        "影子选择：有变异证据的走截断、无证据的底座走保守",
+        JSON.stringify(partitioned.suites) === '["conservative","truncated"]' &&
+          partitioned.evidence.join(",") === "lib/with-evidence.mjs" &&
+          partitioned.conservative.join(",") === "lib/without-evidence.mjs",
+        JSON.stringify(partitioned),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 执行选择切默认（2026-12-12 P2）：证据分区——仅证据文件 = opaque；证据 + 底座 = 并集。
+  {
+    const mutationFiles = new Set(
+      parseMutationTable(readFileSync(join(PLUGIN, "tests", "mutate-check.mjs"), "utf8")).map((mutation) => mutation.file ?? entryName()),
+    );
+    const normalInputs = selectionInputs(PLUGIN, {});
+    const opaqueInputs = selectionInputs(PLUGIN, { opaqueRoots: ["index.js"] });
+    const selectNormal = (files) => selectSuites({ changed: files, ...normalInputs });
+    const selectOpaque = (files) => selectSuites({ changed: files, ...opaqueInputs });
+    const evidenceOnly = partitionSelection({ changed: ["lib/change-set.mjs"], mutationFiles, selectNormal, selectOpaque });
+    const opaqueChangeSet = selectSuites({ changed: ["lib/change-set.mjs"], ...opaqueInputs });
+    const normalChangeSet = selectSuites({ changed: ["lib/change-set.mjs"], ...normalInputs });
+    check(
+      "执行选择：仅有证据文件时等于 opaque 选择（不含仅经 index 可达的套件）",
+      JSON.stringify(evidenceOnly.suites) === JSON.stringify(opaqueChangeSet.suites) &&
+        normalChangeSet.suites.length > opaqueChangeSet.suites.length,
+      JSON.stringify({ exec: evidenceOnly.suites, opaque: opaqueChangeSet.suites, normal: normalChangeSet.suites }),
+    );
+    const fsNormal = selectSuites({ changed: ["lib/fs-kernel.mjs"], ...normalInputs });
+    const mixed = partitionSelection({ changed: ["lib/change-set.mjs", "lib/fs-kernel.mjs"], mutationFiles, selectNormal, selectOpaque });
+    const expected = [...new Set([...opaqueChangeSet.suites, ...fsNormal.suites])].sort();
+    check(
+      "执行选择：证据 + 无证据混合 = 两者并集（底座闭包不被截断）",
+      JSON.stringify(mixed.suites) === JSON.stringify(expected) &&
+        mixed.suites.length > opaqueChangeSet.suites.length &&
+        mixed.conservative.length === 1,
+      JSON.stringify({ mixed: mixed.suites, expected }),
+    );
+  }
+
+  // harness 拆分（2026-12-12 P1）：公共断言工具不得静态依赖插件入口；
+  // 需要 apply 的 makeHarness 只许从 tests/plugin-harness.mjs 进。
+  {
+    const harnessSource = readFileSync(join(PLUGIN, "tests", "harness.mjs"), "utf8");
+    check(
+      "公共 harness 不依赖插件入口",
+      !harnessSource.includes("../index.js"),
+      "tests/harness.mjs 仍出现 ../index.js（公共断言工具又被绑回插件入口）",
+    );
+    const testFiles = [];
+    const walkTests = (rel) => {
+      for (const entry of readdirSync(join(PLUGIN, rel), { withFileTypes: true })) {
+        const next = `${rel}/${entry.name}`;
+        if (entry.isDirectory()) walkTests(next);
+        else if (next.endsWith(".mjs")) testFiles.push(next);
+      }
+    };
+    walkTests("tests");
+    const wrongImports = [];
+    for (const rel of testFiles) {
+      const source = readFileSync(join(PLUGIN, rel), "utf8");
+      for (const hit of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']/g)) {
+        if (!/\bmakeHarness\b/.test(hit[1])) continue;
+        if (!hit[2].endsWith("plugin-harness.mjs")) wrongImports.push(`${rel} → ${hit[2]}`);
+      }
+      for (const hit of source.matchAll(/import\s+makeHarness\s+from\s*["']([^"']+)["']/g)) {
+        if (!hit[1].endsWith("plugin-harness.mjs")) wrongImports.push(`${rel} → ${hit[1]}`);
+      }
+    }
+    check(
+      "makeHarness 的使用者从 plugin-harness 导入",
+      wrongImports.length === 0,
+      wrongImports.join("；"),
+    );
+  }
+
+  // lib/cli-args（2026-12-12 统一参数解析）：parseArgs 五例 + gate 侧三例。
+  {
+    const spec = {
+      flags: [
+        { name: "x", type: "string" },
+        { name: "num", type: "number" },
+        { name: "flag", type: "boolean" },
+        { name: "tag", type: "string", repeatable: true },
+      ],
+      positionals: [{ name: "first" }],
+    };
+    check("cli-args：--x=1", parseArgs(["--x=1"], spec).values.x === "1");
+    check("cli-args：--x 1", parseArgs(["--x", "1"], spec).values.x === "1");
+    check("cli-args：-- 之后全部进 rest", JSON.stringify(parseArgs(["--x", "1", "--", "a", "b"], spec).rest) === JSON.stringify(["a", "b"]));
+    const unknown = parseArgs(["--bogus"], spec);
+    check(
+      "cli-args：未知 flag 进 errors（带出路句）",
+      unknown.errors.length === 1 && unknown.errors[0].includes("未知参数 --bogus") && unknown.errors[0].includes("--help"),
+      JSON.stringify(unknown.errors),
+    );
+    check("cli-args：--help 只置 help", parseArgs(["--help"], spec).help === true);
+    check("gate CLI：--bogus 报错（未知参数）", gateCli(["--bogus"]).errors.some((line) => line.includes("未知参数 --bogus")), JSON.stringify(gateCli(["--bogus"]).errors));
+    check("gate CLI：--allow-full=why 仍被识别", gateCli(["--allow-full=why"]).allowFull === "--allow-full=why");
+    check(
+      "gate CLI：--help 打印可用参数",
+      gateCli(["--help"]).help === true && helpText(GATE_SPEC).includes("--mutation") && helpText(GATE_SPEC).includes("--allow-full"),
+      helpText(GATE_SPEC),
+    );
+  }
   // 2026-12-10（E-03 / 批 5.5）：入口判据只认 isEntryFile；三处「入口名清单」都是它的派生。
   // 红例：entryFileNames 返回内部数组本体（不是副本）→ push 污染 → 第一条红；
   // 把白名单/集合写成字面量数组 → 后两条红；isEntryFile 放宽成认 `lib/index.js` → 第二条红。
@@ -115,6 +336,35 @@ export async function run() {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  // 2026-12-11（GA-N2）：reload.mjs 的 freshness 早退也要先校验 pid 活着。M-05 只修了 gate 那条
+  // 「无需重载」分支；CLI 这条继续用裸 Date.parse，死 pid 残留的 loadedAt 会让它判「实例已是最新」
+  // 而空转——同一份 load-state、同一句话，两处判据分家。现有断言只钉了 gate 的入口，没钉 reload。
+  // 红例：把该行改回 `Date.parse(String(state?.loadedAt ?? ""))` → 两条红（源码 + 同一入口判定）。
+  {
+    const reloadSource = readFileSync(join(PLUGIN, "reload.mjs"), "utf8");
+    check(
+      "GA-N2 reload.mjs 的 freshness 早退用 instanceLoadedAtOf（pid 校验）",
+      /instanceLoadedAtOf\(\s*state\s*\)/.test(reloadSource) && !/Date\.parse\(\s*String\(state\?\.loadedAt/.test(reloadSource),
+      "",
+    );
+    const dir = mkdtempSync(join(tmpdir(), "memory-ga-n2-"));
+    try {
+      const newest = Date.now() - 60_000;
+      writeFileSync(
+        join(dir, "load-state.json"),
+        JSON.stringify({ phase: "loaded", pid: 99999999, loadedAt: 9_999_999_999_999, version: "9.9.9" }),
+        "utf8",
+      );
+      const loadedAt = instanceLoadedAtOf(readLoadState(dir));
+      check(
+        "GA-N2 死 pid 的 load-state 经 reload 同一入口不判 fresh",
+        /instanceLoadedAtOf\(\s*state\s*\)/.test(reloadSource) && !isInstanceFresh({ loadedAt, newest }),
+        JSON.stringify({ loadedAt, fresh: isInstanceFresh({ loadedAt, newest }) }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
   // 2026-12-07：测试期树哈希守卫（selftest 用它判断「测试跑的时候有人改文件」）。
   {
     const dir = fixture();
@@ -184,44 +434,65 @@ export async function run() {
       rmSync(driftDir, { recursive: true, force: true });
     }
   }
-  // 2026-12-10（GA-3）：读不到/解不出断言清单 ≠ 每条变异 expect 都不存在。
-  // 后者会 gate 红但把真因说成「断言改名」，人照着改断言；前者必须单独报。
+  // 2026-12-10（GA-3）；2026-12-12（§L 前置 5）：断言名改用 tests/suites 字面量扫描，不再读本次输出。
+  // 选跑时输出只含跑过的套件——按输出核对会把「没跑到的断言」判成不存在（假红）。
   {
     const dir = mkdtempSync(join(tmpdir(), "expect-missing-list-"));
     try {
-      mkdirSync(join(dir, "tests"), { recursive: true });
+      mkdirSync(join(dir, "tests", "suites"), { recursive: true });
       writeFileSync(
         join(dir, "tests", "mutate-check.mjs"),
-        '  {"name":"M1 甲","expect":"断言甲"},\n  {"name":"M2 乙","expect":"断言乙"},\n',
+        '  {"name":"M1 甲","expect":"断言甲"},\n',
         "utf8",
       );
+      writeFileSync(join(dir, "tests", "suites", "a-selftest.mjs"), 'check("断言甲");\n', "utf8");
       const noOut = expectNameProblems(dir, join(dir, "out.txt"));
       check(
-        "断言清单读不到：单独报，不逐条判「不存在」（GA-3）",
-        noOut.length === 1 && String(noOut[0]).includes("断言清单读不到"),
+        "断言清单不做输出哨兵（静态扫描即可核）：源里有名字、输出没跑 → 不假红",
+        noOut.length === 0,
         JSON.stringify(noOut),
       );
-      writeFileSync(join(dir, "out.txt"), "这行不是 selftest 输出\n", "utf8");
-      const garbled = expectNameProblems(dir, join(dir, "out.txt"));
+      writeFileSync(
+        join(dir, "tests", "mutate-check.mjs"),
+        '  {"name":"M1 甲","expect":"断言不存在"},\n',
+        "utf8",
+      );
+      const mismatch = expectNameProblems(dir, join(dir, "out.txt"));
       check(
-        "断言清单解不出：单独报，不逐条判「不存在」（GA-3）",
-        garbled.length === 1 && String(garbled[0]).includes("断言清单是空的"),
-        JSON.stringify(garbled),
+        "expect 名对不上：静态扫描同样红（行为一致）",
+        mismatch.length === 1 && mismatch[0].expect === "断言不存在",
+        JSON.stringify(mismatch),
+      );
+      // 表驱动断言名：名字是真字面量，但不在 check( 相邻位置（作为数组元素传给循环/helper）。
+      // 输出是补充源：输出里有、字面量扫描没有的名字也必须被认。
+      writeFileSync(
+        join(dir, "tests", "mutate-check.mjs"),
+        '  {"name":"M1 甲","expect":"表驱动名字"},\n',
+        "utf8",
+      );
+      writeFileSync(join(dir, "out.txt"), "== fixture-suite\n  ok    表驱动名字\n", "utf8");
+      const tableDriven = expectNameProblems(dir, join(dir, "out.txt"));
+      check(
+        "表驱动断言名：字面量集之外由 selftest 输出补认（不误报）",
+        tableDriven.length === 0,
+        JSON.stringify(tableDriven),
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  // 2026-12-10（GA-4）：reload 失败回写 baseline 的凭据必须是「读到它那次」的 sha。
-  // 回写点现取 fileSha 与 writeTextAtomicChecked 内部的 now 同刻同源，恒过——别人在 gate 跑动期间
-  // 改过 baseline 也会被无声盖掉。这里模拟「读入后、回写前」另一个写者改了它。
+  // GA-N1（2026-12-12）：restore 的语义是「覆盖本轮自己写的 baseline」，不该带版本校验。
+  // 旧实现用 writeTextAtomicChecked(checked.sha)——而唯一走 restore 的路径在本轮里必已覆盖 baseline
+  // → 恒 STALE、吞错却照印「已回写」。这里先钉「真写成功」。
   {
     const dir = mkdtempSync(join(tmpdir(), "baseline-restore-"));
     try {
       const path = join(dir, ".gate-baseline.json");
-      writeFileSync(path, '{"version":1,"files":{}}\n', "utf8");
+      const original = '{"version":1,"files":{"old":1}}\n';
+      writeFileSync(path, original, "utf8");
       const checked = readChecked(path);
-      writeFileSync(path, '{"version":1,"files":{"x":1}}\n', "utf8");
+      // 模拟本轮成功路径已经覆盖过 baseline
+      writeFileSync(path, '{"version":1,"files":{"new":1}}\n', "utf8");
       let conflict = null;
       try {
         restoreBaselineAfterReloadFailure({ baselinePath: path, checked });
@@ -229,9 +500,27 @@ export async function run() {
         conflict = error;
       }
       check(
-        "baseline 回写用读入时的 sha：别人改过就拒绝（GA-4）",
-        conflict !== null && conflict.code === "STALE_FILE" && readFileSync(path, "utf8").includes('"x":1'),
-        String(conflict?.message ?? "没有报错"),
+        "GA-N1：restore 覆盖本轮写过的 baseline（无条件写，不判 STALE）",
+        conflict === null && readFileSync(path, "utf8") === original,
+        String(conflict?.message ?? "没写回"),
+      );
+      // 写失败要抛（调用方据此区分「通道断」），且不假装成功。
+      let failed = null;
+      try {
+        restoreBaselineAfterReloadFailure({
+          baselinePath: path,
+          checked,
+          write: () => {
+            throw new Error("EIO");
+          },
+        });
+      } catch (error) {
+        failed = error;
+      }
+      check(
+        "GA-N1：restore 写失败会抛（供调用方判「通道断」）",
+        failed !== null && String(failed.message).includes("EIO"),
+        String(failed?.message ?? "没有报错"),
       );
       let removed = false;
       restoreBaselineAfterReloadFailure({ baselinePath: join(dir, "none.json"), checked: null, remove: () => { removed = true; } });
@@ -240,6 +529,33 @@ export async function run() {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  // GA-N1：健康行区分「可重试（baseline 已回写）」与「通道断（restore 也失败）」。
+  const failureAt = "2026-12-07T11:01:49.319Z";
+  check(
+    "GA-N1：健康行说「已回写、可重试」",
+    failureLine({ at: failureAt, by: "gate", restored: true }).includes("baseline 已回写") &&
+      failureLine({ at: failureAt, by: "gate", restored: true }).includes("下一次 node gate.mjs 会再试"),
+    failureLine({ at: failureAt, by: "gate", restored: true }),
+  );
+  check(
+    "GA-N1：健康行说「通道断、需人介入」",
+    failureLine({ at: failureAt, by: "gate", restored: false }).includes("通道断") &&
+      failureLine({ at: failureAt, by: "gate", restored: false }).includes("手跑 node gate.mjs"),
+    failureLine({ at: failureAt, by: "gate", restored: false }),
+  );
+  // GA-N1：打印面——「已回写」只在成功分支出现；失败只印通道断。
+  const restoredLines = baselineRestoreLines({ restored: true });
+  check(
+    "GA-N1：成功才印「已回写」",
+    restoredLines.error === null && String(restoredLines.info).includes("已回写"),
+    JSON.stringify(restoredLines),
+  );
+  const brokenLines = baselineRestoreLines({ restored: false, error: new Error("EIO") });
+  check(
+    "GA-N1：失败不印「已回写」、只印「通道断」",
+    brokenLines.info === null && brokenLines.error.includes("通道断") && !brokenLines.error.includes("已回写"),
+    JSON.stringify(brokenLines),
+  );
   // 2026-12-02（H-3）：注入总预算 0 曾被 `|| undefined` 兜成默认值，配置错误永不可见。
   check("注入预算 0 被指为不合法", protocolAuthority({ protocol: "x", budget: 0 }).includes("不合法"));
   // 2026-12-02（C-3）：「哪些目录算代码」只有一份出处（lib/layers.mjs 的 GATED_DIRS）。
@@ -275,19 +591,17 @@ export async function run() {
   // 根 CLI 是执行逻辑：改了必须跑 selftest，不能按文档跳过。
   check("根 CLI 按 C 级分级", classify(["gate.mjs"]) === "C", classify(["gate.mjs"]));
   check("文档仍是 A 级", classify(["导航.md"]) === "A", classify(["导航.md"]));
-  check("根 CLI 不需要重载", needsReload("gate.mjs") === false, "");
-  check("index.js 需要重载", needsReload("index.js") === true, "");
-  check("client.js 需要刷新页面", needsPageRefresh("client.js") === true && needsReload("client.js") === false, "");
+  check("client.js 需要刷新页面", needsPageRefresh("client.js") === true && needsReload("client.js", new Set()) === false, "");
   // 2026-12-05（低19）：补丁文件进 hash 输入（改 patch 不再报「0 改动」）；图标也要刷新页面。
   check("cordis.patch.yml 进改动集", gatedFiles(PLUGIN).includes(PATCH_FILE), "");
   // 2026-12-06：看见不够——改 patch 必须触发重载（加载期输入，不在 import 闭包里）。
-  check("cordis.patch.yml 改动要重载（加载期输入）", needsReload(PATCH_FILE) === true, "");
+  check("cordis.patch.yml 改动要重载（加载期输入）", needsReload(PATCH_FILE, new Set()) === true, "");
   check(
     "重载判定：只改 patch 也要重载",
     reloadDecision({ changed: [PATCH_FILE], baseline: null, pkgNow: null, runtime: new Set() }).reload === true,
     "",
   );
-  check("icon.svg 需要刷新页面", needsPageRefresh("icon.svg") === true && needsReload("icon.svg") === false, "");
+  check("icon.svg 需要刷新页面", needsPageRefresh("icon.svg") === true && needsReload("icon.svg", new Set()) === false, "");
   // 默认链路不跑变异，但 expect 写错名（或断言被改名）必须当场红：静态核名的纯函数。
   check(
     "变异 expect 名不存在被点出",
@@ -416,10 +730,13 @@ export async function run() {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  const upgrade = upgradePlan();
   check(
-    "升级清单：静态四项 + 实机四条",
-    upgradePlan().checks.length === 4 && upgradePlan().live.length === 4,
-    JSON.stringify(upgradePlan()),
+    "升级清单：四项名字与四条实机逐条对得上",
+    JSON.stringify(upgrade.checks) === '["doc-check","params","selftest","check-injection"]' &&
+      upgrade.live.length === 4 &&
+      upgrade.live.every((line) => typeof line === "string" && line.trim() !== ""),
+    JSON.stringify(upgrade),
   );
   check("分级：lib 是 C", classify(["lib/a.mjs"]) === "C", classify(["lib/a.mjs"]));
   check("分级：index 是 D", classify(["index.js"]) === "D", classify(["index.js"]));
@@ -622,6 +939,33 @@ export async function run() {
     const again = await createGate({ pluginDir: dir, baselinePath, run: () => 0 }).execute();
     check("无改动时不跑 selftest/变异，但仍查文档", again.ran.join(",") === "doc-check" && again.ok === true, again.ran.join(","));
     check("无改动路径返回完整形状", again.mutation === null && again.refreshPage === false, JSON.stringify(again));
+    // 2026-12-12（P1）：显式 --full 且无改动不再早退——必须真的跑全量验证。
+    // 用独立夹具：同一夹具里再跑一轮会与上一轮补拍撞「同一秒」，baseline 的 mutation 字段不同 → 树不同。
+    const fullDir = fixture();
+    try {
+      const fullBaselinePath = join(fullDir, ".gate-baseline.json");
+      writeFileSync(fullBaselinePath, `${JSON.stringify({ version: 1, savedAt: "", files: treeHash(fullDir) })}\n`, "utf8");
+      const fullLogs = [];
+      const fullAgain = await createGate({
+        pluginDir: fullDir,
+        baselinePath: fullBaselinePath,
+        full: true,
+        log: (line) => fullLogs.push(String(line)),
+        run: () => 0,
+      }).execute();
+      check(
+        "--full 且无改动仍跑全量：doc-check + verify",
+        fullAgain.ran.includes("doc-check") && fullAgain.ran.includes("verify"),
+        fullAgain.ran.join(","),
+      );
+      check(
+        "--full 且无改动时变异不静默跳过（打印显式命令）",
+        fullLogs.some((line) => line.includes("--full 且无改动")),
+        JSON.stringify(fullLogs),
+      );
+    } finally {
+      rmSync(fullDir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -705,6 +1049,57 @@ export async function run() {
       const result = await createGate({ pluginDir: dir, baselinePath, run: () => 0 }).execute();
       check("只改非代码输入不再报「无改动」", result.note !== "自上次 gate 无改动", String(result.note));
       check("非代码输入改动会跑 params 检查", result.ran.includes("params"), result.ran.join(","));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 2026-12-11（GA-N5）：A 级坏 JSON 早退也要留失败摘要。同一函数其他失败路径都写摘要，
+  // 这条直接 return——stdout 被截断时「为什么红」只剩一行 console。现有断言只覆盖了
+  // 「普通失败写摘要」，没覆盖早退分支（red 不会自己找上门）。
+  // 红例：删掉早退前的 writeFailureDigest 调用 → 摘要文件不存在，本条红。
+  {
+    const dir = fixture();
+    const digestFile = join(tmpdir(), `dsh-gate-failure-${process.pid}.txt`);
+    try {
+      writeFileSync(join(dir, "params.json"), "{}\n", "utf8");
+      const baselinePath = join(dir, ".gate-baseline.json");
+      writeFileSync(baselinePath, `${JSON.stringify({ version: 1, savedAt: "", files: treeHash(dir) })}\n`, "utf8");
+      writeFileSync(join(dir, "params.json"), "{ 坏 JSON\n", "utf8");
+      // 前面「失败摘要必须落盘」那条用过同名（按 pid）路径：不先删，旧文件会让本条假绿。
+      rmSync(digestFile, { force: true });
+      const result = await createGate({ pluginDir: dir, baselinePath, run: () => 0, log: () => {} }).execute();
+      const digest = existsSync(digestFile) ? readFileSync(digestFile, "utf8") : "";
+      check(
+        "GA-N5 A 级坏 JSON 早退也写失败摘要",
+        result.ok === false && String(result.note).includes("输入 JSON") && digest.includes("changed=params.json"),
+        JSON.stringify({ note: result.note, digest: digest.slice(0, 160) }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(digestFile, { force: true });
+    }
+  }
+
+  // 2026-12-11（GA-N6）：变异表读失败与 baseline 写失败是两件事。原先读表也在同一个 try 里，
+  // 读不到表会报成「baseline 写不进去」，把「表差分缺旧表」误诊成「状态没记上」。
+  // 现有断言只测了 as-is 的写失败话术，没有反例能区分两种起因。
+  // 红例：把读表放回同一个 try → note 变成「baseline 写不进去」、baseline 不写，两条红。
+  {
+    const dir = fixture();
+    try {
+      const baselinePath = join(dir, ".gate-baseline.json");
+      writeFileSync(baselinePath, `${JSON.stringify({ version: 1, savedAt: "", files: treeHash(dir) })}\n`, "utf8");
+      // 删表：changed=[tests/mutate-check.mjs]（B 级），fake runner 全绿；baseline 写块读表必然 ENOENT。
+      rmSync(join(dir, "tests", "mutate-check.mjs"), { force: true });
+      const result = await createGate({ pluginDir: dir, baselinePath, run: () => 0, log: () => {} }).execute();
+      check(
+        "GA-N6 变异表读失败不误标成「baseline 写不进去」",
+        result.ok === true && String(result.note ?? "").includes("读变异表失败") && !String(result.note ?? "").includes("baseline 写不进去"),
+        JSON.stringify({ ok: result.ok, note: result.note }),
+      );
+      const written = readBaseline(baselinePath);
+      check("GA-N6 变异表读失败时 baseline 仍写入", written !== null && written.savedAt !== "", JSON.stringify(written));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -869,6 +1264,240 @@ export async function run() {
         "PS-1 读后被并发写：判 STALE 拒绝，不用旧文本覆盖新内容",
         stale && readFileSync(path, "utf8") === "# reload-marker: 2\n",
         `${stale} / ${JSON.stringify(readFileSync(path, "utf8"))}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 2026-12-11（批 C1，A 口径：看见不拦截）：decl 报告接进 gate。
+  // 三条要钉的分支：有差异只打印不判红、引擎 exit 2 判红、0 条不打印。
+  // 红例（接线前）：gate.mjs 没有 declReportStep/declReportDir 导出 → 本套件导入失败，下面全红。
+  {
+    check(
+      "C1 decl 报告目录与规格一致（_AI协作区\\tmp\\decl-report）",
+      /[\\/]_AI协作区[\\/]tmp[\\/]decl-report$/.test(declReportDir(PLUGIN)),
+      declReportDir(PLUGIN),
+    );
+    const dir = mkdtempSync(join(tmpdir(), "memory-c1-decl-"));
+    try {
+      const outDir = join(dir, "decl-report");
+      const writeReports = (reports) => {
+        mkdirSync(outDir, { recursive: true });
+        for (const [name, entries] of Object.entries(reports)) {
+          writeFileSync(join(outDir, `${name}.json`), `${JSON.stringify(entries)}\n`, "utf8");
+        }
+      };
+      const entry = (name, key, kind) => ({ name, key, kind, decl: null, live: null, hint: "" });
+      const six = Array.from({ length: 6 }, (_, index) => entry("identity-card", `k${index + 1}`, "drifted"));
+      const logs = [];
+      const green = declReportStep({
+        run: () => {
+          // 名单从 decl-points 派生（2026-12-12 孔卡通电：holes 进名单后，这里必须按同一份名单
+          // 产全部文件，否则 declReportStep 对缺的那份判「报告缺失」→ 红）；只覆盖有差异的接入点。
+          writeReports({
+            ...Object.fromEntries(LIB_DECL_POINTS.map((name) => [name, []])),
+            "identity-card": six,
+            "failure-path": [entry("failure-path", "fp1", "no-live")],
+          });
+          return 0;
+        },
+        pluginDir: dir,
+        outDir,
+        outPath: join(dir, "decl-out.txt"),
+        log: (line) => logs.push(String(line)),
+      });
+      const text = logs.join("\n");
+      check(
+        "C1 decl 有差异：每接入点一行、gate 仍绿",
+        green === true &&
+          text.includes("decl: identity-card 6 条（drifted 6）") &&
+          text.includes("decl: failure-path 1 条（no-live 1）"),
+        text,
+      );
+      check(
+        "C1 decl 有差异：每接入点只列前 5 条 key",
+        text.includes("k1、k2、k3、k4、k5") && !text.includes("k6"),
+        text,
+      );
+
+      const logs2 = [];
+      const red = declReportStep({
+        run: (label, args, capture) => {
+          writeFileSync(capture, "decl-engine 失败：接入点不存在：tests/decl/x.mjs\n", "utf8");
+          return 2;
+        },
+        pluginDir: dir,
+        outDir,
+        outPath: join(dir, "decl-err.txt"),
+        log: (line) => logs2.push(String(line)),
+      });
+      const text2 = logs2.join("\n");
+      check(
+        "C1 decl 引擎 exit 2：gate 红并打印错误摘要",
+        red === false && text2.includes("decl 报告失败（exit 2）") && text2.includes("接入点不存在"),
+        text2,
+      );
+
+      const logs3 = [];
+      const emptyGreen = declReportStep({
+        run: () => {
+          // 名单从 immunity/tables/decl-points.mjs 派生：新增接入点自动出现在夹具里，不再手抄 4 键。
+          writeReports(Object.fromEntries(LIB_DECL_POINTS.map((name) => [name, []])));
+          return 0;
+        },
+        pluginDir: dir,
+        outDir,
+        outPath: join(dir, "decl-empty.txt"),
+        log: (line) => logs3.push(String(line)),
+      });
+      check("C1 decl 0 条：不打印任何内容且 gate 绿", emptyGreen === true && logs3.length === 0, logs3.join(" | "));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // C1 接线：gate 在 B/C 批次真的跑 decl 步骤，有差异仍绿（看见 ≠ 拦截）。
+  {
+    const dir = fixture();
+    try {
+      writeFileSync(join(dir, "tests", "decl-engine.mjs"), "// 夹具占位：runner 被假命令替换\n", "utf8");
+      const baselinePath = join(dir, ".gate-baseline.json");
+      writeFileSync(baselinePath, `${JSON.stringify({ version: 1, savedAt: "", files: treeHash(dir) })}\n`, "utf8");
+      writeFileSync(join(dir, "lib", "a.mjs"), "export const x = 5;\n", "utf8");
+      const declOutDir = join(dir, "decl-out");
+      const logs = [];
+      const labels = [];
+      const result = await createGate({
+        pluginDir: dir,
+        baselinePath,
+        declOutDir,
+        log: (line) => logs.push(String(line)),
+        run: (label) => {
+          labels.push(label);
+          if (label === "decl") {
+            mkdirSync(declOutDir, { recursive: true });
+            for (const name of LIB_DECL_POINTS) {
+              const entries =
+                name === "identity-card"
+                  ? [{ name: "identity-card", key: "memory_write.type", kind: "drifted", decl: null, live: null, hint: "" }]
+                  : [];
+              writeFileSync(join(declOutDir, `${name}.json`), `${JSON.stringify(entries)}\n`, "utf8");
+            }
+          }
+          return 0;
+        },
+      }).execute();
+      check(
+        "C1 gate 接入 decl：B/C 批次跑 decl，差异不判红",
+        result.ok === true &&
+          result.ran.includes("decl") &&
+          labels.includes("decl") &&
+          logs.join("\n").includes("decl: identity-card 1 条（drifted 1）"),
+        JSON.stringify({ ok: result.ok, ran: result.ran, labels, logs }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // C1 接线（坏仪器）：引擎 exit 2 必须让 gate 红——单元之外再钉一次接线，否则「红」可能只停在纯函数里。
+  {
+    const dir = fixture();
+    try {
+      writeFileSync(join(dir, "tests", "decl-engine.mjs"), "// 夹具占位\n", "utf8");
+      const baselinePath = join(dir, ".gate-baseline.json");
+      writeFileSync(baselinePath, `${JSON.stringify({ version: 1, savedAt: "", files: treeHash(dir) })}\n`, "utf8");
+      writeFileSync(join(dir, "lib", "a.mjs"), "export const x = 6;\n", "utf8");
+      const result = await createGate({
+        pluginDir: dir,
+        baselinePath,
+        declOutDir: join(dir, "decl-out"),
+        log: () => {},
+        run: (label, args, capture) => {
+          if (label === "decl") {
+            writeFileSync(capture, "decl-engine 失败：boom\n", "utf8");
+            return 2;
+          }
+          return 0;
+        },
+      }).execute();
+      check(
+        "C1 decl 引擎坏：gate 红",
+        result.ok === false && result.ran.includes("decl"),
+        JSON.stringify({ ok: result.ok, ran: result.ran }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // C1 与 verify 同条件：A 级批次（纯文档/输入 JSON）不跑 decl——夹具里有引擎也跳过。
+  {
+    const dir = fixture();
+    try {
+      writeFileSync(join(dir, "tests", "decl-engine.mjs"), "// 夹具占位\n", "utf8");
+      const baselinePath = join(dir, ".gate-baseline.json");
+      writeFileSync(baselinePath, `${JSON.stringify({ version: 1, savedAt: "", files: treeHash(dir) })}\n`, "utf8");
+      writeFileSync(join(dir, "file-map.json"), "{}\n", "utf8");
+      const labels = [];
+      const result = await createGate({
+        pluginDir: dir,
+        baselinePath,
+        declOutDir: join(dir, "decl-out"),
+        log: () => {},
+        run: (label) => {
+          labels.push(label);
+          return 0;
+        },
+      }).execute();
+      check(
+        "C1 decl 与 verify 同条件：A 级批次不跑",
+        result.level === "A" && !labels.includes("decl") && !result.ran.includes("decl"),
+        JSON.stringify({ level: result.level, ran: result.ran, labels }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 2026-12-11（批 C9·1）：接入点名单单源——gate 只认 immunity/tables/decl-points.mjs，不再自带一份。
+  // 2026-12-12（批 C11）：表搬进验证工作台；这条跟着新路径走（「运行期层不 import immunity」的守卫在 static-guards）。
+  // 红例（实现前）：gate.mjs 里是本地 `export const DECL_POINTS`、且 --only 是第二份字面量 → 第一条红；
+  // 实现后两条都绿；第二条还能在「名单变了但 gate 仍写死」时单独红。
+  {
+    const gateSource = readFileSync(join(PLUGIN, "gate.mjs"), "utf8");
+    const importsPoints = /import\s*\{\s*DECL_POINTS\s*\}\s*from\s*"\.\/immunity\/tables\/decl-points\.mjs"/.test(gateSource);
+    const localConst = /export const DECL_POINTS\s*=/.test(gateSource);
+    const literalOnly = gateSource.includes("--only=identity-card,failure-path");
+    check(
+      "C9 接入点名单单源：gate 用 immunity/tables/decl-points，不另写一份",
+      importsPoints && !localConst && !literalOnly,
+      `import=${importsPoints} localConst=${localConst} literalOnly=${literalOnly}`,
+    );
+    const dir = mkdtempSync(join(tmpdir(), "memory-c9-points-"));
+    try {
+      const outDir = join(dir, "decl-report");
+      const argsSeen = [];
+      const green = declReportStep({
+        run: (label, args) => {
+          argsSeen.push(args);
+          if (label === "decl") {
+            mkdirSync(outDir, { recursive: true });
+            for (const name of LIB_DECL_POINTS) writeFileSync(join(outDir, `${name}.json`), "[]\n", "utf8");
+          }
+          return 0;
+        },
+        pluginDir: dir,
+        outDir,
+        outPath: join(dir, "decl-out.txt"),
+        log: () => {},
+      });
+      const onlyArg = argsSeen.flat().find((arg) => String(arg).startsWith("--only="));
+      check(
+        "C9 gate 的 --only 由 immunity/tables/decl-points 派生",
+        green === true && onlyArg === `--only=${LIB_DECL_POINTS.join(",")}`,
+        String(onlyArg),
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

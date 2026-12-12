@@ -32,4 +32,8 @@ export const SUITE_NAMES = [
   "p4",
   "ps",
   "sites",
+  "decl",
+  "restore",
+  "ops",
+  "render",
 ];

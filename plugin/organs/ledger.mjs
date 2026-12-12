@@ -19,25 +19,21 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { bytesSha, fileSha, readChecked, textSha, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import { decodeUtf8, readBytes, readText } from "../lib/text-io.mjs";
-import { KEY_MAX } from "../lib/limits.mjs";
+import { KEYWORD_MAX } from "../lib/limits.mjs";
 import { parseGraph, serializeGraph } from "../lib/graph-file.mjs";
 import { countDangling, successionProblems, validateGraph, validateNode } from "../lib/graph-check.mjs";
 import { pidAlive } from "../lib/mutation-lock.mjs";
 import { coerceStats, keyIndex, normalizeNode } from "../lib/model.mjs";
-import { isLinkType, linkEndpointProblem, linkRank } from "../lib/links.mjs";
-import { isStatus } from "../lib/node-tables.mjs";
-import { areaNodeOf, isAreaNode } from "../lib/area-table.mjs";
-import { areaDescOf, areaNameOf } from "../lib/field-rules.mjs";
+import { isLinkType, isPlanDrop, isPlanKeep, isPlanUpdate, linkEndpointProblem, linkRank, planEdgeChange, defaultLinkType } from "../lib/links.mjs";
+import { ACTIVE, ARCHIVED, canTransition, isStatus, isVerdict, SUPERSEDED } from "../lib/node-tables.mjs";
+import { AREA_KIND, areaNodeOf, isAreaNode, planAreaRemoval, projectAreaTable } from "../lib/area-table.mjs";
+import { areaDescOf, areaNameOf, assertKeyShape } from "../lib/field-rules.mjs";
 
 // 2026-12-10（P5）：状态判据走 lib/node-tables 的 isStatus，不再自己建 Set(STATUSES)。
-// 三态转移白名单（2026-12-07）：工具面只走得到 archived→active（restore），但 migrate / CLI
-// 能直发 status——在器官这里拒绝非法转移，别让被取代的条目借 status 复活。
-const STATUS_TRANSITIONS = {
-  active: ["superseded", "archived"],
-  archived: ["active"],
-  superseded: ["archived"],
-};
+// 2026-12-12：三态转移白名单也搬进 node-tables（STATUS_TRANSITIONS + canTransition），这里只调用。
 const COUNTERS = new Set(["cite", "miss", "touch"]);
+// keywords 与 key/区名同一族：换行能伪造结果行，NUL 能撕裂索引行（EN-23）。
+const KEYWORD_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
 /** 进程是否还活着：唯一实现与 Windows 上 ESRCH/EPERM 的区分见 lib/mutation-lock.mjs（E-17，2026-12-10 收口）。 */
 export function createLedger({ graphPath, now = () => new Date().toISOString(), isAlive = pidAlive }) {
@@ -255,7 +251,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       if (!isStatus(node.status)) {
         // 旧文件/手改：状态非法时按 active 收留并报出来，不让整库因为一个字段读不出来。
         badStatus += 1;
-        node.status = "active";
+        node.status = ACTIVE;
       }
       // 2026-12-02（N-2）：盘上同 id 两行时后者覆盖前者。validateGraph 能报同 id，但它拿到的是
       // 折叠后的 snapshot——永远看不见。这里计数并报出去；下一次结构写会把首个副本物理删掉。
@@ -266,7 +262,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     // byKeyOf 返回一条 key 对不上的节点，之后同 key 写入被假冲突拒。按最终 nodes 重建。
     for (const node of nodes.values()) {
       // 区定义节点不占记忆的 key 槽：区名与记忆标题是两套身份（graph-check 同口径）。
-      if (node.status !== "active" || isAreaNode(node)) continue;
+      if (node.status !== ACTIVE || isAreaNode(node)) continue;
       const index = keyIndex(node.scope, node.key);
       // 缺 key 的坏节点不进索引：否则会占住 ""/"undefined" 槽，让查重失真。
       if (index === "") continue;
@@ -303,7 +299,13 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       loadError = "";
       loaded = true;
       return;
-    } catch {
+    } catch (error) {
+      // 2026-12-11（C8）：版本不认识 ≠ 文件损坏。走 .bak 会把「新格式主图」替换成旧备份
+      //（数据丢失），所以这里只登记并拒绝：不读 .bak、不写回、不置 recoveredFromBak。
+      if (error?.code === "GRAPH_VERSION_UNSUPPORTED") {
+        loadError = "GRAPH_VERSION_UNSUPPORTED";
+        return;
+      }
       // 主文件坏了：用上一版 .bak 顶上，并立刻把恢复结果写回主文件。
       // 不备份：此刻主文件是坏的，备份它会覆盖唯一好的 .bak（审计第 1 条的根因）。
       try {
@@ -327,8 +329,9 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
         // 「无备份覆盖」路径已撤）；现在只留事实：下一次结构写以磁盘 sha 为基准再试。
         if (wroteBack) loadedSha = fileSha(graphPath);
         return;
-      } catch {
-        loadError = "GRAPH_CORRUPT";
+      } catch (bakError) {
+        // .bak 也不能用。它若是版本不兼容，说「升级插件/回退数据」比说「损坏」可操作。
+        loadError = bakError?.code === "GRAPH_VERSION_UNSUPPORTED" ? "GRAPH_VERSION_UNSUPPORTED" : "GRAPH_CORRUPT";
       }
     }
   }
@@ -344,6 +347,13 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
               ? "数据目录在、图不在——先找回被移走/改名的 graph.json（或它的 .bak），不要让它分成两份。"
               : "数据目录也不存在——若是全新安装，先建目录与空图（手册 §0）。") +
             "本次操作已停止；文件恢复后自动重试。",
+        );
+      }
+      // 2026-12-11（C8）：版本不认识与文件损坏必须分开说——前者的动作是升级/回退，后者是修文件。
+      if (loadError === "GRAPH_VERSION_UNSUPPORTED") {
+        throw new Error(
+          "记忆图不可用（graph.json 的版本比本版新：GRAPH_VERSION_UNSUPPORTED）。本次操作已停止：" +
+            "这是较新格式的数据，旧插件按旧结构读写会丢数据——请升级插件，或回退数据；不要用 .bak 覆盖主图。",
         );
       }
       throw new Error(
@@ -383,9 +393,24 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       if (node === undefined || typeof node.id !== "string" || node.id.length === 0) {
         throw new Error("write 操作缺少合法的 node.id");
       }
+      // EN-24（2026-12-12）：区定义只能走 areaDef——write 携带 kind=area 会绕过去重/复活语义、
+      // recallable 契约与区表缓存的失效订阅（同名双 active、第二条 recallable 静默无视）。
+      if (isAreaNode(node)) {
+        throw new Error(
+          `write 不能写区定义节点（kind=${AREA_KIND}，key=${JSON.stringify(node.key)}）：区定义只走 areaDef / memory_area。`,
+        );
+      }
       if (!isStatus(node.status)) {
         // 写路径必须拒：非法 status 被「收留」成 active，等于把一条写坏的记录变成活块（2026-12-02）。
         throw new Error(`write 的 status 非法：${JSON.stringify(node.status)}（只能 active | superseded | archived）`);
+      }
+      // 2026-12-12（A4）：非 active 节点不得走 write——它带着 replaces 会把目标翻成 superseded，
+      // 而 successionProblems 只报「replaces 指向仍 active」，op 自己抹掉了检查器的证据：
+      // key 静默消失、无继任。归档/取代只能走 status 或 memory_test。
+      if (node.status !== ACTIVE) {
+        throw new Error(
+          `write 只能写 active 节点：收到 status=${JSON.stringify(node.status)}。要归档走 status，要检验走 memory_test。`,
+        );
       }
       // 这一次写进来的节点必须自身合法（盘上旧坏节点不连坐，否则一条坏记录锁死所有写）。
       const nodeProblems = validateNode(node, "write");
@@ -397,13 +422,13 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       // 取代关系跟同一次操作走：先把旧版本标死，再把 byKey 指向新版本。
       if (typeof node.replaces === "string") {
         const target = nodes.get(node.replaces);
-        if (target !== undefined && target.status === "active") {
-          target.status = "superseded";
+        if (target !== undefined && target.status === ACTIVE) {
+          target.status = SUPERSEDED;
           dropKeyPointer(target);
         }
       }
       nodes.set(node.id, node);
-      if (node.status === "active" && !isAreaNode(node)) {
+      if (node.status === ACTIVE && !isAreaNode(node)) {
         const index = keyIndex(node.scope, node.key);
         if (index !== "") {
           const holder = nodes.get(byKey.get(index));
@@ -411,7 +436,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
           // 可以直接发 write——在器官这里拒绝，否则 byKey 静默指向后一条，旧条目变成「活着但没索引」。
           // 例外：本节点显式 replaces 这个 holder 时放行——那是合法的替换声明（标记没生效时由测试抓，
           // 不把「声明要取代」误判成重复写）。
-          if (holder !== undefined && holder.id !== node.id && holder.status === "active" && node.replaces !== holder.id) {
+          if (holder !== undefined && holder.id !== node.id && holder.status === ACTIVE && node.replaces !== holder.id) {
             throw new Error(
               `key 冲突：${index} 已有 active 节点 ${holder.id}；要替换它请走 supersedes，或先改掉另一条`,
             );
@@ -424,24 +449,32 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     if (op.t === "status") {
       const node = nodes.get(String(op.id ?? ""));
       if (node === undefined) throw new Error(`status 指向不存在的节点：${String(op.id)}`);
+      // 2026-12-12（A1）：status 不能改区定义节点——工具层 memory_restore 有同一条闸，器官侧门
+      // 原先没有：区表缓存只订 areaDef/areaUndef，直接改区节点状态不会失效缓存，也绕过 areaUndef
+      // 的「没有这个区」话术与 areaDef 的复活语义。区定义只走 areaDef / memory_area。
+      if (isAreaNode(node)) {
+        throw new Error(
+          `status 不能改区定义节点（kind=${AREA_KIND}，key=${JSON.stringify(node.key)}）：区定义只走 areaDef / memory_area。`,
+        );
+      }
       if (!isStatus(op.status)) {
         throw new Error(`status 只能是 active | superseded | archived，收到 ${JSON.stringify(op.status)}`);
       }
       // 2026-12-07：转移表在改状态之前判——非法转移不能先 dropKeyPointer 再抛。
-      if (op.status !== node.status && !(STATUS_TRANSITIONS[node.status] ?? []).includes(op.status)) {
+      if (op.status !== node.status && !canTransition(node.status, op.status)) {
         throw new Error(
           `非法状态转移：${node.status} → ${op.status}（${node.id}）。被取代的不能还原，只能归档；要改内容就写新版本。`,
         );
       }
       dropKeyPointer(node);
       node.status = op.status;
-      if (node.status === "active") {
+      if (node.status === ACTIVE) {
         const index = keyIndex(node.scope, node.key);
         if (index !== "") {
           const holder = nodes.get(byKey.get(index));
           // 不变量：同一 key 只能有一个 active 节点。工具路径有前置查重，但 CLI / 迁移
           // 可以直接发 status——在器官这里拒绝，否则会留下「活着但没索引」的节点。
-          if (holder !== undefined && holder.id !== node.id && holder.status === "active") {
+          if (holder !== undefined && holder.id !== node.id && holder.status === ACTIVE) {
             throw new Error(
               `key 冲突：${index} 已有 active 节点 ${holder.id}；要恢复 ${node.id}，先把另一条改掉`,
             );
@@ -454,23 +487,45 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     if (op.t === "area") {
       const node = nodes.get(String(op.id ?? ""));
       if (node === undefined) throw new Error(`area 指向不存在的节点：${String(op.id)}`);
+      // EN-20（2026-12-11）：非数组不再静默当 []——工具层同形输入是硬拒，器官层静默清空成员
+      // 等于把「传错类型」改写成「摘成未分区」。
+      if (!Array.isArray(op.area)) {
+        throw new Error(`area 的 area 必须是字符串数组；收到 ${JSON.stringify(op.area)}。`);
+      }
       // 2026-12-10（EN-7）：器官是 migrate / CLI 的侧门，区名在这里再 `map(String)` 原样落盘就绕过了
       // 品牌函数（控制字符/超长/全角拼法都会进图）。与工具同走 lib/field-rules.mjs 的 areaNameOf。
-      node.area = Array.isArray(op.area) ? op.area.map((entry) => areaNameOf(entry, "area 的区名")) : [];
+      const wanted = op.area.map((entry) => areaNameOf(entry, "area 的区名"));
+      // EN-21（2026-12-11）：成员必须指向存在的区——悬空区名会让 recall.visible 按表过滤时
+      // 把节点当「没有区」，节点从专项区静默翻回默认可见。集合就是器官自己握有的 active kind=area。
+      const existingNames = new Set();
+      for (const item of nodes.values()) {
+        if (isAreaNode(item) && item.status === ACTIVE) existingNames.add(item.key);
+      }
+      const missing = wanted.filter((name) => !existingNames.has(name));
+      if (missing.length > 0) {
+        throw new Error(
+          `未知的区：${missing.join("、")}。可用：${[...existingNames].join(" | ") || "（还没有区定义）"}。新写入请先在 memory_write 的 area 参数里给，或先 memory_area create。`,
+        );
+      }
+      node.area = wanted;
       return op;
     }
     if (op.t === "retitle") {
       const node = nodes.get(String(op.id ?? ""));
       if (node === undefined) throw new Error(`retitle 指向不存在的节点：${String(op.id)}`);
-      if (node.status !== "active") {
+      // EN-22（2026-12-11）：区节点的 key 就是区身份，必须走 areaDef（唯一通道），
+      // 从 retitle 改会绕过区名的归一/存在性/复活语义。
+      if (isAreaNode(node)) {
+        throw new Error(`retitle 不能改区定义节点：${String(op.id)} 是区（kind=${AREA_KIND}），区改名走 areaDef / memory_area。`);
+      }
+      if (node.status !== ACTIVE) {
         throw new Error(`retitle 只作用于 active 节点：${String(op.id)} 当前是 ${node.status}`);
       }
       const key = String(op.key ?? "").trim();
       if (key.length === 0) throw new Error("retitle 缺少非空 key");
-      // 上限与 memory_write 同口径（KEY_MAX）：只在器官查一次，入口不重复查（两层各查一次测不出来）。
-      if ([...key].length > KEY_MAX) {
-        throw new Error(`memory_retitle 的 key 不能超过 ${KEY_MAX} 字；收到 ${[...key].length} 字。`);
-      }
+      // 形状判据调用 lib/model.mjs 的 assertKeyShape（intake.retitle 也调它）：
+      // 原先这里只查 KEY_MAX，控制字符能一路落进 key（同一决定两处半份，EN-22）。
+      assertKeyShape(key);
       const index = keyIndex(node.scope, key);
       if (index === "") throw new Error("retitle 的 key 不能只由空白或标点组成");
       const holder = nodes.get(byKey.get(index));
@@ -491,15 +546,32 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       }
       // 2026-12-10（EN-7）：desc 也过品牌（长度/控制字符），不再 String() 后原样落盘。
       const desc = op.desc === undefined ? "" : areaDescOf(op.desc, "areaDef 的 desc");
-      const keywords = Array.isArray(op.keywords) ? op.keywords.map(String) : [];
+      // EN-23（2026-12-11）：keywords 是自动分拣词，原先 `map(String)` 原样落图（类型/换行/超长都不查）。
+      // 非数组硬拒（与 area 的 EN-20 同口径），逐项过「字符串 + 控制字符 + KEYWORD_MAX」。
+      if (op.keywords !== undefined && !Array.isArray(op.keywords)) {
+        throw new Error(`areaDef 的 keywords 必须是字符串数组；收到 ${JSON.stringify(op.keywords)}。`);
+      }
+      const keywords = (op.keywords ?? []).map((entry) => {
+        if (typeof entry !== "string") {
+          throw new Error(`areaDef 的 keywords 每项必须是字符串；收到 ${JSON.stringify(entry)}。`);
+        }
+        if (KEYWORD_CONTROL_RE.test(entry)) {
+          throw new Error("areaDef 的 keywords 不能含控制字符（换行、制表符、NUL 之类）。");
+        }
+        const length = [...entry].length;
+        if (length > KEYWORD_MAX) {
+          throw new Error(`areaDef 的 keywords 单项不能超过 ${KEYWORD_MAX} 字；收到 ${length} 字。`);
+        }
+        return entry;
+      });
       // 同名 active → 更新；只剩 archived（区被移除）→ 复活同一条，不另造一条同名节点。
       const all = [...nodes.values()].filter((node) => isAreaNode(node) && node.key === key);
-      const existing = all.find((node) => node.status === "active") ?? all.find((node) => node.status === "archived");
+      const existing = all.find((node) => node.status === ACTIVE) ?? all.find((node) => node.status === ARCHIVED);
       if (existing !== undefined) {
         existing.desc = desc;
         existing.recallable = op.recallable;
         existing.keywords = keywords;
-        existing.status = "active";
+        existing.status = ACTIVE;
         return op;
       }
       const ts = now();
@@ -520,10 +592,17 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       // 移除区＝把定义节点归档（不是删掉）：历史还在图里，重建同名区时复活它。
       const key = areaNameOf(op.id, "areaUndef 的区名");
       const existing = [...nodes.values()].find(
-        (node) => isAreaNode(node) && node.key === key && node.status === "active",
+        (node) => isAreaNode(node) && node.key === key && node.status === ACTIVE,
       );
       if (existing === undefined) throw new Error(`没有这个区：${key}`);
-      existing.status = "archived";
+      // 2026-12-12（A5）：级联属器官——直发 areaUndef 也要把成员归档/摘区（同一批、原子），
+      // 否则成员挂着已删区的 id，recall.visible 把悬空区当「没有区」，成员静默翻回默认可见。
+      const plan = planAreaRemoval({ areaId: key, nodes: nodes.values(), table: projectAreaTable(nodes.values()) });
+      for (const cascade of plan.ops) applyOperation(cascade);
+      existing.status = ARCHIVED;
+      // 摘要在本分支内挂到 op 上：mutate 返回的就是传入的 op 对象（applyOperation 的 return 不参与
+      // 汇总，见 mutate 的 for 循环）。工具层只发一个 op，靠这份摘要渲染 archived/detached 数字。
+      Object.assign(raw, { archived: plan.archived, detached: plan.detached });
       return op;
     }
     if (op.t === "link" || op.t === "unlink") {
@@ -532,7 +611,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       const to = String(op.to ?? "");
       // 关系类型必须落在四种关系里：`supersedes` 只能由 write+replaces 产生，
       // 从 link 入口进来就是伪造取代链（2026-12-02）。
-      const type = String(op.type ?? "related_to");
+      const type = String(op.type ?? defaultLinkType());
       if (type === "supersedes") {
         throw new Error("supersedes 不能由 link 建：它只能通过 memory_write 的 supersedes/replaces 产生。");
       }
@@ -562,19 +641,31 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
         if (at >= 0) source.edges.splice(at, 1);
         return op;
       }
-      if (at >= 0) {
-        const note = String(op.note ?? "");
-        if (note.length > 0 && !source.edges[at].note) source.edges[at].note = note;
+      // 已有边 / 新边 × 带不带 note 的定夺只有一份（lib/links.mjs 的 planEdgeChange，A6）。
+      const plan = planEdgeChange(at >= 0 ? source.edges[at] : undefined, op.note);
+      if (isPlanKeep(plan.kind)) return op;
+      if (isPlanUpdate(plan.kind)) {
+        source.edges[at].note = plan.note;
         return op;
       }
-      source.edges.push(op.note ? { to, type, note: String(op.note) } : { to, type });
+      if (isPlanDrop(plan.kind)) {
+        throw new Error(
+          `link 新建边必须写 note：一句话说明凭什么连（证据、推理或出处）。这批没有落盘。`,
+        );
+      }
+      source.edges.push({ to, type, note: plan.note });
       return op;
     }
     if (op.t === "test") {
       const node = nodes.get(String(op.id ?? ""));
       if (node === undefined) throw new Error(`test 指向不存在的节点：${String(op.id)}`);
+      // 2026-12-12（A2）：与 domains/intake.mjs 的 test 守卫同口径——只接受 lesson。器官侧门原先
+      // 没有这条：直发 {t:"test", id:<区节点>, verdict:"broken"} 会归档区定义且缓存不失效。
+      if (node.kind !== "lesson") {
+        throw new Error(`test 只接受 lesson：${String(op.id)} 的 kind 是 ${node.kind ?? "缺"}。`);
+      }
       const verdict = String(op.verdict ?? "");
-      if (verdict !== "held" && verdict !== "broken" && verdict !== "merged" && verdict !== "retired") {
+      if (!isVerdict(verdict)) {
         throw new Error(`verdict 只能是 held | broken | merged | retired，收到 ${JSON.stringify(op.verdict)}`);
       }
       node.tested = verdict === "held" || verdict === "broken";
@@ -583,7 +674,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
       // broken / merged / retired 都退出召回：被推翻 / 重复 / 对象已不存在。区别只在语义与 note。
       if (verdict !== "held") {
         dropKeyPointer(node);
-        node.status = "archived";
+        node.status = ARCHIVED;
       }
       return op;
     }
@@ -607,9 +698,10 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
           // 缓存失效失败不影响重载本身。
         }
       }
-    } catch {
+    } catch (error) {
       loaded = false;
-      loadError = "GRAPH_CORRUPT";
+      // 2026-12-11（C8）：与 load() 同口径——版本不认识不是损坏，话术要指向「升级插件或回退数据」。
+      loadError = error?.code === "GRAPH_VERSION_UNSUPPORTED" ? "GRAPH_VERSION_UNSUPPORTED" : "GRAPH_CORRUPT";
     }
   }
 
@@ -623,9 +715,13 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
    */
   function mutate(rawOps) {
     if (notifying) {
-      throw new Error("store 通知期间不得再写入（架构 D11）");
+      throw new Error("store 通知期间不得再写入（回调只准失效，不许写）");
     }
-    const list = Array.isArray(rawOps) ? rawOps : [];
+    // A14（2026-12-12）：与 EN-20 同口径——非数组硬拒，别把「传错形状」改写成「空批成功」。
+    if (!Array.isArray(rawOps)) {
+      throw new Error(`mutate 需要 op 数组；收到 ${JSON.stringify(rawOps) ?? String(rawOps)}（${typeof rawOps}）。`);
+    }
+    const list = rawOps;
     if (list.length === 0) return Promise.resolve([]);
     const ops = list.map((raw) => ({ ...raw, ts: raw?.ts ?? now() }));
     function commit() {
@@ -713,7 +809,11 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     const problems = [];
     const notices = [];
     if (!loaded) {
-      if (loadError === "GRAPH_MISSING") {
+      if (loadError === "GRAPH_VERSION_UNSUPPORTED") {
+        problems.push(
+          "graph.json 的版本本版不认识（GRAPH_VERSION_UNSUPPORTED）——数据比插件新：升级插件，或回退数据；不要用 .bak 覆盖主图",
+        );
+      } else if (loadError === "GRAPH_MISSING") {
         problems.push("graph.json 不存在——文件可能被移走/改名；恢复前工具一律拒绝（不是空库）");
       } else {
         problems.push(`graph.json 读不到（${loadError || "未知错误"}）——本次结果是空的，下次调用会自动重试`);
@@ -822,7 +922,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     const index = keyIndex(scope, key);
     if (index === "") return undefined;
     for (const node of nodes.values()) {
-      if (isAreaNode(node) || node.status !== "active") continue;
+      if (isAreaNode(node) || node.status !== ACTIVE) continue;
       if (keyIndex(node.scope, node.key) === index) return node;
     }
     return undefined;
@@ -836,13 +936,13 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
   function outLinks(node) {
     if (node === undefined) return [];
     return (Array.isArray(node.edges) ? node.edges : [])
-      .filter((edge) => String(edge?.type ?? "related_to") !== "supersedes")
+      .filter((edge) => String(edge?.type ?? defaultLinkType()) !== "supersedes")
       .map((edge) => ({
         to: String(edge?.to ?? ""),
         toKey: String(get(String(edge?.to ?? ""))?.key ?? ""),
-        type: String(edge?.type ?? "related_to"),
+        type: String(edge?.type ?? defaultLinkType()),
         note: String(edge?.note ?? ""),
-        dead: get(String(edge?.to ?? ""))?.status !== "active",
+        dead: get(String(edge?.to ?? ""))?.status !== ACTIVE,
       }));
   }
 
@@ -852,7 +952,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     for (const node of nodes.values()) {
       for (const edge of Array.isArray(node.edges) ? node.edges : []) {
         if (edge?.to !== id) continue;
-        const type = String(edge?.type ?? "related_to");
+        const type = String(edge?.type ?? defaultLinkType());
         // 与 domains/relations.mjs:192 同一取舍：被取代节点不进召回池（recall.mjs:33 只放 active），
         // 入向取代链故意不在此暴露；要看继任用 memory_read 的 replacedBy。
         if (type === "supersedes") continue;
@@ -861,7 +961,7 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
           key: String(node.key ?? ""),
           type,
           note: String(edge.note ?? ""),
-          dead: node.status !== "active",
+          dead: node.status !== ACTIVE,
         });
       }
     }

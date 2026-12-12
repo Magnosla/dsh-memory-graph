@@ -28,7 +28,7 @@ export function capOf(entry) {
   const n = typeof raw === "number" && Number.isFinite(raw) ? raw : NaN;
   if (!(n >= 1)) {
     throw new Error(
-      `inject.json 的单文件上限是配置非法：maxChars/maxBytes=${JSON.stringify(raw)}（必须是 >= 1 的数字；布尔、数组、字符串都不是上限——这是配置错，不是超预算。0 不是「关掉这段」，要关就删掉该段）。`,
+      `inject.json 的单文件上限是配置非法：maxChars/maxBytes=${JSON.stringify(raw)}（必须是 >= 1 的数字；空串不是「未设置」，整个省略该字段才取默认；布尔、数组、字符串都不是上限——这是配置错，不是超预算。0 不是「关掉这段」，要关就删掉该段）。`,
     );
   }
   return n;
@@ -43,8 +43,13 @@ export function capOf(entry) {
  */
 export function budgetOf(manifest) {
   const raw = manifest?.budgetChars ?? manifest?.budgetBytes;
-  if (raw === undefined || raw === null || raw === "") return undefined;
-  return typeof raw === "number" && Number.isFinite(raw) ? raw : Number.NaN;
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+    throw new Error(
+      `inject.json 的总预算是配置非法：budgetChars/budgetBytes=${JSON.stringify(raw)}（必须是正数；空串不是「未设置」，整个省略该字段才取默认；0 不是「关掉」）。`,
+    );
+  }
+  return raw;
 }
 
 /**
@@ -86,16 +91,6 @@ export function readManifest(manifestPath) {
       manifest: {
         ...manifest,
         protocol: normalizeEntry(manifest.protocol, manifestPath),
-        ...(manifest.authority !== null && typeof manifest.authority === "object"
-          ? {
-              authority: {
-                ...manifest.authority,
-                ...(Array.isArray(manifest.authority.files)
-                  ? { files: manifest.authority.files.map((entry) => normalizeEntry(entry, manifestPath)) }
-                  : {}),
-              },
-            }
-          : {}),
       },
     };
   } catch (error) {

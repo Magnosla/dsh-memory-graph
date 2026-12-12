@@ -92,6 +92,7 @@ export const OUTPUTS = {
       { file: "lib/pwsh-guard.mjs", what: "删除确认键" },
       { file: "lib/reload-guard.mjs", what: "重载确认键" },
       { file: "lib/mutation-guard.mjs", what: "手跑变异的确认票键" },
+      { file: "lib/selftest-guard.mjs", what: "手跑全量 selftest 的确认票键" },
     ],
     forbid: /agent\?\.session\?\.id/,
     distinct: "",

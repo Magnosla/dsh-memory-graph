@@ -3,6 +3,9 @@
 // 6000 原来在 lib/inject.mjs（两处）与 organs/injection.mjs 各写一份。这里只放数字，判断留在消费者。
 export const SUMMARY_MAX = 120;
 export const KEY_MAX = 40;
+// areaDef 的 keywords 单项上限（2026-12-11 / EN-23）：与 key/区名同档 40 字。
+// 原先无上限——10 万字符换行照落图，而每次写入的关键词 hay 扫描都要吃它。
+export const KEYWORD_MAX = 40;
 // scope 是第三个身份（key ≤40、区名 ≤40）：上限同档，含 `project:` 前缀；判据在 lib/scope.mjs。
 // 2026-12-10（EN-5）：原先唯一无上限——`project:` 后任意长串直接进索引与结果行。
 export const SCOPE_MAX = 40;

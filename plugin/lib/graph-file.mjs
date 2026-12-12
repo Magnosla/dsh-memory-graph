@@ -43,7 +43,11 @@ export function parseGraph(text) {
     throw new Error("graph.json 顶层不是对象");
   }
   if (data.version !== GRAPH_VERSION) {
-    throw new Error(`graph.json 的 version 是 ${JSON.stringify(data.version)}，本版只认 ${GRAPH_VERSION}`);
+    const error = new Error(`graph.json 的 version 是 ${JSON.stringify(data.version)}，本版只认 ${GRAPH_VERSION}`);
+    // 2026-12-11（C8）：版本不认识是「数据比插件新」，不是「文件坏了」。
+    // 单独错误码给加载方：它必须拒绝加载，绝不能拿旧 .bak 顶上（那会把新格式主图替换成旧备份）。
+    error.code = "GRAPH_VERSION_UNSUPPORTED";
+    throw error;
   }
   if (!Array.isArray(data.nodes)) throw new Error("graph.json 的 nodes 不是数组");
   return data;

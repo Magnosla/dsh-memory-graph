@@ -7,10 +7,16 @@ import { fileURLToPath } from "node:url";
 import { replaceText } from "./lib/atomic.mjs";
 import { canarySha } from "./lib/state-read.mjs";
 import { CANARIES } from "./tests/verify/canaries.mjs";
+import { enforceCli } from "./lib/cli-args.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SELF_CHECK_PATH = join(HERE, "tests", "self-check.json");
-const argv = process.argv.slice(2);
+const TABLES_SPEC = {
+  flags: [],
+  positionals: [{ name: "rest", rest: true }],
+};
+const CLI = enforceCli(process.argv.slice(2), TABLES_SPEC);
+const argv = CLI.rest;
 
 function runSelfCheck() {
   // 金丝雀哈希的口径在 lib/state-read.mjs 的 canarySha（mutate-check 启动自检也调它）。

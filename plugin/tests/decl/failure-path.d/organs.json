@@ -1,0 +1,464 @@
+{
+  "entries": {
+    "organs/ledger.mjs::applyOperation#throw:if (existing === undefined) throw new Er~0be31bbe": {
+      "why": "areaUndef 的区名没有对应的 active 区节点 → 抛错，整批结构操作不落盘",
+      "assertion": "抛出「没有这个区：<key>」；graph.json 未改写，内存图未变（mutate 整批回滚）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:if (index === \"\") throw new Error(\"retit~c657d878": {
+      "why": "retitle 的 key 只由空白或标点组成，索引为空 → 拒绝改名",
+      "assertion": "抛「retitle 的 key 不能只由空白或标点组成」；节点 key 与 byKey 索引不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:if (key.length === 0) throw new Error(\"r~ae769adb": {
+      "why": "retitle 的 key trim 后为空 → 拒绝改名，不写图",
+      "assertion": "抛「retitle 缺少非空 key」；原 key 保留，图未改写、未落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:if (node === undefined) throw new Error(~3e8ffd66": {
+      "why": "test 指向的 id 不在内存图 → 抛错，不记测试结果",
+      "assertion": "抛「test 指向不存在的节点：<id>」；stats.tests 不增加，图不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:if (node === undefined) throw new Error(~455882ea": {
+      "why": "status 指向的 id 不在内存图 → 抛错，整批不落盘",
+      "assertion": "抛「status 指向不存在的节点：<id>」；节点状态不变，图不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:if (node === undefined) throw new Error(~779573f4": {
+      "why": "area 事件的 id 不在内存图 → 抛错，成员不落盘",
+      "assertion": "抛「area 指向不存在的节点：<id>」；无节点成员被改，图不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:if (node === undefined) throw new Error(~ef9c5764": {
+      "why": "retitle 的 id 不在内存图 → 抛错，不写图",
+      "assertion": "抛「retitle 指向不存在的节点：<id>」；图与索引未变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:if (problems.length > 0) throw new Error~4cf136f3": {
+      "why": "areaDef 新建的区节点过不了 validateNode → 拒绝写区定义",
+      "assertion": "抛「拒绝写入区定义：<问题列表>」；图上没有新 kind=area 节点、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:if (source === undefined) throw new Erro~5ce3bd0e": {
+      "why": "link/unlink 的来源 id 不存在 → 抛错，整批不落盘",
+      "assertion": "抛「link 的来源节点不存在：<id>」；edges 不变，图不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(\"areaDef 的 keywords 不能含控~154055ea": {
+      "why": "areaDef 的关键词含换行/制表/NUL 等控制字符 → 拒写区定义",
+      "assertion": "抛控制字符错；区定义 keywords 不变、不落盘（ledger-selftest.mjs check(\"areaDef keywords 含控制字符被拒\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(\"supersedes 不能由 link 建：它~2283954c": {
+      "why": "link 的 type=supersedes 想伪造取代链 → 硬拒",
+      "assertion": "抛「supersedes 不能由 link 建」；不新建边、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(\"write 操作缺少合法的 node.id\")~fe532340": {
+      "why": "write 的节点归一后没有合法 id → 拒绝写节点",
+      "assertion": "抛「write 操作缺少合法的 node.id」；节点表不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`${op.t} 的关系类型不在四种关系里：${~05d82f6a": {
+      "why": "link/unlink 的关系类型不在四种关系里 → 拒绝建边",
+      "assertion": "抛「关系类型不在四种关系里」；edges 不变、整批不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`area 的 area 必须是字符串数组；收到~1d001334": {
+      "why": "area 事件的 area 不是数组 → 硬拒，不再静默清空成员",
+      "assertion": "抛「area 的 area 必须是字符串数组」；成员不变（ledger-selftest.mjs check(\"器官 area 非数组被拒（不再静默清空）\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`areaDef 的 keywords 单项不能~48553a7a": {
+      "why": "areaDef 关键词单项超过 40 字 → 拒写区定义",
+      "assertion": "抛「单项不能超过 40 字」；区定义不变（ledger-selftest.mjs check(\"areaDef keywords 超长被拒\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`areaDef 的 keywords 必须是字~a9ef47ff": {
+      "why": "areaDef 的 keywords 不是数组 → 硬拒，不进逐项校验",
+      "assertion": "抛「必须是字符串数组」；区定义 keywords 不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`areaDef 的 keywords 每项必须~e86a8ced": {
+      "why": "areaDef 关键词含非字符串项 → 拒写，不再 String() 折叠",
+      "assertion": "抛「每项必须是字符串」；区定义不变（ledger-selftest.mjs check(\"areaDef keywords 非字符串被拒（不再 String() 折叠）\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`areaDef 的 recallable 必须~cc291409": {
+      "why": "areaDef 的 recallable 不是布尔 → 拒绝写区定义",
+      "assertion": "抛「recallable 必须是布尔」；区定义不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`retitle 不能改区定义节点：${Stri~fa47e88e": {
+      "why": "retitle 命中 kind=area 节点 → 拒绝，区改名只能走 areaDef",
+      "assertion": "抛「retitle 不能改区定义节点」；区节点 key 不变（ledger-selftest.mjs check(\"区节点 key 未被改\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`retitle 只作用于 active 节点：~7a164069": {
+      "why": "retitle 的节点不是 active → 拒绝改名",
+      "assertion": "抛「retitle 只作用于 active 节点」；key 不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`retitle 撞上同 scope 的 act~2c431ec8": {
+      "why": "retitle 的新 key 撞上同 scope 另一 active 节点 → 拒绝",
+      "assertion": "抛「retitle 撞上同 scope 的 active key：<id>」；原 key 不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`status 只能是 active | sup~1f44c807": {
+      "why": "status 值不是 active/superseded/archived → 拒绝",
+      "assertion": "抛「status 只能是 active | superseded | archived」；节点状态不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`verdict 只能是 held | brok~d2c280a0": {
+      "why": "test 的 verdict 不是四种判定之一 → 拒绝记录",
+      "assertion": "抛「verdict 只能是 held | broken | merged | retired」；stats.tests 不增。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`write 的 status 非法：${JSO~0b932e83": {
+      "why": "write 的 status 非法 → 拒写，不许被加载端收留成 active",
+      "assertion": "抛「write 的 status 非法」；节点未写入、图不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`拒绝写入：${nodeProblems.joi~360d179b": {
+      "why": "write 的节点自身不合法（缺必填/坏值）→ 拒绝整条写入",
+      "assertion": "抛「拒绝写入：<问题列表>」；该节点未进图、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa": {
+      "why": "write 的同 scope/key 已有别的 active 节点且未声明 replaces → 拒",
+      "assertion": "抛「key 冲突…要替换它请走 supersedes」；byKey 与图不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~2": {
+      "why": "status 转移不在白名单（如 superseded→active）→ 拒绝",
+      "assertion": "抛「非法状态转移：…」；节点状态不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~3": {
+      "why": "恢复被归档节点时同 key 已有 active → 拒绝恢复",
+      "assertion": "抛「key 冲突…先把另一条改掉」；状态不变（ledger-selftest.mjs check(\"同 key 已有 active 时恢复被拒\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~4": {
+      "why": "area 事件的区名不在 active 区节点里 → 拒绝写成员",
+      "assertion": "抛「未知的区：<名>」并列出可用区（ledger-selftest.mjs check(\"器官 area 拒不存在的区名\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~5": {
+      "why": "link 的来源此刻非 active → 整批拒绝，不留半批",
+      "assertion": "抛「link 的来源…此刻不可连」；不建边、整批不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~6": {
+      "why": "link 的目标此刻非 active（如刚被归档）→ 整批拒绝",
+      "assertion": "抛「link 的目标…不可连」；不建边（ledger-selftest.mjs check(\"重放时目标已被归档：整批拒\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~7": {
+      "why": "link 新建边没写 note → 拒绝建边",
+      "assertion": "抛「link 新建边必须写 note」；不加边（ledger-selftest.mjs check(\"器官 link 新建边缺 note 被拒（drop）\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~8": {
+      "why": "未知结构操作名 → 抛错，提示用 bump 记计数",
+      "assertion": "抛「未知的结构操作：<t>」；图不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~9": {
+      "why": "write 携带 kind=area 节点（区定义侧门）→ 拒收；区定义只走 areaDef（EN-24）",
+      "assertion": "抛「write 不能写区定义节点（kind=area…）」；区节点未进图、不落盘（ledger-selftest.mjs check(\"write 拒收 kind=area 节点（区定义只走 areaDef）\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::bump#return-false:if (node === undefined) return false;~f1d5a5a9": {
+      "why": "bump 的 id 不在图上 → 返回 false，计数不增",
+      "assertion": "返回 false；node.stats 不变、不标 countersDirty、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::bump#throw:if (!COUNTERS.has(field)) throw new Erro~cfe2a766": {
+      "why": "bump 的 field 不是 cite/miss/touch → 抛错",
+      "assertion": "抛「未知计数：<field>」；不碰节点、不标脏。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::ensureOwnership#return-false:return false;~dabbdf16": {
+      "why": "owner 仍是本进程且 token 一致 → 返回 false，无需接管",
+      "assertion": "返回 false；graph.owner 不重写、内存图不重载。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::ensureOwnership#throw:if (ownerAgeMs(current) <= OWNER_STUCK_M~efeb286d": {
+      "why": "写权在另一个活着 pid 手里且心跳未超 24h → 拒绝本次写",
+      "assertion": "抛「另一个 DSH 会话正持有…写权」（OWNER_BUSY）；图不落盘（ledger-selftest.mjs check(\"活写者心跳 9 分钟没刷新也立刻拒（不白等窗口）\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::ensureOwnership#throw:throw error;~8c468a57": {
+      "why": "认领后回读 owner 发现 token 已变（被抢）→ 拒绝本次写",
+      "assertion": "抛「写权刚被另一个会话接管」（OWNER_BUSY）；不写图、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "organs/ledger.mjs::flush#return-false:if (!countersDirty) return false;~8b789c2c": {
+      "why": "没有待落盘的计数 → flush 直接返回 false",
+      "assertion": "返回 false；不写 graph.json、不续期 owner。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::flush#return-false:return false;~dabbdf16": {
+      "why": "flush 时刚接管写权 → 重载内存并放弃这次计数落盘",
+      "assertion": "返回 false；计数清零且未写盘（重载丢弃），owner 已续期。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::flush#return-false:return false;~dabbdf16~2": {
+      "why": "计数落盘抛错（STALE/OWNER_BUSY）→ 吞掉并返回 false",
+      "assertion": "返回 false；计数未写盘，STALE 时重载并计 staleSkips（ledger-selftest.mjs check(\"写权在别人手里时计数不落盘\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::mutate#throw:if (error?.code !== \"STALE_FILE\") throw ~4a48676e": {
+      "why": "结构写失败但不是 STALE_FILE → 不重放，原样抛出",
+      "assertion": "抛原错误；内存已回滚成磁盘状态，盘上无部分写入；内存已重载为盘上现状；盘上内容未校验（可能已被覆盖/读不回）。",
+      "semantic": "rejected",
+      "check": "text-template",
+      "via": [
+        "organs/ledger.mjs::writeGraphChecked#throw:throw error;~8c468a57",
+        "organs/ledger.mjs::writeGraphChecked#throw:throw new Error(~5233f2aa"
+      ]
+    },
+    "organs/ledger.mjs::mutate#throw:throw new Error(\"store 通知期间不得再写入（回调只准失效，~17f560fb": {
+      "why": "store 通知回调执行中再次发起结构写 → 拒绝（回调只准失效，不许写）",
+      "assertion": "抛「store 通知期间不得再写入」；图不变、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::mutate#throw:throw retryError;~1312d7df": {
+      "why": "STALE 重放第二次仍失败 → 保留磁盘现状并抛第二次错",
+      "assertion": "抛第二次错误；内存重载为磁盘现状（ledger-selftest.mjs check(\"重放时目标已被归档：整批拒\")）；内存已重载为盘上现状；盘上内容未校验（可能已被覆盖/读不回）。",
+      "semantic": "rejected",
+      "check": "executable",
+      "via": [
+        "organs/ledger.mjs::writeGraphChecked#throw:throw error;~8c468a57",
+        "organs/ledger.mjs::writeGraphChecked#throw:throw new Error(~5233f2aa"
+      ]
+    },
+    "organs/ledger.mjs::requireLoaded#throw:throw new Error(~5233f2aa": {
+      "why": "加载失败原因是图文件不存在 → 所有写入 fail-closed",
+      "assertion": "抛「记忆图文件不存在」并给找回指引；不写盘、不自动建图。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::requireLoaded#throw:throw new Error(~5233f2aa~2": {
+      "why": "加载失败且不是缺文件 → fail-closed，拒绝空图覆盖",
+      "assertion": "抛「记忆图不可用」；.bak 也坏时主文件不被覆盖（ledger-selftest.mjs check(\"主文件与 .bak 都坏：fail-closed\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::writeGraphChecked#throw:throw error;~8c468a57": {
+      "why": "写后回读 sha 与写入不符（被覆盖）→ 抛 WRITE_LOST 并重载",
+      "assertion": "抛「结构写落盘后立刻被别的进程覆盖」；lostWrites+1、重载后以盘为准；盘上可能是被覆盖后的内容（可能残留）。",
+      "semantic": "broken",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::writeGraphChecked#throw:throw new Error(~5233f2aa": {
+      "why": "写后回读失败（文件被占用/消失）→ 抛验证失败，不当内容不等",
+      "assertion": "抛「结构写落盘后读不回来」；盘上可能已写入但读不回（可能残留）；不重载，下次加载以盘为准。",
+      "semantic": "broken",
+      "check": "text-template"
+    },
+    "organs/diary-write.mjs::writeDiaryEntry#throw:if (!path.startsWith(root + sep)) throw ~f16355a7": {
+      "why": "日记文件路径解析后不在日记目录下 → 拒绝写",
+      "assertion": "抛「非法的文件名：<file>」；正文与索引都未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/diary-write.mjs::writeDiaryEntry#throw:if (cleanHook.length === 0) throw new Er~40bd5dec": {
+      "why": "hook 归一空白后为空 → 拒绝建条目",
+      "assertion": "抛「日记需要一句话（hook）」；不建正文、不改索引。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/diary-write.mjs::writeDiaryEntry#throw:if (error?.code !== \"STALE_FILE\") throw ~14d2f060": {
+      "why": "索引写盘失败且不是 STALE → 撤正文并抛错",
+      "assertion": "抛「日记索引写入失败（…）；正文已回滚」；正文被删、索引未变。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "organs/diary-write.mjs::writeDiaryEntry#throw:if (fresh.status !== \"ok\") throw indexFa~3ac48136": {
+      "why": "STALE 重试前重读索引仍坏/读不到 → 撤正文并抛错",
+      "assertion": "抛索引失败错（含「正文已回滚」或「可能残留」）；索引未改。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "organs/diary-write.mjs::writeDiaryEntry#throw:if (idx.status === \"error\") throw new Er~517fd614": {
+      "why": "日记索引读不到（编码/权限/占用）→ 拒绝写入",
+      "assertion": "抛「日记索引读不到…拒绝写入」；正文与索引都未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/diary-write.mjs::writeDiaryEntry#throw:if (requireBody && text.length === 0) th~7b071935": {
+      "why": "requireBody=true 而正文为空 → 拒绝建条目",
+      "assertion": "抛「日记需要正文（body）」；不建正文、不改索引。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/diary-write.mjs::writeDiaryEntry#throw:throw indexFailure(second);~da70a76b": {
+      "why": "STALE 重试的第二次索引写仍失败 → 撤正文并抛错",
+      "assertion": "抛索引失败错；正文已回滚或标明可能残留，索引未变。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "organs/diary-write.mjs::writeDiaryEntry#throw:throw new Error(`日记索引有 ${idx.bad} 行坏行/重复~cc9146ec": {
+      "why": "索引有坏行/重复行 → 拒绝写入，不整份重写",
+      "assertion": "抛「日记索引有 N 行坏行/重复」；索引原文不动（diary-write-selftest.mjs check(\"日记索引有坏行时拒绝写入\")）",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/guards.mjs::createGuards#throw:throw new Error(~5233f2aa": {
+      "why": "GUARD_FACE 声明的依赖未提供 → 构造期抛错，不注册该守卫",
+      "assertion": "抛「守卫 X 需要的依赖没提供」；不产出任何守卫实例。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/guards.mjs::snapshotFn#throw:if (out.status !== 0) throw new Error(`快~71d494a1": {
+      "why": "快照 CLI 退出码非 0 → 抛错，别继续改树",
+      "assertion": "抛「快照 CLI 退出码 N」；调用方应在改树前中止。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/guards.mjs::snapshotFn#throw:if (timedOut(out)) throw new Error(\"快照 C~88b3f371": {
+      "why": "快照 CLI 超时 → 抛错，备份没拍成",
+      "assertion": "抛「快照 CLI 超时」；不继续改树，marker 未建。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/usage.mjs::cite#throw:throw new Error(\"memory_cite 拿不到会话 id，无法~68272608": {
+      "why": "memory_cite 拿不到会话 id → 拒绝申报",
+      "assertion": "抛「拿不到会话 id」；引用集合不变、不结算。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/usage.mjs::cite#throw:throw new Error(\"本回合还没有召回或读过记忆，没有可申报的引用。~f0771bdb": {
+      "why": "本回合既未召回也未读过记忆 → 拒绝申报",
+      "assertion": "抛「本回合还没有召回或读过记忆」；cited 不变、不结算。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/usage.mjs::cite#throw:throw new Error(`id=${id} 不在本回合召回/读过的 ${~a6b01acc": {
+      "why": "申报的 id 不在本回合召回/读过集合 → 拒绝整次申报",
+      "assertion": "抛「id=X 不在本回合召回/读过的 N 条里」；cited 不变。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/turn-kind.mjs::looksLikeCorrection#return-false:if (!/(判错|纠正)/.test(value)) return false~15977800": {
+      "why": "非失败：谓词判否（无「判错/纠正」关键词）→ 照常分类，不写纠正日志。",
+      "assertion": "返回 false；observe 继续按本轮文本分类并写 turn-kind 日志。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "organs/turn-kind.mjs::looksLikeCorrection#return-false:if (value.length === 0 || value.length >~29b3898f": {
+      "why": "非失败：谓词判否（空文本或超 80 字）→ 长讨论不当作判错。",
+      "assertion": "返回 false；不写 correction 日志，照常分类。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "organs/areas.mjs::classifyDetailed#throw:throw new Error(~5233f2aa": {
+      "why": "显式 area 里有不存在的区名 → 抛错，节点写入被拒",
+      "assertion": "抛「未知的区：<名>」并列出可用区；节点不写、不落盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/review-requests.mjs::add#throw:if (id === \"\") throw new Error(\"登记回顾请求需要~aca438b7": {
+      "why": "登记回顾请求缺会话 id → 拒绝登记",
+      "assertion": "抛「登记回顾请求需要会话 id」；requests 文件未改写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::requireLoaded#throw:throw new Error(~5233f2aa~3": {
+      "why": "graph.json 版本不兼容（如 v2 主图 + v1 插件）→ requireLoaded 拒绝加载，不回退 .bak、不写回主图",
+      "assertion": "抛「记忆图版本不兼容（升级插件，或回退数据；不要用 .bak 覆盖主图）」；主图字节不变、.bak 未被读取/写回",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(`test 只接受 lesson：${Strin~2e563994": {
+      "why": "2026-12-12（A2）：test 事件指向非 lesson 节点（如区定义）→ 抛错；旧实现会给它写 tested 并把区定义归档，绕过 areaUndef 语义且区表缓存不失效",
+      "assertion": "抛「test 只接受 lesson：<id> 的 kind 是 <kind>」；节点 status 仍 active、tested 未写。测试：ledger-selftest「器官 test 拒非 lesson 节点」",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~10": {
+      "why": "2026-12-12（A4）：write 写非 active 节点 → 抛错；旧实现放行后，节点带 replaces 会把目标翻成 superseded，而 successionProblems 只报「replaces 指向仍 active」，检查器证据被自己抹掉，key 静默消失",
+      "assertion": "抛「write 只能写 active 节点：收到 status=…」；节点不落盘、目标状态不变。测试：ledger-selftest「器官 write 拒非 active 节点」",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::applyOperation#throw:throw new Error(~5233f2aa~11": {
+      "why": "2026-12-12（A1）：status 改区定义节点 → 抛错；旧实现放行会绕过 areaDef 的复活语义与 areaUndef 的「没有这个区」话术，且区表缓存只订 areaDef/areaUndef，不会失效",
+      "assertion": "抛「status 不能改区定义节点（kind=area，key=…）」；区定义仍 active。测试：ledger-selftest「器官 status 拒改区定义节点（kind=area）」",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "organs/ledger.mjs::mutate#throw:throw new Error(`mutate 需要 op 数组；收到 ${JS~d1078741": {
+      "why": "A14（2026-12-12）：mutate 非数组入参 → 硬拒（与 EN-20 同口径），不再静默当空批成功返回。",
+      "assertion": "抛「mutate 需要 op 数组；收到 undefined（undefined）」；不加载、不落盘。测试：ledger-selftest「A14：mutate 非数组被拒」",
+      "semantic": "rejected",
+      "check": "executable"
+    }
+  }
+}

@@ -7,8 +7,9 @@
 // 归写/测试，不单开常驻工具；每个死法都必须留下 note。
 //
 // 契约：createTestTool({ defineTool, ledger, write }) → 工具定义。
-// 依赖：无（不 import index）。
+// 依赖：lib/format.mjs、lib/node-tables.mjs（VERDICTS 单源）；不 import index。
 import { flat } from "../lib/format.mjs";
+import { VERDICTS } from "../lib/node-tables.mjs";
 export function createTestTool({ defineTool, ledger, write }) {
   return defineTool({
     name: "memory_test",
@@ -19,7 +20,7 @@ export function createTestTool({ defineTool, ledger, write }) {
       verdict: {
         type: "string",
         required: true,
-        enum: ["held", "broken", "merged", "retired"],
+        enum: VERDICTS,
         description: "held=反驳后站住；broken=被推翻；merged=并入同教训（不算被推翻）；retired=对象消失（均归档、退出召回）",
       },
       note: {
@@ -37,12 +38,12 @@ export function createTestTool({ defineTool, ledger, write }) {
           // 成功文案与同一份适配层其它分支一样过 flat()。
           text:
             value.verdict === "held"
-              ? `已检验：${flat(value.id)}「${flat(value.key)}」站住了，今后默认可信。依据：${value.note}`
+              ? `已检验：${flat(value.id)}「${flat(value.key)}」站住了，今后默认可信。依据：${flat(value.note)}`
               : value.verdict === "merged"
-                ? `已合并：${flat(value.id)}「${flat(value.key)}」退出召回（不算被推翻）。依据：${value.note}`
+                ? `已合并：${flat(value.id)}「${flat(value.key)}」退出召回（不算被推翻）。依据：${flat(value.note)}`
                 : value.verdict === "retired"
-                  ? `已关闭：${flat(value.id)}「${flat(value.key)}」归档、退出召回。依据：${value.note}`
-                  : `已归档：${flat(value.id)}「${flat(value.key)}」被推翻，退出召回。别就此结束——用 memory_write 写一条修订后的版本。依据：${value.note}`,
+                  ? `已关闭：${flat(value.id)}「${flat(value.key)}」归档、退出召回。依据：${flat(value.note)}`
+                  : `已归档：${flat(value.id)}「${flat(value.key)}」被推翻，退出召回。别就此结束——用 memory_write 写一条修订后的版本。依据：${flat(value.note)}`,
         },
       ],
     },
@@ -61,7 +62,7 @@ export function createTestTool({ defineTool, ledger, write }) {
     },
     presentCall: (args) => ({
       card: "generic",
-      title: `Test memory: ${args.verdict ?? ""}`,
+      title: `Test memory: ${flat(args.verdict ?? "")}`,
       kind: "other",
       rawInput: args,
     }),

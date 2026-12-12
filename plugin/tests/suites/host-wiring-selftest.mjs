@@ -9,7 +9,8 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check, freshRoot, makeHarness, PLUGIN, runEach } from "../harness.mjs";
+import { check, freshRoot, PLUGIN, runEach } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import { CORRECTION_PREFIX, correctableKinds } from "../../lib/confirm.mjs";
 import { kindLabel } from "../../lib/turn-kind.mjs";
 import { createHostEdgeWire } from "../../wire/host-edge.mjs";
@@ -221,7 +222,7 @@ async function testProjectionSkipsInjectedUserMessage() {
       type: "user/message",
       data: {
         source: { kind: "memory-graph", form: "status" },
-        message: { content: [{ type: "text", text: "〔本轮：工具步 1。〕\n本轮类型（机器）：验证型（依据：检查）" }] },
+        message: { content: [{ type: "text", text: "〔本轮：工具步 1。〕\n本轮类型（机器粗判）：验证型（依据：检查）" }] },
       },
     });
     // 首条外部消息是空文本（贴图 / 自动回合）：这一轮没有可分类的用户文本。

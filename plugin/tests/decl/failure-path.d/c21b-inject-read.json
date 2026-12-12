@@ -1,0 +1,10 @@
+{
+  "entries": {
+    "lib/inject-read.mjs::budgetOf#throw:throw new Error(~5233f2aa": {
+      "why": "总预算非空非法（字符串/布尔/数组/0/负数）必须当场抛，与 capOf 同口径；返回 NaN 会让上层各写一套判据，配置错被当成超预算",
+      "assertion": "host-boundary「budgetOf 非空非数字（布尔）抛错」「budgetOf 0/负数抛错（与 capOf 同口径）」触发这条 throw",
+      "semantic": "rejected",
+      "check": "executable"
+    }
+  }
+}

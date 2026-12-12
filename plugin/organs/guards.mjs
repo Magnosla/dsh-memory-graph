@@ -115,6 +115,12 @@ export function createGuards({ pluginDir, patchPath = "", backupEdit = null, usa
           // 结算失败只影响「下次要不要再确认一次」，不影响本次结果。
         }
       }
+      // 2026-12-12：selftest-guard 与 mutation-guard 同族，单独结算（不动上面那行锚点 M814）。
+      try {
+        byName("selftest-guard")?.settle?.(exec, ok);
+      } catch {
+        // 同上：结算失败不影响本次结果。
+      }
     },
   };
 }

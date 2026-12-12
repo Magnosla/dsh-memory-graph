@@ -24,7 +24,8 @@ const ctx = {
 };
 
 // 不写死路径：与插件共用 lib/paths.mjs（缺省按目录约定算，DSH_MEMORY_DATA 可覆盖）。
-// docPath 指到不存在的位置：docSync.plan() 会按 missing 跳过；插件加载本身已只读，体检更不会写。
+// docPath 指到不存在的位置：docSync.plan() 会按 missing 跳过（C21b 起状态行会报「docPath 指向的
+// 文件不存在」，这是设计内用法——switches.json 的 config.docPath 条目里写明了）；插件加载本身已只读，体检更不会写。
 // 2026-12-05（6.1）：体检实例不写 load-state——它是探针，不是「本插件在运行」的证据。
 apply(ctx, {
   root: MEMORY_DIR,
@@ -67,9 +68,6 @@ function budgetReport() {
   if (manifest.protocol) {
     sources.push(sourceOf(manifest.protocol, String(manifest.protocol.label ?? "协议"), configErrors));
   }
-  for (const entry of Array.isArray(manifest.authority?.files) ? manifest.authority.files : []) {
-    sources.push(sourceOf(entry, String(entry.label ?? entry.path), configErrors));
-  }
   const files = sources.map((source) => ({
     label: source.label,
     // HS-4：这是实际读的那一份（绝对路径，基准=inject.json 所在目录），不是配置里的原样字符串。
@@ -83,12 +81,16 @@ function budgetReport() {
   const known = files.filter((file) => file.chars !== null);
   const total = known.length === files.length ? known.reduce((sum, file) => sum + file.chars, 0) : null;
   // 2026-12-05（B-2）：与注入器官共用 budgetOf；`?? null` 只把「没配」表示成 null。
-  const rawBudget = budgetOf(manifest);
-  // HS-3 收口：畸形总预算以前是 budget:null / overBudget:false / exit 0——静默通过。
-  if (rawBudget !== undefined && (!Number.isFinite(rawBudget) || rawBudget <= 0)) {
-    configErrors.push("注入总预算必须是有限正数（0、负数、布尔、数组、字符串都不是预算；想要默认值就删掉这个字段）。");
+  // 2026-12-12（C21b）：budgetOf 对非空非法值现在抛错（与 capOf 同口径）——体检不能崩成非 JSON，
+  // 收成 configError，退出码仍非 0（畸形配置不静默通过）。
+  let rawBudget;
+  try {
+    rawBudget = budgetOf(manifest);
+  } catch (error) {
+    configErrors.push(String(error?.message ?? error).slice(0, 200));
+    rawBudget = undefined;
   }
-  const budget = rawBudget === undefined || !Number.isFinite(rawBudget) ? null : rawBudget;
+  const budget = rawBudget === undefined ? null : rawBudget;
   return {
     budget,
     total,

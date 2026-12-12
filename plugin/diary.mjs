@@ -33,6 +33,9 @@ import { DIARY_DIR, requireDataDir } from "./lib/paths.mjs";
 import { fileSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { parseParams } from "./lib/cli-params.mjs";
 import { isDiaryFileName, localIso, readDiaryIndex } from "./lib/diary-write.mjs";
+// 2026-12-12（A13）：hook/why 是盘上旧数据也可能带换行的字段——打印前过 flat（渲染面的唯一出口），
+// 否则一条记录会打印成两行，第二行看起来就是一条新结果。
+import { flat } from "./lib/format.mjs";
 import { createDiaryWrite } from "./organs/diary-write.mjs";
 import { readText, appendText, readStdin } from "./lib/text-io.mjs";
 import { localStamp } from "./lib/stamp.mjs";
@@ -217,7 +220,7 @@ function findRow(rows, id) {
 function printList(rows) {
   // 顺序由调用方决定：list 按新→旧，unreviewed 按旧→新。没有任何分数。
   for (const row of rows) {
-    console.log(`${row.id}  ${ageLabel(row.ts)}  ${String(row.hook ?? "")}`);
+    console.log(`${row.id}  ${ageLabel(row.ts)}  ${flat(row.hook ?? "")}`);
   }
 }
 
@@ -426,7 +429,8 @@ if (command === "add") {
     console.log("回收站是空的。");
   } else {
     for (const entry of [...trash.rows].sort((a, b) => stampOldestFirst(a.ts) - stampOldestFirst(b.ts))) {
-      console.log(`${entry.id}  ${ageLabel(entry.ts)}  ${entry.file}${entry.why ? `  ${entry.why}` : ""}`);
+      // why 同样是旧数据字段：带换行时 flat 折叠回一行，别让「为什么删」伪造出一条新结果。
+      console.log(`${entry.id}  ${ageLabel(entry.ts)}  ${entry.file}${entry.why ? `  ${flat(entry.why)}` : ""}`);
     }
     if (trash.bad > 0) console.error(`注意：回收站清单有 ${trash.bad} 行坏行。`);
   }
@@ -462,14 +466,21 @@ if (command === "add") {
     console.error(`非法文件路径：${name}`);
     process.exit(1);
   }
+  // 2026-12-12：写序对调成「清单 → 正文」。清单先落，之后才动正文；清单写失败时回收站是自洽的
+  // （正文在、条目在），writeAtomic 自己也会说「原文件未动」——不会留下「正文已删、清单还记着」的沉默死角。
+  // 反过来先删正文时清单写失败：正文没了、清单还指着它，而话术只说清单写失败，没人知道正文也没了。
+  const rest = trash.rows.filter((item) => item.id !== id);
+  writeAtomic(TRASH_MANIFEST, rest.length > 0 ? `${rest.map((item) => JSON.stringify(item)).join("\n")}\n` : "", trash.sha);
   try {
     rmSync(path, { force: true });
   } catch (error) {
-    console.error(`删不掉 ${path}：${error?.code ?? error?.message}`);
+    // 走到这里是真·中间态：清单已经删掉这条记录，正文还躺在回收站里。必须点明，否则 verify 的孤儿
+    // 报告看起来像「文件自己冒出来的」——沉默的不一致正是要避免的那种状态。
+    console.error(
+      `清单已删掉 ${id} 这条记录，但正文没删掉：${path}（${error?.code ?? error?.message}）；回收站里会多一个没有清单记录的孤儿文件，node diary.mjs verify 会报出来。`,
+    );
     process.exit(1);
   }
-  const rest = trash.rows.filter((item) => item.id !== id);
-  writeAtomic(TRASH_MANIFEST, rest.length > 0 ? `${rest.map((item) => JSON.stringify(item)).join("\n")}\n` : "", trash.sha);
   console.log(`已永久删除：${id}`);
 } else if (command === "verify") {
   const idx = readIndex();

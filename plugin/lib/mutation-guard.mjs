@@ -1,7 +1,7 @@
 // 变异守卫：直接手跑 `tests/mutate-check.mjs` 时先警告一次（默认走 `node gate.mjs`）。
 //
-// 2026-12-10：手跑变异要拷整棵树、写 `.gate-mutation.lock`，可能与 gate 的变异阶段并发；
-// 正常路径是 gate 按改动选套件。这里不是禁止，只是让「确认要手跑」多一次动作：首次警告，
+// 2026-12-12：gate 现在不按改动选变异；变异只在需要时按 `--mutation` 跑。手跑变异要拷整棵树、
+// 写 `.gate-mutation.lock`，可能与 gate 并发。这里不是禁止，只是让「确认要手跑」多一次动作：首次警告，
 // 5 分钟内同键原样再发一次才放行（窗口判定在 lib/retry-gate.mjs）。
 //
 // 判定只认**命令位置**：语句首词是 node（含 node.exe）时，参数里出现 mutate-check.mjs 才算调用；
@@ -26,7 +26,7 @@ const CHECK_FLAG = "--check";
 const NODE_PROGRAMS = new Set(["node", "node.exe"]);
 
 const HINT =
-  "变异被拦了一次（默认不手跑：正常路径是 `node gate.mjs`，它按改动选套件；手跑要拷整棵树、写 `.gate-mutation.lock`，可能和 gate 并发打架。不是禁止）——确认无误就把这条命令原样再发一次，5 分钟内有效。";
+  "变异被拦了一次（默认不手跑变异：正常路径是 `node gate.mjs`，变异只在需要时按 `--mutation` 跑；手跑要拷整棵树、写 `.gate-mutation.lock`，可能与 gate 并发。不是禁止）——确认无误就把这条命令原样再发一次，5 分钟内有效。";
 
 /** 一个命令词的可比较名：剥反引号与引号、去前导操作符，按 [\\/] 折末段并折大小写。 */
 function nameOf(word) {

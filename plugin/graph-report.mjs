@@ -4,9 +4,17 @@ import { readText, writeText } from "./lib/text-io.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseGraph } from "./lib/graph-file.mjs";
-import { projectAreaTable } from "./lib/area-table.mjs";
+import { isAreaNode, projectAreaTable } from "./lib/area-table.mjs";
+import { ACTIVE, ARCHIVED, SUPERSEDED } from "./lib/node-tables.mjs";
 import { MEMORY_DIR, graphFilePath } from "./lib/paths.mjs";
 import { posixPath } from "./lib/guard-path.mjs";
+import { enforceCli } from "./lib/cli-args.mjs";
+
+const GRAPH_REPORT_SPEC = {
+  flags: [],
+  positionals: [{ name: "rest", rest: true }],
+};
+const GRAPH_REPORT_CLI = enforceCli(process.argv.slice(2), GRAPH_REPORT_SPEC);
 
 // 2026-12-05（低16）：入口兜底——一行诊断 + exit 1，别让未捕获异常吐一整段栈（也遮住真正的失败原因）。
 process.on("uncaughtException", (error) => {
@@ -15,9 +23,9 @@ process.on("uncaughtException", (error) => {
 });
 
 const here = dirname(fileURLToPath(import.meta.url));
-const ROOT = posixPath(process.argv[2] ?? MEMORY_DIR);
+const ROOT = posixPath(GRAPH_REPORT_CLI.rest[0] ?? MEMORY_DIR);
 const G = graphFilePath(ROOT);
-const OUT = posixPath(process.argv[3] ?? join(here, "..", "..", "tmp", "记忆图快照.md"));
+const OUT = posixPath(GRAPH_REPORT_CLI.rest[1] ?? join(here, "..", "..", "tmp", "记忆图快照.md"));
 
 const data = parseGraph(readText(G));
 const nodes = new Map(data.nodes.map((node) => [String(node.id), node]));
@@ -44,7 +52,7 @@ const kindOrder = { decision: 0, fact: 1, lesson: 2, thread: 3 };
 const statusOrder = { active: 0, superseded: 1, archived: 2 };
 // 区定义节点只在第二节列；块清单只列知识节点。
 const shown = all
-  .filter((node) => node.kind !== "area")
+  .filter((node) => !isAreaNode(node))
   .sort((a, b) => {
   const sa = statusOrder[a.status] ?? 9;
   const sb = statusOrder[b.status] ?? 9;
@@ -86,7 +94,7 @@ for (const n of all) {
       targetStatus: target?.status ?? "(不存在)",
     };
     if (type === "supersedes") chains.push(row);
-    else edges.push({ ...row, dead: target?.status !== "active" });
+    else edges.push({ ...row, dead: target?.status !== ACTIVE });
   }
 }
 const deadEdges = edges.filter((e) => e.dead).length;
@@ -95,11 +103,11 @@ const inDegree = new Map();
 for (const e of edges) inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
 const degreeOf = (n) => (Array.isArray(n.edges) ? n.edges.filter((e) => String(e?.type) !== "supersedes").length : 0) + (inDegree.get(n.id) ?? 0);
 const hubs = all
-  .filter((n) => n.status === "active" && degreeOf(n) > 0)
+  .filter((n) => n.status === ACTIVE && degreeOf(n) > 0)
   .sort((a, b) => degreeOf(b) - degreeOf(a))
   .slice(0, 5);
 // 自检：每条取代链的旧端都应该是 superseded。不是，就说明写入时漏了 replaces（快照会骗人）。
-const staleChains = chains.filter((c) => c.targetStatus !== "superseded");
+const staleChains = chains.filter((c) => c.targetStatus !== SUPERSEDED);
 
 const md = [];
 md.push("# 记忆图快照（派生物）");
@@ -129,8 +137,8 @@ md.push("| 区 | 默认召回 | 活块 | 说明 |");
 md.push("|---|---|---|---|");
 for (const area of areaList) {
   // 「活块」按手册的口径＝召回池里的 active；superseded 可读但不召回，不能算活。
-  const live = all.filter((n) => n.kind !== "area" && Array.isArray(n.area) && n.area.includes(area.id) && n.status === "active").length;
-  const total = all.filter((n) => n.kind !== "area" && Array.isArray(n.area) && n.area.includes(area.id)).length;
+  const live = all.filter((n) => !isAreaNode(n) && Array.isArray(n.area) && n.area.includes(area.id) && n.status === ACTIVE).length;
+  const total = all.filter((n) => !isAreaNode(n) && Array.isArray(n.area) && n.area.includes(area.id)).length;
   md.push(`| ${esc(area.id)} | ${area.recallable ? "是" : "否"} | ${live}/${total} | ${esc(area.desc)} |`);
 }
 md.push("");
@@ -138,8 +146,8 @@ md.push("");
 const known = new Set(areaList.map((a) => a.id));
 const dangling = all.filter(
   (n) =>
-    n.status !== "archived" &&
-    n.status !== "superseded" &&
+    n.status !== ARCHIVED &&
+    n.status !== SUPERSEDED &&
     // 2026-12-05（低16）：area 形状坏时先别崩——它不是数组就等于没有区，别让报告在 .some 上抛穿。
     Array.isArray(n.area) &&
     n.area.some((id) => !known.has(id)),
@@ -166,8 +174,8 @@ const tableRows = (rows) => {
   });
 };
 
-const liveShown = shown.filter((n) => n.status === "active");
-const historyShown = shown.filter((n) => n.status !== "active");
+const liveShown = shown.filter((n) => n.status === ACTIVE);
+const historyShown = shown.filter((n) => n.status !== ACTIVE);
 md.push(`## 三、现行块（active，${liveShown.length} 条）`);
 md.push("");
 tableHead();
@@ -216,7 +224,7 @@ if (chains.length === 0) {
 }
 md.push("");
 
-const active = all.filter((n) => n.status === "active");
+const active = all.filter((n) => n.status === ACTIVE);
 md.push(`## 七、当前可召回（active，${active.length} 条）`);
 md.push("");
 for (const n of active) {
@@ -224,7 +232,7 @@ for (const n of active) {
 }
 md.push("");
 
-const superseded = all.filter((n) => n.status !== "active");
+const superseded = all.filter((n) => n.status !== ACTIVE);
 if (superseded.length) {
   md.push("## 八、已退出召回（留档可读）");
   md.push("");

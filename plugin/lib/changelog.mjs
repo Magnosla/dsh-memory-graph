@@ -21,9 +21,13 @@ export function validDate(text) {
   return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === raw;
 }
 
-/** 「今天」的日期（+08 固定偏移）：根 changelog.mjs 与 release.mjs 的 --date 缺省值都调它。 */
+/** 「今天」的日期（本地时区偏移）：根 changelog.mjs 与 release.mjs 的 --date 缺省值都调它。
+ * 注：按进程时区取日期（CI 里 TZ=UTC 就是 UTC 日期）；不引入显式配置。 */
 export function localTodayDate() {
-  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const now = new Date(Date.now());
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
 }
 
 /** 一行的 canon：必须以竖线开头结尾，首格是日期；第二格若是 vX.Y.Z 就是带版本的行。 */
@@ -127,7 +131,9 @@ export function checkLog(raw) {
   }
   return {
     marks,
-    markerBeforeAppendix: marks === 1 && at > 0 && appendix > at,
+    // 2026-12-12（P5）：没有附录节时不再恒 false——否则 changelog --check 会对「无附录」误报
+    // 「标记不在附录之前」。无附录只查标记存在且唯一；有附录才查位置（标记之后、附录之前）。
+    markerBeforeAppendix: marks === 1 && (appendix < 0 || (at > 0 && appendix > at)),
     late,
     outOfOrder,
     badDates,

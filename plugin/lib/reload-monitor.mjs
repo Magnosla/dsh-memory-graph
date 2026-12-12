@@ -32,6 +32,8 @@ export function readFailure(root) {
 /**
  * 健康行片段（纯函数）：失败时间（本地时区）+ 下一步看哪里。
  * 空串 = 没有失败。前缀逗号与 status-text 其它片段同形。
+ * 2026-12-12（GA-N1）：restored=true 说「已回写、下一轮会再试」；restored=false 说「通道断、需人介入」。
+ * 没有 restored 字段的是旧标记（reload.mjs / 历史 gate），保持原来的通用话术。
  */
 export function failureLine(failure) {
   if (failure === null || typeof failure !== "object" || typeof failure.at !== "string") return "";
@@ -40,5 +42,11 @@ export function failureLine(failure) {
   const pad = (value) => String(value).padStart(2, "0");
   const clock = `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
   const by = typeof failure.by === "string" && failure.by !== "" ? `，${failure.by}` : "";
+  if (failure.restored === false) {
+    return `，【上次重载未激活（${clock}${by}）且 baseline 无法回写（通道断）：先修文件通道/权限或删掉 baseline，再手跑 node gate.mjs；看 hmr-events.jsonl 与宿主 console】`;
+  }
+  if (failure.restored === true) {
+    return `，【上次重载未激活（${clock}${by}）：baseline 已回写，下一次 node gate.mjs 会再试；仍失败看 hmr-events.jsonl 与宿主 console】`;
+  }
   return `，【上次重载未激活（${clock}${by}）：看 hmr-events.jsonl 与宿主 console】`;
 }

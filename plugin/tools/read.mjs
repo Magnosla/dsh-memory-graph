@@ -7,6 +7,7 @@
 // store 是循环系统（账本 + 重放 + 索引），这个文件只是把管子的一头接上去：
 // 参数形状、渲染、presentCall 在这里；取血的动作全在 store 里。
 import { flat } from "../lib/format.mjs";
+import { ACTIVE, isCompactRevision } from "../lib/node-tables.mjs";
 
 export function createReadTool({ defineTool, formatNode, ledger, usage, recall }) {
   return defineTool({
@@ -15,7 +16,7 @@ export function createReadTool({ defineTool, formatNode, ledger, usage, recall }
       "读取一条记忆的全文（含正文、标签、出边与入边）。先用 memory_search 拿到 id。被「压实」版本取代的旧版默认折叠正文，加 includeBody:true 展开",
     parameters: {
       id: { type: "string", required: true, description: "memory_search 返回的完整 id（m_加 uuid）" },
-      includeBody: { type: "boolean", description: "被压实取代的旧版默认不返回正文；设为 true 才展开原文" },
+      includeBody: { type: "boolean", description: "被压实取代的旧版默认不返回正文；设为 true 才展开原文。可选；不想用就整个省略，不要传 null" },
     },
     output: {
       schema: { type: "object" },
@@ -69,12 +70,12 @@ export function createReadTool({ defineTool, formatNode, ledger, usage, recall }
         // includeBody 只认布尔（2026-12-02）：`"true"` / `1` 会被静默当 false，正文悄悄折叠。
         // 2026-12-05（低9）：形状校验挪到 usage.touch 之前——参数坏的调用不该先记一次「读过」。
         if (args.includeBody !== undefined && typeof args.includeBody !== "boolean") {
-          throw new Error(`memory_read 的 includeBody 必须是布尔；收到 ${JSON.stringify(args.includeBody)}。`);
+          throw new Error(`memory_read 的 includeBody 必须是布尔；收到 ${JSON.stringify(args.includeBody)}。可选；不想用就整个省略，不要传 null。`);
         }
         // 图里只有一张表：归档/被取代的块仍在 nodes 里，只是不进召回池。
         const live = ledger.live(id);
         const node = ledger.get(id);
-        if (live !== undefined && live.status === "active") {
+        if (live !== undefined && live.status === ACTIVE) {
           // 只对 active 记：被取代/归档的块不可 cite（2026-12-07 判定），记了也没有消费者。
           // 读过是弱信号：看过不等于用上，但完全没被看过的东西更可疑。
           // 审计写入失败不该让"读一条记忆"整个失败——读是弱操作。
@@ -86,10 +87,10 @@ export function createReadTool({ defineTool, formatNode, ledger, usage, recall }
           node === undefined
             ? { supersedesTo: "", supersedesKind: "", replacedBy: "", replacedByKind: "" }
             : ledger.chain(node);
-        const bodyHidden = chain.replacedByKind === "compact" && args.includeBody !== true;
+        const bodyHidden = isCompactRevision(chain.replacedByKind) && args.includeBody !== true;
         // 2026-12-09：读一条是「正在细看这条」的语境时刻，候选最可行动。
         // 口径复用 recall.near（写完后给的「相近未连」是同一个打分器）；只对 active 给。
-        const near = live !== undefined && live.status === "active" && node !== undefined ? recall.near(node) : [];
+        const near = live !== undefined && live.status === ACTIVE && node !== undefined ? recall.near(node) : [];
         return {
           node: bodyHidden ? { ...node, body: "" } : node ?? null,
           out: node === undefined ? [] : ledger.outLinks(node),

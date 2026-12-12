@@ -7,8 +7,24 @@
 //
 // 本文件只做三件事：从节点集合扫出区表、区名的唯一归一、造区定义节点（ledger 与迁移共用）。
 
+import { ACTIVE, ARCHIVED, DOC_PROVENANCE } from "./node-tables.mjs";
+
 /** 区定义节点的 kind。知识节点的 kind 仍是 decision|lesson|fact|thread（lib/node-tables.mjs）。 */
 export const AREA_KIND = "area";
+
+/**
+ * memory_area 动作值域：schema 与分发表都从这里取，不各自抄一份。
+ * 2026-12-12（C15）：与 linkTypes()/escalationTargets() 同形——**返回副本，不导出模块级数组**；
+ * 运行期字符串集合常量要进 immunity/tables/facts.mjs 的账面，本批不碰那张表。
+ */
+export function areaActions() {
+  return ["create", "update", "remove"];
+}
+
+/** 是不是 memory_area 认识的 action。 */
+export function isAreaAction(value) {
+  return areaActions().includes(value);
+}
 
 /** 区名身份的唯一归一：NFKC + trim。写 areaDef 与写节点的 area 字段都走这一份。
  *  判据：**NFKC 后相等就是同一个区**——`Ａ` 与 `A`、` Ａ ` 与 `A` 都指向同一个区，
@@ -67,7 +83,7 @@ export function isAreaNode(node) {
  * 造一个区定义节点（纯函数；id 由调用方给，迁移与 ledger 共用同一形状）。
  * summary 是盘上不变量（graph-check）：区定义也必须有；不借 desc 的措辞，改 desc 不会动它。
  */
-export function areaNodeOf({ id, key, desc = "", recallable = false, keywords = [], ts, status = "active" }) {
+export function areaNodeOf({ id, key, desc = "", recallable = false, keywords = [], ts, status = ACTIVE }) {
   const name = checkAreaName(key, "区定义名");
   return {
     id: String(id ?? ""),
@@ -78,7 +94,7 @@ export function areaNodeOf({ id, key, desc = "", recallable = false, keywords = 
     summary: `区：${name}`,
     body: "",
     tags: [],
-    provenance: "doc",
+    provenance: DOC_PROVENANCE,
     weight: 0.5,
     ts: String(ts ?? ""),
     status,
@@ -114,7 +130,7 @@ export function projectAreaTable(nodes) {
   const problems = [];
   for (const node of list) {
     if (!isAreaNode(node)) continue;
-    if (node.status !== "active") continue;
+    if (node.status !== ACTIVE) continue;
     const key = node.key;
     if (typeof key !== "string") {
       problems.push(`areaDef ${String(node.id ?? "(无 id)")} 的 key 不是字符串`);
@@ -149,4 +165,52 @@ export function pickScoredAreas(scored) {
   const tied = sorted.filter((item) => item.hits === top);
   if (tied.length > 1) return { ids: [], tie: tied.map((item) => item.id) };
   return { ids: sorted.slice(0, 2).map((item) => item.id), tie: [] };
+}
+
+/**
+ * 移除一个区的级联计划（纯函数，无 IO）。「移除区」的成员判据只有这一份，器官直接执行：
+ *   多区成员 → 只从该区摘除（仍活着）；单区 active → 随区归档 + 摘成未分区；
+ *   其它（archived/superseded）→ 摘成未分区；区定义节点跳过。
+ * 2026-12-12（A5）：原在 tools/area.mjs 的 remove 分支；下沉到器官是因为直发 {t:"areaUndef"}
+ * 会留下悬空区 id（recall.visible 把悬空区当「没有区」，成员静默翻回默认可见）。
+ *
+ * @param {object} input
+ * @param {string} input.areaId 要移除的区名（已归一）
+ * @param {Iterable} input.nodes 当前节点集合（含区定义节点，函数内跳过）
+ * @param {{byId: Map<string, object>}} input.table projectAreaTable(nodes) 的投影（判「还挂在别的区」）
+ * @returns {{ops: Array<object>, archived: string[], detached: string[]}}
+ *   ops 只含 status / area 两种级联 op，不含 areaUndef 本身——定义归档由器官在最后做。
+ */
+export function planAreaRemoval({ areaId, nodes, table }) {
+  const list = asList(nodes, "nodes");
+  const ops = [];
+  const archived = [];
+  const detached = [];
+  for (const member of list) {
+    // 区定义节点自己不挂区；只处理成员。
+    if (isAreaNode(member)) continue;
+    const held = Array.isArray(member?.area) ? member.area.filter((entry) => typeof entry === "string") : [];
+    if (!held.includes(areaId)) continue;
+    const remaining = held.filter((other) => other !== areaId && table.byId.has(other));
+    if (remaining.length > 0) {
+      // 块还在别的区里：只把它从这个区摘出去，不动它的死活（迁移到剩余区）。
+      ops.push({ t: "area", id: String(member.id), area: remaining });
+      // 2026-12-05（E-4）：只有 active 才算「摘出但仍活着」——归档/被取代的块不在召回池。
+      if (member.status === ACTIVE) detached.push(String(member.id));
+      continue;
+    }
+    if (member.status === ACTIVE) {
+      // 只属这个区的活块：随区归档（不是删除，可 memory_restore 放回）。
+      // 同时摘成未分区：否则归档块会挂着已删区的 id，restore 回来就是悬空区。
+      ops.push({ t: "status", id: String(member.id), status: ARCHIVED });
+      ops.push({ t: "area", id: String(member.id), area: [] });
+      archived.push(String(member.id));
+      continue;
+    }
+    // archived / superseded：不在召回池里，也摘成未分区——
+    // 否则 archived 块会挂着已删区的 id；dangling 只看 active/superseded，归档期间不报，
+    // 日后 restore 时才冒出来。趁整模块移除一起清掉。
+    ops.push({ t: "area", id: String(member.id), area: [] });
+  }
+  return { ops, archived, detached };
 }

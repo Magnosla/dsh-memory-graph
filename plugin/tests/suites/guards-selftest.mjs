@@ -5,10 +5,11 @@
 // 依赖：../harness.mjs + 下面这些模块。
 // covers: 全树（静态检查）
 
-import { check, checkHas, freshRoot, makeHarness, patchGraph, PLUGIN, runEach, skip, tally, testId } from "../harness.mjs";
-import { badWireImports } from "../../lib/policy-scan.mjs";
+import { check, checkHas, freshRoot, patchGraph, PLUGIN, runEach, skip, tally, testId } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
+import { badIndexImports, badWireImports } from "../../lib/policy-scan.mjs";
 import { STATE_FILES } from "../../immunity/state.mjs";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
@@ -123,22 +124,38 @@ function testToolIsolation() {
   check("工具域不持有索引（聚合）", toolIndexOffenders.length === 0, toolIndexOffenders.slice(0, 5).join(","));
 }
 
-function testArchitectureGuards() {
-  const strip = (text) =>
-    text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/gm, "$1");
-  const importsOf = (code) => [...code.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map((m) => m[1]);
-  const files = (dir) => readdirSync(dir).filter((f) => f.endsWith(".mjs"));
 
+let strip = null;
+let importsOf = null;
+let files = null;
+let indexCode = null;
+let prologueReady = false;
+
+async function prologue() {
+  if (prologueReady) return;
+  prologueReady = true;
+  strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/gm, "$1");
+  importsOf = (code) => [...code.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map((match) => match[1]);
+  files = (dir) => readdirSync(dir).filter((name) => name.endsWith(".mjs"));
+  indexCode = strip(readFileSync(join(PLUGIN, "index.js"), "utf8"));
+}
+
+function block_G_arch_imports() {
   // ① tools 不 import index（聚合）：否则 index→tools（注册）与 tools→index（取流程）成环。
-  const toolIndexImportOffenders = files(join(PLUGIN, "tools")).flatMap((name) =>
-    importsOf(strip(readFileSync(join(PLUGIN, "tools", name), "utf8")))
-      .filter((s) => /(^|\/)index(\.js)?$/.test(s))
-      .map((s) => `tools/${name}→${s}`),
+  const toolIndexImportOffenders = badIndexImports(
+    files(join(PLUGIN, "tools")).map((name) => ({ rel: `tools/${name}`, src: readFileSync(join(PLUGIN, "tools", name), "utf8") })),
   );
   check("工具不 import index（聚合）", toolIndexImportOffenders.length === 0, toolIndexImportOffenders.slice(0, 5).join(","));
+  check(
+    "工具 import index 的规则能抓住注入（合成）",
+    badIndexImports([
+      { rel: "tools/x.mjs", src: 'import { apply } from "../index.js";' },
+      { rel: "tools/y.mjs", src: 'import { a } from "../lib/a.mjs";' },
+    ]).length === 1,
+    "",
+  );
 
   // ⓪ index 不碰 fs：P5b 后所有文件读写都进了器官（架构.md §1.3）。
-  const indexCode = strip(readFileSync(join(PLUGIN, "index.js"), "utf8"));
   check("index 不 import node:fs", !/\bfrom\s+["']node:fs(\/promises)?["']/.test(indexCode), "");
   check("index 不判断节点领域字段", !/\bnode\.(?:status|tested)\b|\btable\.(?:ok|seedReadable)\b/.test(indexCode), "");
 
@@ -184,15 +201,15 @@ function testArchitectureGuards() {
   check("lib 不上行（聚合）", libUpward.length === 0, libUpward.slice(0, 5).join(","));
 
   // ④ 文件名不用禁用词（入口 index.js 除外）——这些名字回答不了"该读哪个"。
-  // 血管只收 ctx、不创建器官：wire/ 不许 import organs/，也不许 import index。
+  // 边界层只收 ctx、不创建器官：wire/ 不许 import organs/，也不许 import index。
   // （wire 的合法依赖只有 lib 与宿主传给它的 ctx。）
   const wireNames = readdirSync(join(PLUGIN, "wire")).filter((name) => name.endsWith(".mjs"));
   const wireOffenders = wireNames.flatMap((name) =>
     badWireImports(importsOf(strip(readFileSync(join(PLUGIN, "wire", name), "utf8")))).map((s) => `wire/${name}→${s}`),
   );
-  check("血管不 import 器官或 index（聚合）", wireOffenders.length === 0, wireOffenders.slice(0, 5).join(","));
+  check("边界层不 import 器官或 index（聚合）", wireOffenders.length === 0, wireOffenders.slice(0, 5).join(","));
   check(
-    "血管守卫能认出坏 import",
+    "边界层守卫能认出坏 import",
     badWireImports(["./a.mjs", "../organs/ledger.mjs", "../index.js"]).length === 2,
     JSON.stringify(badWireImports(["./a.mjs", "../organs/ledger.mjs", "../index.js"])),
   );
@@ -267,10 +284,14 @@ function testArchitectureGuards() {
     check("import 环为 0（R5）", cyclic.length === 0, cyclic.slice(0, 3).join(","));
   }
 
+}
+
+function block_G_backup_cover() {
   // ⑤ 备份必须覆盖新增目录（2026-11-22 聚合：逐文件断言有 200+ 条，名字无法逐条钉）。
   const snapDir = mkdtempSync(join(tmpdir(), "memory-backup-cover-"));
   try {
-    const created = new Set(snapshot({ pluginDir: PLUGIN, backupsDir: snapDir }).created);
+    const snap = snapshot({ pluginDir: PLUGIN, backupsDir: snapDir });
+    const created = new Set(snap.created);
     const missingBackups = GATED_DIRS.filter((sub) => existsSync(join(PLUGIN, sub))).flatMap((sub) =>
       readdirSync(join(PLUGIN, sub))
         .filter((name) => name.endsWith(".mjs"))
@@ -278,10 +299,18 @@ function testArchitectureGuards() {
         .filter((rel) => !created.has(rel)),
     );
     check("备份覆盖全部代码文件（聚合）", missingBackups.length === 0, missingBackups.slice(0, 5).join(","));
+    check(
+      "快照批次 rename 后按名字落地（合成 backupsDir）",
+      existsSync(join(snapDir, snap.stamp)) && snap.created.length > 0,
+      `stamp=${snap.stamp}`,
+    );
   } finally {
     rmSync(snapDir, { recursive: true, force: true });
   }
 
+}
+
+function block_G_arch_layers() {
   // ⑧ 层模型的唯一出处：gated 覆盖、import 白名单、工厂名同词干、清单不许再抄一份。
   const missingGated = LAYERS.filter((layer) => layer.gated && !GATED_DIRS.includes(layer.dir)).map((layer) => layer.dir);
   check("gated 覆盖所有层目录", missingGated.length === 0, missingGated.join(","));
@@ -300,6 +329,16 @@ function testArchitectureGuards() {
       }
     }
   }
+  check(
+    "层 import 白名单矩阵：允许与拒绝各覆盖",
+    allowedImport("domains", "lib") === true &&
+      allowedImport("organs", "domains") === true &&
+      allowedImport("", "tools") === true &&
+      allowedImport("lib", "domains") === false &&
+      allowedImport("wire", "domains") === false &&
+      allowedImport("nope", "lib") === false,
+    "",
+  );
   check("每层的 import 都在白名单内", badEdges.length === 0, badEdges.slice(0, 5).join("；"));
 
   const badFactory = [];
@@ -436,6 +475,21 @@ function testArchitectureGuards() {
   const clean = ["| 日期 | 变更 |", "|---|---|", "| 2026-11-22 | 甲与乙 |"];
   check("变更记录粘行会被认出", tableProblems(merged).length === 1, JSON.stringify(tableProblems(merged)));
   check("变更记录正常行不误报", tableProblems(clean).length === 0, JSON.stringify(tableProblems(clean)));
+  // 2026-12-12（P5）：无附录节的变更记录不能误报「标记不在附录之前」；有附录但标记在附录之后仍必须红。
+  const noAppendixLog = ["# 变更记录", "", "| 日期 | 变更 |", "|---|---|", "| 2026-12-10 | 甲 |", "<!-- 变更记录主表到此为止 -->", ""].join("\n");
+  const appendixBeforeMarker = ["# 变更记录", "", "## 附：历史", "", "| 日期 | 变更 |", "|---|---|", "| 2026-12-10 | 甲 |", "<!-- 变更记录主表到此为止 -->", ""].join("\n");
+  const noAppendixState = checkLog(noAppendixLog);
+  check(
+    "变更记录无附录时标记判据不误报",
+    noAppendixState.marks === 1 && noAppendixState.markerBeforeAppendix === true,
+    JSON.stringify({ marks: noAppendixState.marks, markerBeforeAppendix: noAppendixState.markerBeforeAppendix }),
+  );
+  const appendixBeforeState = checkLog(appendixBeforeMarker);
+  check(
+    "变更记录标记在附录之后仍判 false",
+    appendixBeforeState.markerBeforeAppendix === false,
+    JSON.stringify({ marks: appendixBeforeState.marks, markerBeforeAppendix: appendixBeforeState.markerBeforeAppendix }),
+  );
   // 2026-12-03（L-26②）：重复版本要扫全表——无空格形态也要认出来。附录里的日期行会先被
   // 「标记之后不得有日期行」那条拒，所以重复扫描不会漏在附录（那条更早失败）。
   const dupBase = [
@@ -778,6 +832,110 @@ async function testDocSync() {
   check("现场手册与代码一致", real.status === 0, real.text.trim().slice(0, 300));
 }
 
+async function testDocSyncReadFaults() {
+  // PS-N2（2026-12-11）：PS-3 的同决定第三、四处漏收——facts() 的 tools 遍历与 plan() 的
+  // 文档本体原先裸 readText：非 UTF-8 / 被占用时栈直接抛给 CLI（exit 1），与
+  // collectDocs / collectCode 的「坏文件登记成问题」口径不一致。
+  // 为什么现有断言没抓到：PS-3 只给文档半边与代码半边加了坏编码反例，tools 与文档本体这两处
+  // 既没有单元反例、CLI 面也没造过坏 tools 文件。
+  // 红例（修前实测）：plan() 直接抛 ENOENT 之外的解码错误；sync-docs 崩、exit 1、输出带栈。
+  const dir = mkdtempSync(join(tmpdir(), "memory-docsync-read-"));
+  try {
+    const bad = Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]); // GBK「你好」
+
+    // ① facts() 的 tools 遍历：读不到 → plan() 折 ok:false，点名文件，不抛。
+    const fakePlugin = join(dir, "plugin");
+    mkdirSync(join(fakePlugin, "tools"), { recursive: true });
+    writeFileSync(join(fakePlugin, "package.json"), JSON.stringify({ version: "0.0.0" }), "utf8");
+    writeFileSync(join(fakePlugin, "tools", "坏编码.mjs"), bad);
+    const fakeDoc = join(dir, "假手册.md");
+    writeFileSync(fakeDoc, "# 假手册\n", "utf8");
+    let toolsResult = null;
+    try {
+      toolsResult = createDocSync({ pluginDir: fakePlugin, docPath: fakeDoc }).plan();
+    } catch (error) {
+      toolsResult = { threw: String(error?.message ?? error) };
+    }
+    check(
+      "tools 文件读不到时 plan 不抛、折成 ok:false 并点名文件",
+      toolsResult?.ok === false &&
+        /tools[\\/]坏编码\.mjs/.test(String(toolsResult.reason)) &&
+        String(toolsResult.reason).includes("读不到"),
+      JSON.stringify(toolsResult).slice(0, 240),
+    );
+
+    // ② plan() 的文档本体：读不到 → ok:false 话术，不抛。
+    const badDoc = join(dir, "坏编码手册.md");
+    writeFileSync(badDoc, bad);
+    let docResult = null;
+    try {
+      docResult = createDocSync({ pluginDir: PLUGIN, docPath: badDoc }).plan();
+    } catch (error) {
+      docResult = { threw: String(error?.message ?? error) };
+    }
+    check(
+      "文档读不到时 plan 不抛、折成 ok:false 点明文档",
+      docResult?.ok === false && String(docResult.reason).includes("文档读不到"),
+      JSON.stringify(docResult).slice(0, 240),
+    );
+
+    // ③ CLI 面：整树拷到 tmp（与 PS-3 的 collectCode 坏编码反例同一手法），放坏 tools 文件。
+    const copy = join(dir, "plugin-copy");
+    cpSync(PLUGIN, copy, {
+      recursive: true,
+      filter: (from) => !/[\\/](backups|node_modules)([\\/]|$)/.test(from),
+    });
+    writeFileSync(join(copy, "tools", "坏编码.mjs"), bad);
+    const run = (args) => {
+      const log = join(dir, `cli-${Math.random().toString(16).slice(2)}.txt`);
+      const fd = openSync(log, "w");
+      try {
+        const result = spawnSync(process.execPath, [join(copy, "sync-docs.mjs"), ...args], {
+          stdio: ["ignore", fd, fd],
+          cwd: copy,
+          timeout: VERIFY_TIMEOUT_MS,
+        });
+        return { status: result.status, text: readFileSync(log, "utf8") };
+      } finally {
+        closeSync(fd);
+        rmSync(log, { force: true });
+      }
+    };
+    const liveDoc = join(PLUGIN, "..", "手册.md");
+    const toolsBad = run(["--check", "--doc", liveDoc]);
+    check(
+      "非 UTF-8 tools 文件：doc-check exit 2 点名该文件且无栈",
+      toolsBad.status === 2 &&
+        toolsBad.text.includes("tools/坏编码.mjs") &&
+        toolsBad.text.includes("读不到") &&
+        !/\n\s+at /.test(toolsBad.text),
+      `exit=${toolsBad.status} ${toolsBad.text.trim().slice(0, 240)}`,
+    );
+    const badDoc2 = join(dir, "再一份坏手册.md");
+    writeFileSync(badDoc2, bad);
+    const checkBadDoc = run(["--check", "--doc", badDoc2]);
+    check(
+      "文档坏编码：doc-check exit 2 话术且无栈",
+      checkBadDoc.status === 2 && checkBadDoc.text.includes("文档读不到") && !/\n\s+at /.test(checkBadDoc.text),
+      `exit=${checkBadDoc.status} ${checkBadDoc.text.trim().slice(0, 240)}`,
+    );
+    const writeBadDoc = run(["--doc", badDoc2]);
+    check(
+      "文档坏编码：写模式 exit 2 话术且无栈",
+      writeBadDoc.status === 2 && writeBadDoc.text.includes("文档读不到") && !/\n\s+at /.test(writeBadDoc.text),
+      `exit=${writeBadDoc.status} ${writeBadDoc.text.trim().slice(0, 240)}`,
+    );
+    // 读不到就不写：副本旁不许冒 .bak / file-map.json。
+    check(
+      "文档读不到时写模式不落任何文件",
+      !existsSync(`${badDoc2}.bak`) && !existsSync(join(dir, "file-map.json")),
+      readdirSync(dir).join("、"),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function testDocMapWarn() {
   // 地图是数据：漏项与多余都必须进状态行；加载**只读**（2026-11-25 起），写归 sync-docs CLI。
   const root = freshRoot("doc-map-warn");
@@ -998,11 +1156,19 @@ async function testDocPathConfig() {
       "<!-- auto:suites -->", "旧套件", "<!-- /auto:suites -->",
     ].join("\n");
     writeFileSync(join(base, "手册.md"), docText, "utf8");
+    // A7（2026-12-12）：空串不是「未设置」——显式配了空串必须报配置错误，而不是静默用默认。
     const emptyDoc = makeHarness(root, undefined, { docPath: "" });
     check(
-      "空串 docPath 按未配置处理（文档校验不静默关闭）",
-      emptyDoc.status().includes("文档校验"),
+      "空串 docPath 报配置错误（不是「未设置」）",
+      emptyDoc.status().includes("空串不是「未设置」") && !emptyDoc.status().includes("按未配置处理"),
       emptyDoc.status().slice(0, 240),
+    );
+    // 未配置（省略字段）→ 用默认、不报错（行为不变）。
+    const absentDoc = makeHarness(root, undefined, {});
+    check(
+      "省略 docPath → 用默认、不报配置错误",
+      !absentDoc.status().includes("docPath") && !absentDoc.status().includes("配置错误"),
+      absentDoc.status().slice(0, 240),
     );
     // 相对路径的基准是记忆系统根，不是进程 cwd：这个文件不在 cwd 下也读得到。
     writeFileSync(join(base, "相对手册.md"), docText, "utf8");
@@ -1011,6 +1177,13 @@ async function testDocPathConfig() {
       "相对 docPath 以记忆系统根为基准（不按 cwd）",
       relativeDoc.status().includes("文档校验"),
       relativeDoc.status().slice(0, 240),
+    );
+    // C21b（P0-2）：配置了 docPath 却指向不存在的文件——不能再落进 plan() 的 missing 分支静默关校验。
+    const missingDoc = makeHarness(root, undefined, { docPath: "不存在的-手册.md" });
+    check(
+      "docPath 指向不存在：状态行可见告警（不静默关校验）",
+      missingDoc.status().includes("docPath 指向的文件不存在"),
+      missingDoc.status().slice(0, 240),
     );
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -1472,7 +1645,7 @@ async function testPackCoverage() {
   check("包清单覆盖声明过的资源文件", absent.length === 0, absent.join("、"));
 }
 
-export const covers = ["*", "lib/guard-face.mjs", "lib/guard-path.mjs", "organs/guards.mjs", "lib/code-freshness.mjs", "lib/text-io.mjs", "lib/area-table.mjs", "lib/version-log.mjs", "lib/docs-backup.mjs", "lib/arch-projection.mjs", "lib/layers.mjs", "lib/limits.mjs", "lib/changelog.mjs", "lib/changelog-guard.mjs", "lib/dup-call-guard.mjs", "arch-report.mjs", "changelog.mjs"];
+export const covers = ["*", "lib/guard-face.mjs", "lib/guard-path.mjs", "organs/guards.mjs", "lib/code-freshness.mjs", "lib/text-io.mjs", "lib/area-table.mjs", "lib/version-log.mjs", "lib/docs-backup.mjs", "lib/layers.mjs", "lib/limits.mjs", "lib/changelog.mjs", "lib/changelog-guard.mjs", "lib/dup-call-guard.mjs", "lib/doc-sync.mjs", "code-overview.mjs", "organs/ledger.mjs", "sync-docs.mjs", "lib/policy-scan.mjs", "lib/backup.mjs", "lib/change-set.mjs", "domains/intake.mjs", "tools/cite.mjs", "wire/host-edge.mjs", "diary.mjs", "migrate.mjs", "lib/inject.mjs", "lib/node-tables.mjs", "index.js", "lib/mutation-guard.mjs"];
 
 // 工具面：lib/tool-face.mjs 与 tools/*.mjs 必须双向一致。
 // 这是"工具名"的静态断言：漏登记一行，工具的注册/文档/门名单会在三处各错一次（2026-11-30 之前）。
@@ -2406,49 +2579,682 @@ async function testSettleWiring() {
   }
 }
 
+
+export const blocks = [
+  {
+    name: "G-IsUnder",
+    asserts: [
+      "isUnder：子路径在内",
+      "isUnder：前缀相同的兄弟不在内",
+      "isUnder：根自身算在内",
+      "isUnder：空基准一律不在内",
+      "isUnder：大小写不敏感",
+      "isUnder：分隔符混写等价",
+    ],
+    run: async () => {
+      await prologue();
+      await testIsUnder();
+    },
+  },
+  {
+    name: "G-WriteGuardWorkspaceRoot",
+    asserts: [
+      "write 守卫：相对路径按宿主给的工作目录解析",
+      "write 守卫：相对读 → 绝对写在同一个基准下（M-5 同源）",
+      "write 守卫：工作区根惰性取（两次调用各按当时的服务值）",
+    ],
+    run: async () => {
+      await prologue();
+      await testWriteGuardWorkspaceRoot();
+    },
+  },
+  {
+    name: "G-DocsBackupPaths",
+    asserts: [
+      "docs-backup：plain 拼写判为文档",
+      "别的项目的 md 不是文档路径",
+      "docs-backup：\\\\\\\\?\\\\ 拼写同样判为文档",
+      "docs-backup：两个谓词对同一文件同答案",
+      "resolveTarget：无基准的相对路径返回 null",
+      "resolveTarget：给了基准才解析",
+    ],
+    run: async () => {
+      await prologue();
+      await testDocsBackupPaths();
+    },
+  },
+  {
+    name: "G-ChangelogBlankLines",
+    asserts: [
+      "变更记录插行不再净增空行",
+    ],
+    run: async () => {
+      await prologue();
+      await testChangelogBlankLines();
+    },
+  },
+  {
+    name: "G-SkipAccounting",
+    asserts: [
+      "跳过不增加通过数",
+    ],
+    run: async () => {
+      await prologue();
+      await testSkipAccounting();
+    },
+  },
+  {
+    name: "G-LocaleVersion",
+    asserts: [
+      "locale zh.json 的版本与 package.json 一致",
+      "locale en.json 的版本与 package.json 一致",
+    ],
+    run: async () => {
+      await prologue();
+      await testLocaleVersion();
+    },
+  },
+  {
+    name: "G-BackupCoverage",
+    asserts: [
+      "根目录代码文件都登记进备份列表",
+      "备份列表里没有已删掉的文件",
+      "插件根的状态点文件都登记在 immunity/state",
+    ],
+    run: async () => {
+      await prologue();
+      await testBackupCoverage();
+    },
+  },
+  {
+    name: "G-PackCoverage",
+    asserts: [
+      "包清单覆盖入口的 import 闭包",
+      "包清单覆盖声明过的资源文件",
+    ],
+    run: async () => {
+      await prologue();
+      await testPackCoverage();
+    },
+  },
+  {
+    name: "G-SingleImplementations",
+    asserts: [
+      "localStamp 只有一份实现",
+      "diary.mjs 使用共享 localStamp",
+      "lib/backup.mjs 使用共享 localStamp",
+      "套件名单只从 lib/suite-names.mjs 取",
+      "总预算别名只在 lib/inject-read.mjs 解析",
+      "守卫状态文件名不写字面量",
+      "LOADED_AT 在 apply 内取",
+    ],
+    run: async () => {
+      await prologue();
+      await testSingleImplementations();
+    },
+  },
+  {
+    name: "G-ToolFace",
+    asserts: [
+      "工具面清单名字唯一",
+      "工具面清单里的每条都有 tools/*.mjs 实现",
+      "tools/*.mjs 里每个工具都在工具面清单里",
+      "工具面：维护工具只在 maintenance 时进注册名单",
+    ],
+    run: async () => {
+      await prologue();
+      await testToolFace();
+    },
+  },
+  {
+    name: "G-GuardFace",
+    asserts: [
+      "守卫清单名字唯一",
+      "变异守卫排在召回门与 pwsh 守卫之后",
+      "守卫清单的文件都在盘上",
+      "盘上的守卫文件都进了清单",
+      "createGuards 按清单创建",
+      "byName 取得到 write-guard",
+      "守卫依赖缺失在构造期抛",
+      "集合与检查器都有生产读者",
+    ],
+    run: async () => {
+      await prologue();
+      await testGuardFace();
+    },
+  },
+  {
+    name: "G-GuardDepsProbe",
+    asserts: [
+      "守卫构造只读 needs（双向）",
+    ],
+    run: async () => {
+      await prologue();
+      await testGuardDepsProbe();
+    },
+  },
+  {
+    name: "G-GuardHostRootMatrix",
+    asserts: [
+      "宿主 cwd = 插件树：备份守卫仍按同一基准解析",
+    ],
+    run: async () => {
+      await prologue();
+      await testGuardHostRootMatrix();
+    },
+  },
+  {
+    name: "G-WorkspaceRootFailClosed",
+    asserts: [
+      "工作区根：服务缺失时状态行报原因",
+      "工作区根：不再出现「路径基准」",
+      "工作区根：不再打印推断出来的树",
+      "工作区根：守卫拒相对写（原因/修法/未执行 三要素）",
+      "工作区根：守卫拒相对 edit（三要素）",
+      "工作区根：服务在时状态行不报警",
+      "工作区根：get 为空时状态行报不可用（不退回 defaultDirectory）",
+    ],
+    run: async () => {
+      await prologue();
+      await testWorkspaceRootFailClosed();
+    },
+  },
+  {
+    name: "G-WorkspaceRootSessionDir",
+    asserts: [
+      "工作区根：相对 file_path 按会话目录（get）解析，不按 defaultDirectory",
+      "workspaceRootProvider 把 execution 传给 source",
+    ],
+    run: async () => {
+      await prologue();
+      await testWorkspaceRootSessionDir();
+    },
+  },
+  {
+    name: "G-ActiveClash",
+    asserts: [
+      "M-12 ledger 导出 activeClash",
+      "M-12 activeClash 排除区定义、只认 active",
+      "M-12 activeClash 找得到同键活记忆",
+    ],
+    run: async () => {
+      await prologue();
+      await testActiveClash();
+    },
+  },
+  {
+    name: "G-RestoreAfterAreaCreate",
+    asserts: [
+      "M-12 建区后同名记忆仍可还原（区定义不算冲突）",
+    ],
+    run: async () => {
+      await prologue();
+      await testRestoreAfterAreaCreate();
+    },
+  },
+  {
+    name: "G-DupCallGuard",
+    asserts: [
+      "dup-call：未声明的新调用先拒",
+      "dup-call：同内容 5 分钟内重发放行",
+      "dup-call：超窗后重新拒",
+      "dup-call：同文件不同内容要重新确认",
+      "dup-call：那段内容再发一次才放行",
+      "dup-call：已声明的文件直接放行",
+      "dup-call：插件树外不管",
+      "dup-call：旧内容已有同调用不拦",
+    ],
+    run: async () => {
+      await prologue();
+      await testDupCallGuard();
+    },
+  },
+  {
+    name: "G-NumberSources",
+    asserts: [
+      "限额不在入口写死",
+      "注入预算只在 limits 一份",
+      "限额与预算的值就是契约",
+    ],
+    run: async () => {
+      await prologue();
+      await testNumberSources();
+    },
+  },
+  {
+    name: "G-PathSources",
+    asserts: [
+      "patch 名只在 lib/paths.mjs",
+      "入口文件都在备份清单里",
+    ],
+    run: async () => {
+      await prologue();
+      await testPathSources();
+    },
+  },
+  {
+    name: "G-StatusSource",
+    asserts: [
+      "状态定义只在 lib/node-tables.mjs",
+      "状态表三态齐全",
+    ],
+    run: async () => {
+      await prologue();
+      await testStatusSource();
+    },
+  },
+  {
+    name: "G-PathForms",
+    asserts: [
+      "guard-args：pathArg 认 file_path 与 path",
+      "文档策略认绝对写法",
+      "文档策略认工作区相对写法",
+      "文档策略认大写写法",
+      "文档策略不误伤非文档",
+      "文档策略认 path 形态（与 file_path 同一读取面）",
+      "::$DATA 与文件本身同键（D-3）",
+      "变更记录守卫认工作区相对路径",
+      "文档备份认工作区相对路径",
+    ],
+    run: async () => {
+      await prologue();
+      await testPathForms();
+    },
+  },
+  {
+    name: "G-MigrateOrder",
+    asserts: [
+      "migrate 跑通",
+      "migrate：复活过的节点不被取代标记吃掉",
+      "migrate 同 key 场景跑通",
+      "migrate：status 恢复同 key 不会造出双 active",
+      "migrate：现场库拒绝 --apply",
+      "migrate：拒绝时点明已退役",
+      "migrate：拒绝时没写图",
+      "migrate dry-run：坏图 exit 1",
+      "migrate dry-run：点出不变量问题",
+      "migrate dry-run：不写文件",
+    ],
+    run: async () => {
+      await prologue();
+      await testMigrateOrder();
+    },
+  },
+  {
+    name: "G-ToolIsolation",
+    asserts: [
+      "tools/ 至少有一个域文件",
+      "工具域不持有索引（聚合）",
+    ],
+    run: async () => {
+      await prologue();
+      await testToolIsolation();
+    },
+  },
+  {
+    name: "G-arch-imports",
+    asserts: [
+      "工具不 import index（聚合）",
+      "工具 import index 的规则能抓住注入（合成）",
+      "index 不 import node:fs",
+      "index 不判断节点领域字段",
+      "器官 areas.mjs 不 import 其它器官",
+      "器官 diary-write.mjs 不 import 其它器官",
+      "器官 diary.mjs 不 import 其它器官",
+      "器官 grep-summary.mjs 不 import 其它器官",
+      "器官 guards.mjs 不 import 其它器官",
+      "器官 injection.mjs 不 import 其它器官",
+      "器官 ledger.mjs 不 import 其它器官",
+      "器官 load-state.mjs 不 import 其它器官",
+      "器官 reload-monitor.mjs 不 import 其它器官",
+      "器官 review-requests.mjs 不 import 其它器官",
+      "器官 turn-kind.mjs 不 import 其它器官",
+      "器官 usage.mjs 不 import 其它器官",
+      "器官只导出 create*（聚合）",
+      "域只导出 create*（聚合）",
+      "lib 不上行（聚合）",
+      "边界层不 import 器官或 index（聚合）",
+      "边界层守卫能认出坏 import",
+      "文件名不含禁用词",
+      "工具不 import 器官（聚合）",
+      "lib 无模块级可变状态（聚合）",
+      "import 环为 0（R5）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_G_arch_imports();
+    },
+  },
+  {
+    name: "G-backup-cover",
+    asserts: [
+      "备份覆盖全部代码文件（聚合）",
+      "快照批次 rename 后按名字落地（合成 backupsDir）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_G_backup_cover();
+    },
+  },
+  {
+    name: "G-arch-layers",
+    asserts: [
+      "gated 覆盖所有层目录",
+      "层 import 白名单矩阵：允许与拒绝各覆盖",
+      "每层的 import 都在白名单内",
+      "工厂名与文件同词干",
+      "工厂名规则能认出不同词干",
+      "层目录清单只有 layers.mjs 一份",
+      "模块名是 kebab-case",
+      "命名规则能认出驼峰",
+      "宿主对象只在 index/wire",
+      "宿主访问规则能认出越界",
+      "index 不持模块级可变状态",
+      "index 状态规则能认出 Map 与空数组/对象",
+      "架构引用的断言都存在",
+      "变更记录有主表结束标记",
+      "主表标记在附录之前",
+      "主表行都在标记之前",
+      "变更记录按日期不减",
+      "变更记录表格没粘行",
+      "变更记录日期都是真实日历日",
+      "变更记录粘行会被认出",
+      "变更记录正常行不误报",
+      "变更记录无附录时标记判据不误报",
+      "变更记录标记在附录之后仍判 false",
+      "重复版本（无空格形态）被拒",
+      "附录里的日期行先被 late 规则拒",
+      "变更记录拒非法日历日",
+      "变更记录插入拒非法日历日",
+      "变更记录拒绝新增日期行",
+      "变更记录改字放行",
+      "变更记录整篇覆写被拒",
+      "变更记录守卫不碰别的文档",
+      "各层目录都有文件（聚合）",
+      "空层或缺目录会被点出",
+    ],
+    run: async () => {
+      await prologue();
+      await block_G_arch_layers();
+    },
+  },
+  {
+    name: "G-CodeFreshness",
+    asserts: [
+      "代码比实例新时报未重载",
+      "未重载提示给出重载办法",
+      "未重载提示不点名旧入口",
+      "代码比实例旧时不报",
+      "能读到代码树的最新 mtime",
+      "实例新鲜：容差内的更新不算旧",
+      "实例新鲜：超过容差算旧",
+      "实例新鲜：loadedAt 缺失时保守算旧",
+      "版本不同但文件没变：不告警",
+      "版本不同且文件更新：告警并带上两个版本",
+      "版本相同且文件更新：普通告警",
+      "CLI 文件不算运行时",
+      "闭包外的新文件不报未重载",
+      "闭包内的文件新了会报未重载",
+      "版本日志：取最新带版本的行",
+      "版本日志：旧格式行不算版本",
+      "版本日志：旧格式行的日期不计入最新日期",
+      "变更记录新行不写开放项/决定（去 待办/评审）",
+      "文档改动前会留旧版",
+      "同一秒的两次改动各留一版",
+      "文档版本每文件保留 10 份",
+      "同秒多版按数字后缀保留最新的 10 个",
+      "非文档与新建不备份",
+      "别的项目的 md 不在保护范围",
+    ],
+    run: async () => {
+      await prologue();
+      await testCodeFreshness();
+    },
+  },
+  {
+    name: "G-DocSync",
+    asserts: [
+      "文档漂移时 sync-docs 报出漂移",
+      "现场手册与代码一致",
+    ],
+    run: async () => {
+      await prologue();
+      await testDocSync();
+    },
+  },
+  {
+    name: "G-DocSyncReadFaults",
+    asserts: [
+      "tools 文件读不到时 plan 不抛、折成 ok:false 并点名文件",
+      "文档读不到时 plan 不抛、折成 ok:false 点明文档",
+      "非 UTF-8 tools 文件：doc-check exit 2 点名该文件且无栈",
+      "文档坏编码：doc-check exit 2 话术且无栈",
+      "文档坏编码：写模式 exit 2 话术且无栈",
+      "文档读不到时写模式不落任何文件",
+    ],
+    run: async () => {
+      await prologue();
+      await testDocSyncReadFaults();
+    },
+  },
+  {
+    name: "G-DocMapWarn",
+    asserts: [
+      "加载只报漂移与地图缺口，不自动补全",
+      "加载不写文档",
+      "加载不补 file-map",
+      "autofillPlan 算出补全而不写盘",
+      "autofillPlan 会删掉已不存在的条目",
+      "坏 file-map：plan 不抛穿且报出文件名",
+      "坏 file-map：autofillPlan 不抛穿且报出文件名",
+      "工具名只认 defineTool 首参",
+      "版本标记丢失报缺自动区（不静默跳过）",
+      "dataRoot 决定区表数据根（不再从 docPath 推）",
+      "区表算不出时不静默（C-11）",
+      "sync-docs CLI 重写自动区",
+      "sync-docs 把副本的地图写在副本旁边",
+      "sync-docs 改副本不动现场文件地图",
+      "sync-docs 改副本不覆盖现场的手册 .bak",
+      "sync-docs 把副本的备份留在副本旁",
+      "显式 --file-map 生效",
+      "文件地图角色过期时 --check 报可刷新",
+    ],
+    run: async () => {
+      await prologue();
+      await testDocMapWarn();
+    },
+  },
+  {
+    name: "G-DocPathConfig",
+    asserts: [
+      "空串 docPath 报配置错误（不是「未设置」）",
+      "省略 docPath → 用默认、不报配置错误",
+      "相对 docPath 以记忆系统根为基准（不按 cwd）",
+      "docPath 指向不存在：状态行可见告警（不静默关校验）",
+    ],
+    run: async () => {
+      await prologue();
+      await testDocPathConfig();
+    },
+  },
+  {
+    name: "G-CodeOverviewCoverage",
+    asserts: [
+      "代码全览覆盖全部源文件",
+      "代码全览写出全览文件",
+      "全览仍完整",
+      "全览不含状态点文件",
+    ],
+    run: async () => {
+      await prologue();
+      await testCodeOverviewCoverage();
+    },
+  },
+  {
+    name: "G-CoversGap",
+    asserts: [
+      "源文件都有 suite 或豁免（covers-gap --strict）",
+    ],
+    run: async () => {
+      await prologue();
+      await testCoversGap();
+    },
+  },
+  {
+    name: "G-TextIoBoundary",
+    asserts: [
+      "node:fs 导入在白名单内",
+    ],
+    run: async () => {
+      await prologue();
+      await testTextIoBoundary();
+    },
+  },
+  {
+    name: "G-TextIoCodec",
+    asserts: [
+      "文本解码：合法 UTF-8 原样返回",
+      "文本解码：BOM 被剥掉",
+      "文本解码：GBK 字节被拒",
+      "文本解码：UTF-16 被点名（含无 BOM）",
+      "文本编码：孤立代理项被拒",
+      "appendText 追加 UTF-8",
+      "appendText 拒绝孤立代理项",
+    ],
+    run: async () => {
+      await prologue();
+      await testTextIoCodec();
+    },
+  },
+  {
+    name: "G-AreaTable",
+    asserts: [
+      "区表：recallable 由节点字段决定",
+      "区表：可召回区名归一后进表",
+      "区表：归档的 areaDef 不进表",
+      "区表：同名 active 定义被报出来",
+      "关键词并列时不自动定区",
+      "区域表：非数组 nodes 给明确错误",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaTable();
+    },
+  },
+  {
+    name: "G-DiaryStdin",
+    asserts: [
+      "diary add --body - 读 stdin（标题与正文都在）",
+    ],
+    run: async () => {
+      await prologue();
+      await testDiaryStdin();
+    },
+  },
+  {
+    name: "G-BackupSelftest",
+    asserts: [
+      "backup-selftest 全绿",
+    ],
+    run: async () => {
+      await prologue();
+      await testBackupSelftest();
+    },
+  },
+  {
+    name: "G-SnapshotCliRoot",
+    asserts: [
+      "快照 CLI 按 --root 拍树",
+      "快照 CLI 的 marker 落在 --root 下",
+      "快照 CLI 重复参数 exit 2，两处都不建（M-11）",
+      "快照 CLI 拼错参数 exit 2（M-11）",
+    ],
+    run: async () => {
+      await prologue();
+      await testSnapshotCliRoot();
+    },
+  },
+  {
+    name: "G-InjectionBudget",
+    asserts: [
+      "注入预算内且未截断",
+    ],
+    run: async () => {
+      await prologue();
+      await testInjectionBudget();
+    },
+  },
+  {
+    name: "G-InjectionReport",
+    asserts: [
+      "体检：每条源带实际读取的绝对路径",
+      "体检：畸形配置结构化报 configError 且非 0",
+    ],
+    run: async () => {
+      await prologue();
+      await testInjectionReport();
+    },
+  },
+  {
+    name: "G-MutationPreflight",
+    asserts: [
+      "批次缺变异表时判不了（exit 2）",
+      "缺变异表时说明原因，而不是静默全量",
+      "手跑全表必须显式 --all（无参数 exit 2）",
+      "变异锚点与判定器都还在（--check）",
+    ],
+    run: async () => {
+      await prologue();
+      await testMutationPreflight();
+    },
+  },
+  {
+    name: "G-ReloadGuardSettle",
+    asserts: [
+      "重载票：首回要求再确认",
+      "重载票：5 分钟内同键重发放行",
+      "重载票：成功后票被删（再发重新首拒）",
+      "重载票：删票后的第二次仍放行",
+      "重载票：失败用例首回要求确认",
+      "重载票：失败用例重发放行",
+      "重载票：失败不清票（退回 pending，重发直接放行）",
+      "重载票：正斜杠写法首回要求确认",
+      "重载票：反斜杠写法沿用同一张票（放行）",
+    ],
+    run: async () => {
+      await prologue();
+      await testReloadGuardSettle();
+    },
+  },
+  {
+    name: "G-SettleWiring",
+    asserts: [
+      "settle 接线：首次删除被警告",
+      "settle 接线：原样重发放行（票已 armed）",
+      "settle 接线：动作成功后同命令重新警告（票被删）",
+      "settle 接线：删票后的第二次仍放行（票真的删了，不是还挂在 armed）",
+      "settle 接线：失败用例首次被警告",
+      "settle 接线：失败用例重发放行（票已 armed）",
+      "settle 接线：失败不清票（退回 pending，窗口内重发直接放行）",
+      "settle 接线：手改 patch 首回要求确认",
+      "settle 接线：手改 patch 重发放行（票已 armed）",
+      "settle 接线：手改 patch 成功后票被删（再发重新要求确认）",
+      "settle 接线：手改 patch 删票后的第二次仍放行",
+      "settle 接线：手改 patch 失败不清票（退回 pending，重发不再要求确认）",
+      "settle 接线：手跑变异首回要求确认",
+      "settle 接线：手跑变异重发放行（票已 armed）",
+      "settle 接线：手跑变异成功后票被删（再发重新要求确认）",
+      "settle 接线：手跑变异删票后的第二次仍放行",
+      "settle 接线：手跑变异失败不清票（退回 pending，重发不再要求确认）",
+    ],
+    run: async () => {
+      await prologue();
+      await testSettleWiring();
+    },
+  },
+];
+
 export async function run() {
-  await runEach([
-    ["testIsUnder", testIsUnder],
-    ["testWriteGuardWorkspaceRoot", testWriteGuardWorkspaceRoot],
-    ["testDocsBackupPaths", testDocsBackupPaths],
-    ["testChangelogBlankLines", testChangelogBlankLines],
-    ["testSkipAccounting", testSkipAccounting],
-    ["testLocaleVersion", testLocaleVersion],
-    ["testBackupCoverage", testBackupCoverage],
-    ["testPackCoverage", testPackCoverage],
-    ["testSingleImplementations", testSingleImplementations],
-    ["testToolFace", testToolFace],
-    ["testGuardFace", testGuardFace],
-    ["testGuardDepsProbe", testGuardDepsProbe],
-    ["testGuardHostRootMatrix", testGuardHostRootMatrix],
-    ["testWorkspaceRootFailClosed", testWorkspaceRootFailClosed],
-    ["testWorkspaceRootSessionDir", testWorkspaceRootSessionDir],
-    ["testActiveClash", testActiveClash],
-    ["testRestoreAfterAreaCreate", testRestoreAfterAreaCreate],
-    ["testDupCallGuard", testDupCallGuard],
-    ["testNumberSources", testNumberSources],
-    ["testPathSources", testPathSources],
-    ["testStatusSource", testStatusSource],
-    ["testPathForms", testPathForms],
-    ["testMigrateOrder", testMigrateOrder],
-    ["testToolIsolation", testToolIsolation],
-    ["testArchitectureGuards", testArchitectureGuards],
-    ["testCodeFreshness", testCodeFreshness],
-    ["testDocSync", testDocSync],
-    ["testDocMapWarn", testDocMapWarn],
-    ["testDocPathConfig", testDocPathConfig],
-    ["testCodeOverviewCoverage", testCodeOverviewCoverage],
-    ["testCoversGap", testCoversGap],
-    ["testTextIoBoundary", testTextIoBoundary],
-    ["testTextIoCodec", testTextIoCodec],
-    ["testAreaTable", testAreaTable],
-    ["testDiaryStdin", testDiaryStdin],
-    ["testBackupSelftest", testBackupSelftest],
-    ["testSnapshotCliRoot", testSnapshotCliRoot],
-    ["testInjectionBudget", testInjectionBudget],
-    ["testInjectionReport", testInjectionReport],
-    ["testMutationPreflight", testMutationPreflight],
-    ["testReloadGuardSettle", testReloadGuardSettle],
-    ["testSettleWiring", testSettleWiring],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

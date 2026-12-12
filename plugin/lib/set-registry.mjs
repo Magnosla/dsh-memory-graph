@@ -9,7 +9,7 @@
 //   ② 每个名字里带 check/validate 的模块，必须要么被生产文件 import，要么自带 CLI（读 process.argv）。
 //
 // 零状态、零生成物、纯静态：跑一次几百毫秒，放在 guards 套件里。
-import { readdirSync, statSync } from "./fs-kernel.mjs";
+import { readdirSync } from "./fs-kernel.mjs";
 import { join, posix } from "node:path";
 import { readText } from "./text-io.mjs";
 import { RUNTIME_DIRS } from "./layers.mjs";

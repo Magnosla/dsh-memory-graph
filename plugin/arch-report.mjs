@@ -12,6 +12,16 @@ import { OUTPUTS } from "./lib/contracts.mjs";
 import { callersOf, importersOf } from "./lib/call-sites.mjs";
 import { GATED_DIRS } from "./lib/layers.mjs";
 import { posixPath } from "./lib/guard-path.mjs";
+import { enforceCli } from "./lib/cli-args.mjs";
+
+const ARCH_SPEC = {
+  flags: [
+    { name: "calls", type: "boolean" },
+    { name: "value", type: "string" },
+  ],
+  positionals: [{ name: "rest", rest: true }],
+};
+const ARCH_CLI = enforceCli(process.argv.slice(2), ARCH_SPEC);
 import { readText } from "./lib/text-io.mjs";
 
 const PLUGIN = dirname(fileURLToPath(import.meta.url));

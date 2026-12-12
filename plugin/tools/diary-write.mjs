@@ -5,7 +5,9 @@
 // 卡片默认只显示 "Diary"（不含 hook/body）；client.js 把它渲染为空，让它不出现在对话里。
 //
 // 契约：createDiaryWriteTool({ defineTool, ledger, diary, diaryWrite }) → 工具定义。
-// 依赖：无（不 import index）。
+// 依赖：lib/field-rules.mjs（字段形状闸，纯函数；不 import index）。
+import { assertOneLine } from "../lib/field-rules.mjs";
+
 export function createDiaryWriteTool({ defineTool, ledger, diary, diaryWrite }) {
   return defineTool({
     name: "diary_write",
@@ -28,7 +30,10 @@ export function createDiaryWriteTool({ defineTool, ledger, diary, diaryWrite }) 
         if (args.body !== undefined && typeof args.body !== "string") {
           throw new Error(`diary_write 的 body 必须是字符串；收到 ${JSON.stringify(args.body)}。`);
         }
+        // 2026-12-12（A13）：hook 是「一行」字段——换行/制表符/NUL 能在 list 里伪造一条记录，
+        // 写入端拒收；渲染面的 flat 只兜旧数据。判据走 lib/field-rules.mjs，不在这里再写正则。
         const hook = String(args.hook ?? "").trim();
+        assertOneLine(hook, "diary_write 的 hook");
         const body = String(args.body ?? "");
         if (hook.length === 0) throw new Error("diary_write 需要 hook（一句话）。");
         if (body.trim().length === 0) throw new Error("diary_write 需要 body（完整正文）。");

@@ -22,6 +22,7 @@ import { stableTreeHash } from "../lib/change-set.mjs";
 import { writeTextAtomic } from "../lib/atomic.mjs";
 import { readText } from "../lib/text-io.mjs";
 import { canarySha } from "../lib/state-read.mjs";
+import { blockFor } from "../lib/block-map.mjs";
 import { CANARIES } from "./verify/canaries.mjs";
 
 const SRC = dirname(fileURLToPath(import.meta.url)); // plugin/tests
@@ -93,9 +94,13 @@ const sinceDir = () => (sinceArg === undefined ? latestBatch(PLUGIN) : sinceArg.
 
 
 const MUTATIONS = [
-  {"name":"M1 取代不标旧版本","file":"organs/ledger.mjs","old":"        if (target !== undefined && target.status === \"active\") {\n          target.status = \"superseded\";\n          dropKeyPointer(target);\n        }","neu":"        if (target !== undefined) {\n          target.status = \"active\";\n        }","expect":"取代写在 write 里生效：旧版本 superseded"},
-  {"name":"M2 byKey 不跟取代走","file":"organs/ledger.mjs","old":"      nodes.set(node.id, node);\n      if (node.status === \"active\" && !isAreaNode(node)) {\n        const index = keyIndex(node.scope, node.key);\n        if (index !== \"\") {\n          const holder = nodes.get(byKey.get(index));\n          // 不变量：同一 key 只能有一个 active 节点。工具路径有 intake 前置查重，但 migrate / CLI\n          // 可以直接发 write——在器官这里拒绝，否则 byKey 静默指向后一条，旧条目变成「活着但没索引」。\n          // 例外：本节点显式 replaces 这个 holder 时放行——那是合法的替换声明（标记没生效时由测试抓，\n          // 不把「声明要取代」误判成重复写）。\n          if (holder !== undefined && holder.id !== node.id && holder.status === \"active\" && node.replaces !== holder.id) {\n            throw new Error(\n              `key 冲突：${index} 已有 active 节点 ${holder.id}；要替换它请走 supersedes，或先改掉另一条`,\n            );\n          }\n          byKey.set(index, node.id);\n        }\n      }\n      return op;","neu":"      nodes.set(node.id, node);\n      return op;","expect":"写入后立刻能按 key 查到（不靠重载）"},
-  {"name":"M3 broken 不归档","file":"organs/ledger.mjs","old":"      if (verdict !== \"held\") {\n        dropKeyPointer(node);\n        node.status = \"archived\";\n      }","neu":"      if (verdict === \"held\") {\n        dropKeyPointer(node);\n        node.status = \"archived\";\n      }","expect":"broken 的教训直接归档"},
+  {"name":"M690 删掉 throw 形状","file":"lib/decl-scan.mjs","old":"  { shape: \"throw\", re: /\\bthrow\\s+/g },","neu":"  // throw 形状被删","expect":"失败路径：模板字符串消息的 throw 被看见"},
+  {"name":"M691 绕过 sanitize 扫原文","file":"lib/decl-scan.mjs","old":"  const code = sanitize(source);","neu":"  const code = source;","expect":"失败路径：模板字符串文本不计"},
+  {"name":"M692 关掉 drifted 配对","file":"lib/decl-scan.mjs","old":"    for (let index = 0; index < pairs; index += 1) {","neu":"    for (let index = 0; index < 0; index += 1) {","expect":"失败路径：改一行 → 一条 drifted（旧/新 key）"},
+  {"name":"M693 不抛重复 key 错","file":"lib/decl-scan.mjs","old":"      assert(!Object.prototype.hasOwnProperty.call(merged, key), `登记 key 重复：${key}（${origin.get(key)} 与 ${source.file}）`);","neu":"      assert(true, `登记 key 重复：${key}（${origin.get(key)} 与 ${source.file}）`);","expect":"失败路径：同 key 写进两个来源 → 抛错"},
+  {"name":"M1 取代不标旧版本","file":"organs/ledger.mjs","old":"        if (target !== undefined && target.status === ACTIVE) {\n          target.status = SUPERSEDED;\n          dropKeyPointer(target);\n        }","neu":"        if (target !== undefined) {\n          target.status = ACTIVE;\n        }","expect":"取代写在 write 里生效：旧版本 superseded"},
+  {"name":"M2 byKey 不跟取代走","file":"organs/ledger.mjs","old":"      nodes.set(node.id, node);\n      if (node.status === ACTIVE && !isAreaNode(node)) {\n        const index = keyIndex(node.scope, node.key);\n        if (index !== \"\") {\n          const holder = nodes.get(byKey.get(index));\n          // 不变量：同一 key 只能有一个 active 节点。工具路径有 intake 前置查重，但 migrate / CLI\n          // 可以直接发 write——在器官这里拒绝，否则 byKey 静默指向后一条，旧条目变成「活着但没索引」。\n          // 例外：本节点显式 replaces 这个 holder 时放行——那是合法的替换声明（标记没生效时由测试抓，\n          // 不把「声明要取代」误判成重复写）。\n          if (holder !== undefined && holder.id !== node.id && holder.status === ACTIVE && node.replaces !== holder.id) {\n            throw new Error(\n              `key 冲突：${index} 已有 active 节点 ${holder.id}；要替换它请走 supersedes，或先改掉另一条`,\n            );\n          }\n          byKey.set(index, node.id);\n        }\n      }\n      return op;","neu":"      nodes.set(node.id, node);\n      return op;","expect":"写入后立刻能按 key 查到（不靠重载）"},
+  {"name":"M3 broken 不归档","file":"organs/ledger.mjs","old":"      if (verdict !== \"held\") {\n        dropKeyPointer(node);\n        node.status = ARCHIVED;\n      }","neu":"      if (verdict === \"held\") {\n        dropKeyPointer(node);\n        node.status = ARCHIVED;\n      }","expect":"broken 的教训直接归档"},
   {"name":"M4 计数不累加","file":"organs/ledger.mjs","old":"    node.stats[field] += 1;","neu":"    node.stats[field] += 0;","expect":"计数在内存里累加"},
   {"name":"M5 回合末不落盘","file":"organs/ledger.mjs","old":"    if (!countersDirty) return false;","neu":"    return false;","expect":"回合结束落一次盘"},
   {"name":"M506 相对路径不按工作区根解析","file":"lib/guard-path.mjs","old":"  if (workspaceRoot !== \"\") return resolve(workspaceRoot, value);","neu":"  if (false) return resolve(workspaceRoot, value);","expect":"文档策略认工作区相对写法"},
@@ -110,11 +115,11 @@ const MUTATIONS = [
   {"name":"M11 悬空边不计数","file":"lib/graph-check.mjs","old":"      if (!nodes.has(String(edge?.to ?? \"\"))) danglingEdges += 1;","neu":"      if (false) danglingEdges += 1;","expect":"悬空边进自检行"},
   {"name":"M12 悬空 replaces 不计数","file":"lib/graph-check.mjs","old":"    if (typeof node?.replaces === \"string\" && !nodes.has(node.replaces)) danglingReplaces += 1;","neu":"    if (false) danglingReplaces += 1;","expect":"悬空 replaces 进自检行"},
   {"name":"M13 同 key 重复写入不拒","file":"domains/intake.mjs","old":"    if (activeId !== undefined && supersedes !== activeId) {","neu":"    if (false) {","expect":"同 key 重复写入被拒"},
-  {"name":"M14 重复建边不幂等","file":"organs/ledger.mjs","old":"      if (at >= 0) {\n        const note = String(op.note ?? \"\");\n        if (note.length > 0 && !source.edges[at].note) source.edges[at].note = note;\n        return op;\n      }","neu":"      if (false) {\n        const note = String(op.note ?? \"\");\n        if (note.length > 0 && !source.edges[at].note) source.edges[at].note = note;\n        return op;\n      }","expect":"重复建边幂等、unlink 后清空"},
+  {"name":"M14 重复建边不幂等","file":"organs/ledger.mjs","old":"      if (isPlanKeep(plan.kind)) return op;","neu":"      if (false) return op;","expect":"重复建边幂等、unlink 后清空"},
   {"name":"M15 文档漂移不报","file":"lib/doc-sync.mjs","old":"      if (hit[0] !== body) drift.push(`auto:${name} 与代码不一致`);","neu":"      if (false) drift.push(`auto:${name} 与代码不一致`);","expect":"文档漂移时 sync-docs 报出漂移"},
   {"name":"M703 点名区时不报被挡命中","file":"domains/recall.mjs","old":"      if (hiddenMatches > 0) {","neu":"      if (false) {","expect":"点名区查不到时报告被挡命中"},
   {"name":"M19 取消 rel 门槛","file":"domains/recall.mjs","old":"if (rel < 0.15 && !isExactKey(doc.node)) continue;","neu":"if (false) continue;","expect":"低 rel 时返回 empty:true + 低于阈值 hint"},
-  {"name":"M21 移除区不归档独占块","file":"tools/area.mjs","old":"ops.push({ t: \"status\", id: String(node.id), status: \"archived\" });","neu":"ops.push({ t: \"status\", id: String(node.id), status: \"active\" });","expect":"随区归档的块确实变成 archived"},
+  {"name":"M21 移除区不归档独占块","file":"lib/area-table.mjs","old":"ops.push({ t: \"status\", id: String(member.id), status: ARCHIVED });","neu":"ops.push({ t: \"status\", id: String(member.id), status: ACTIVE });","expect":"随区归档的块确实变成 archived"},
   {"name":"M22 空 query 不再报错","file":"tools/search.mjs","old":"if (typeof args.query !== \"string\" || args.query.trim().length === 0) {","neu":"if (false) {","expect":"空 query 抛错（不再伪装成一次召回）"},
   {"name":"M23 cite 也计入工具步","file":"index.js","old":"if (sessionId.length > 0 && exec?.name !== \"memory_cite\") {","neu":"if (sessionId.length > 0) {","expect":"memory_cite 不计工具步"},
   {"name":"M24 最后一条 user 的过滤反了","file":"lib/host-text.mjs","old":"if (message?.role !== \"user\") continue;","neu":"if (message?.role !== \"assistant\") continue;","expect":"取最后一条 user"},
@@ -154,24 +159,23 @@ const MUTATIONS = [
   {"name":"M59 改映射表也按单套件","file":"lib/affected.mjs","old":"    suites: suiteNames.filter((name) => impacted.has(`tests/suites/${name}-selftest.mjs`)),","neu":"    suites: [],","expect":"共用 helper：两个套件都算受影响"},
   {"name":"M60 不可达测试文件不回全量","file":"lib/affected.mjs","old":"  if (changedTests.some((file) => !reachable.has(file))) return { full: true, suites: [] };","neu":"  if (false) return { full: true, suites: [] };","expect":"不可达的测试脚本回落全量"},
   {"name":"M61 文件地图补全计划为空","file":"lib/doc-sync.mjs","old":"    const filled = f.sources.filter((rel) => !Object.hasOwn(map, rel));","neu":"    const filled = [];","expect":"autofillPlan 算出补全而不写盘"},
-  {"name":"M62 状态行不报冒烟","file":"lib/status-text.mjs","old":"  const smokeNote = String(s.smoke ?? \"\").includes(\"失败\") ? `，${s.smoke}` : \"\";","neu":"  const smokeNote = \"\";","expect":"冒烟失败才出现"},
+  {"name":"M62 状态行不报冒烟","file":"lib/status-text.mjs","old":"  const smokeNote = s.smoke?.status === \"failed\" ? `，${flat(String(s.smoke.text ?? \"\"))}` : \"\";","neu":"  const smokeNote = \"\";","expect":"冒烟失败才出现"},
   {"name":"M128 健康项正常也出现","file":"lib/status-text.mjs","old":"  const healthLine = health === \"\" ? \"\" :","neu":"  const healthLine = ","expect":"空库健康：整行省略"},
-  {"name":"M129 新建边不查 note","file":"domains/relations.mjs","old":"        if (note.length === 0) {\n          rejected.push({ id: to, reason: \"新建边必须写 note","neu":"        if (false) {\n          rejected.push({ id: to, reason: \"新建边必须写 note","expect":"新建边缺 note 被拒"},
+  {"name":"M129 新建边不查 note","file":"lib/links.mjs","old":"  return value === PLAN_DROP;","neu":"  return false;","expect":"新建边缺 note 被拒"},
   {"name":"M63 守卫参数不解析字符串","file":"lib/guard-args.mjs","old":"      return JSON.parse(raw);","neu":"      return null;","expect":"守卫参数：字符串按 JSON 解析"},
   {"name":"M64 参数清单不校验","file":"lib/params-check.mjs","old":"    if (spec?.docOnly === true) continue;","neu":"    if (spec?.docOnly === true || true) continue;","expect":"params.json 缺名字会被点出来"},
   {"name":"M65 根 CLI 退回文档级","file":"lib/change-set.mjs","old":"    if (rule.level === \"C\") level = \"C\";","neu":"    if (false) level = \"C\";","expect":"根 CLI 按 C 级分级"},
   {"name":"M66 不拦 cordis.patch.yml","file":"lib/write-guard.mjs","old":"    if (base === PATCH_FILE && isProfilePatch(canonical)) {","neu":"    if (false) {","expect":"不写 cordis.patch.yml"},
   {"name":"M67 不拦 profile 的 package.json","file":"lib/write-guard.mjs","old":"    if (base === packageJsonName() && isProfilePath(canonical) && !insidePlugin(target)) {","neu":"    if (false) {","expect":"不写 profile 的 package.json"},
   {"name":"M68 网络导入检测失效","file":"lib/policy-scan.mjs","old":"      if (NET_MODULES.includes(mod)) offenders.push(`${rel} → ${mod}`);","neu":"      if (false) offenders.push(`${rel} → ${mod}`);","expect":"网络导入能被抓出来"},
-  {"name":"M69 根 CLI 也算重载","file":"lib/change-set.mjs","old":"  return file === entryName() || LOADED_DIRS.some((dir) => file.startsWith(dir));","neu":"  return true;","expect":"根 CLI 不需要重载"},
   {"name":"M70 client.js 不提示刷新","file":"lib/change-set.mjs","old":"  return file === clientName() || file === \"icon.svg\";","neu":"  return false;","expect":"client.js 需要刷新页面"},
   {"name":"M71 diffCount 恒为 0","file":"lib/change-set.mjs","old":"  return changed + removed;","neu":"  return 0;","expect":"diffCount 数差异"},
   {"name":"M72 非法 kind 不查","file":"lib/graph-check.mjs","old":"    if (node.kind !== undefined && !isNodeKind(node.kind) && !isAreaNode(node)) {","neu":"    if (false) {","expect":"非法 kind 会被点出来"},
   {"name":"M73 取代边不比对 replaces","file":"lib/graph-check.mjs","old":"        if (!legacy && node.replaces !== edge.to) {","neu":"        if (false) {","expect":"取代边与 replaces 不一致会被点出来"},
   {"name":"M74 取代边 revision 不查","file":"lib/graph-check.mjs","old":"        if (!REVISION_KINDS.includes(edge.kind)) {","neu":"        if (false) {","expect":"取代边的 revision 非法会被点出来"},
   {"name":"M75 原子写白名单失效","file":"lib/policy-scan.mjs","old":"    .filter((rel) => !allowed.has(rel));","neu":"    .filter(() => true);","expect":"原子写的消费者都在白名单里"},
-  {"name":"M76 空 key 不查","file":"lib/graph-check.mjs","old":"    if (!isText(node.key)) problems.push(`${at}（${node.id ?? \"?\"}）的 key 为空`);","neu":"    if (false) problems.push(`${at}（${node.id ?? \"?\"}）的 key 为空`);","expect":"空 key 会被点出来"},
-  {"name":"M77 血管 import 器官不查","file":"lib/policy-scan.mjs","old":"export function badWireImports(specs) {","neu":"export function badWireImports(specs) {\n  return [];","expect":"血管守卫能认出坏 import"},
+  {"name":"M76 空 key 不查","file":"lib/graph-check.mjs","old":"    if (!isText(node.key)) add(\"other\", `${at}（${node.id ?? \"?\"}）的 key 为空`);","neu":"    if (false) add(\"other\", `${at}（${node.id ?? \"?\"}）的 key 为空`);","expect":"空 key 会被点出来"},
+  {"name":"M77 边界层 import 器官不查","file":"lib/policy-scan.mjs","old":"export function badWireImports(specs) {","neu":"export function badWireImports(specs) {\n  return [];","expect":"边界层守卫能认出坏 import"},
   {"name":"M78 表差分漏掉新增","file":"lib/mutation-table.mjs","old":"    return old === undefined || JSON.stringify(old) !== JSON.stringify(m);","neu":"    return old !== undefined && JSON.stringify(old) !== JSON.stringify(m);","expect":"表差分：新增条目会被选中"},
   {"name":"M79 变异目标不查 tests","file":"lib/mutation-table.mjs","old":"export function invalidMutationTargets(mutations) {","neu":"export function invalidMutationTargets(mutations) {\n  return [];","expect":"变异目标不能是 tests/ 下的文件"},
   {"name":"M80 读过之后变没变都不看","file":"lib/write-guard.mjs","old":"    if (now.mtimeMs !== seen.mtimeMs || now.size !== seen.size) {","neu":"    if (true) {","expect":"读全文后覆写放行"},
@@ -190,7 +194,7 @@ const MUTATIONS = [
   {"name":"M92 把文本 IO 闸请回来","file":"lib/pwsh-guard.mjs","old":"    const command = shellCommandOf(execution);\n    if (command.trim() === \"\") return undefined;","neu":"    if (/\\bget-content\\b/i.test(shellCommandOf(execution))) return \"文本 IO 闸已退役，不许请回来\";\n    const command = shellCommandOf(execution);\n    if (command.trim() === \"\") return undefined;","expect":"pwsh 守卫：Get-Content x -Encoding utf8 放行"},
   {"name":"M94 同一棵树重复入库","file":"lib/backup.mjs","old":"  if (latest !== null && sameTree(fullHash(latest), current)) {","neu":"  if (false) {","expect":"backup-selftest 全绿"},
   {"name":"M95 selftest 失败不回显","file":"lib/gate-report.mjs","old":"          for (const name of names) log(`  ${name}`);","neu":"          void 0;","expect":"gate 红时控制台回显断言名"},
-  {"name":"M96 快照忘了改名","file":"lib/backup.mjs","old":"  renameSync(tmp, target);","neu":"  // renameSync(tmp, target);","expect":"backup-selftest 全绿"},
+  {"name":"M96 快照忘了改名","file":"lib/backup.mjs","old":"  renameSync(tmp, target);","neu":"  // renameSync(tmp, target);","expect":"快照批次 rename 后按名字落地（合成 backupsDir）"},
   {"name":"M97 临时目录算旧格式","file":"lib/backup.mjs","old":"    .filter((name) => !isBatchName(name) && !name.startsWith(TEMP_PREFIX))","neu":"    .filter((name) => !isBatchName(name))","expect":"backup-selftest 全绿"},
   {"name":"M98 0 条变异冒充全部命中","file":"lib/mutation-summary.mjs","old":"  return selected === 0","neu":"  return selected !== 0","expect":"0 条变异时摘要不冒充全部命中"},
   {"name":"M99 版本日志只认第一行","file":"lib/version-log.mjs","old":"    if (row?.version) latest = row.version.slice(1);","neu":"    if (row?.version && latest === null) latest = row.version.slice(1);","expect":"版本日志：取最新带版本的行"},
@@ -222,7 +226,7 @@ const MUTATIONS = [
   {"name":"M130 死开关不报","file":"lib/switch-check.mjs","old":"    if (!files?.has(spec?.file)) problems.push(`死开关 config:${name}（${spec?.file ?? \"缺 file\"} 里没有读者）`);","neu":"    if (false) problems.push(`死开关 config:${name}（${spec?.file ?? \"缺 file\"} 里没有读者）`);","expect":"登记项没有读者会报死开关"},
   {"name":"M131 包清单漏项不报","file":"lib/change-set.mjs","old":"      if (entry.endsWith(\"/\")) return rel.startsWith(entry);","neu":"      if (entry.endsWith(\"/\")) return false;","expect":"包清单覆盖入口的 import 闭包"},
   {"name":"M132 只改 files 也要重载","file":"lib/change-set.mjs","old":"  { name: \"package\", match: (rel) => rel === packageJsonName(), level: \"D\", reload: \"pkg\" },","neu":"  { name: \"package\", match: (rel) => rel === \"package.json\", level: \"D\", reload: \"always\" },","expect":"只改 files 的 package.json 不需要重载"},
-  {"name":"M137 同 key 双 active 放行","file":"organs/ledger.mjs","old":"          if (holder !== undefined && holder.id !== node.id && holder.status === \"active\") {\n            throw new Error(\n              `key 冲突：${index} 已有 active 节点 ${holder.id}；要恢复 ${node.id}，先把另一条改掉`,\n            );\n          }","neu":"          void 0;","expect":"同 key 已有 active 时恢复被拒"},
+  {"name":"M137 同 key 双 active 放行","file":"organs/ledger.mjs","old":"          if (holder !== undefined && holder.id !== node.id && holder.status === ACTIVE) {\n            throw new Error(\n              `key 冲突：${index} 已有 active 节点 ${holder.id}；要恢复 ${node.id}，先把另一条改掉`,\n            );\n          }","neu":"          void 0;","expect":"同 key 已有 active 时恢复被拒"},
   {"name":"M138 坏 key 也进索引","file":"lib/model.mjs","old":"  if (typeof key !== \"string\") return \"\";","neu":"  if (typeof key !== \"string\") return `${scope}\\u0000undefined`;","expect":"缺 key 的坏节点不占 byKey 槽"},
   {"name":"M139 图缺失时不拦写","file":"organs/ledger.mjs","old":"  function requireLoaded() {","neu":"  function requireLoaded() {\n    if (true) return;","expect":"图读不到时写入 fail-closed"},
   {"name":"M140 bump 立刻落盘","file":"organs/ledger.mjs","old":"    countersDirty = true;\n    return true;","neu":"    countersDirty = true;\n    persist();\n    return true;","expect":"bump 不落盘（文件里还是 0）"},
@@ -241,17 +245,17 @@ const MUTATIONS = [
   {"name":"M150 申报不记引用","file":"organs/usage.mjs","old":"        if (ledger.bump(id, \"cite\")) counted.add(id);","neu":"        void 0;","expect":"cite 在回合末记进节点（3 次）"},
   {"name":"M151 使用信号不参与打分","file":"lib/scoring.mjs","old":"  const credit = cites + 0.3 * touches - Math.floor(misses / 3);","neu":"  const credit = 0;","expect":"被引用的排第一"},
   {"name":"M152 连到死纤维也接","file":"domains/relations.mjs","old":"        if (targetProblem !== null) {","neu":"        if (false) {","expect":"连到已归档的块被跳过"},
-  {"name":"M153 被取代的也能还原","file":"tools/area.mjs","old":"        if (node.status !== \"archived\") {","neu":"        if (false) {","expect":"被取代的不能还原"},
+  {"name":"M153 被取代的也能还原","file":"tools/area.mjs","old":"        if (node.status !== ARCHIVED) {","neu":"        if (false) {","expect":"被取代的不能还原"},
   {"name":"M154 未知关系类型放行","file":"domains/relations.mjs","old":"      if (!isManualLinkType(type)) {\n        throw new Error(\n          `未知的关系类型：${type || \"(空)\"}。可用：${linkTypes().join(\" | \")}（supersedes 由 memory_write 自动产生，不手工连）。`,\n        );\n      }","neu":"      if (!isManualLinkType(type)) {\n      }","expect":"未知关系类型被拒"},
-  {"name":"M156 层白名单失效","file":"lib/layers.mjs","old":"export function allowedImport(fromLayer, toLayer) {","neu":"export function allowedImport(fromLayer, toLayer) {\n  if (true) return false;","expect":"每层的 import 都在白名单内"},
-  {"name":"M158 移除区不归档残留块","file":"tools/area.mjs","old":"            if (node.status === \"active\") {","neu":"            if (false) {","expect":"移除区：残留块随区归档"},
-  {"name":"M159 多区块也被归档","file":"tools/area.mjs","old":"            if (remaining.length > 0) {","neu":"            if (false) {","expect":"还属于别的区的块只被摘区、不归档"},
+  {"name":"M156 层白名单失效","file":"lib/layers.mjs","old":"export function allowedImport(fromLayer, toLayer) {","neu":"export function allowedImport(fromLayer, toLayer) {\n  if (true) return false;","expect":"层 import 白名单矩阵：允许与拒绝各覆盖"},
+  {"name":"M158 移除区不归档残留块","file":"lib/area-table.mjs","old":"    if (member.status === ACTIVE) {","neu":"    if (false) {","expect":"移除区：残留块随区归档"},
+  {"name":"M159 多区块也被归档","file":"lib/area-table.mjs","old":"    if (remaining.length > 0) {","neu":"    if (false) {","expect":"还属于别的区的块只被摘区、不归档"},
   {"name":"M161 还原不看同 key 冲突","file":"tools/area.mjs","old":"        if (clash !== undefined) {","neu":"        if (false) {","expect":"同 key 有 active 块时还原仍被拒"},
   {"name":"M162 已移除的区也能写","file":"organs/areas.mjs","old":"      if (bad.length > 0) {","neu":"      if (false) {","expect":"移除的区不能再写进去"},
   {"name":"M164 读后变了也放行","file":"lib/write-guard.mjs","old":"    if (now.mtimeMs !== seen.mtimeMs || now.size !== seen.size) {","neu":"    if (false) {","expect":"读过后文件变了仍拒"},
   {"name":"M165 不可召回区也算可召回","file":"lib/area-table.mjs","old":"    if (def.recallable) recallableIds.push(name);","neu":"    if (true) recallableIds.push(name);","expect":"改不可召回后不再默认可见"},
   {"name":"M166 悬空区的块被藏起来","file":"domains/recall.mjs","old":"      const list = areas.of(node).filter((id) => table.byId.has(id));","neu":"      const list = areas.of(node);","expect":"悬空区的块不会隐身"},
-  {"name":"M169 被取代的仍参与召回","file":"domains/recall.mjs","old":"      (node) => node.status !== \"archived\" && node.status !== \"superseded\" && node.kind !== \"area\",","neu":"      (node) => node.status !== \"archived\" && node.kind !== \"area\",","expect":"被取代的不再参与召回"},
+  {"name":"M169 被取代的仍参与召回","file":"domains/recall.mjs","old":"      (node) => node.status !== ARCHIVED && node.status !== SUPERSEDED && !isAreaNode(node),","neu":"      (node) => node.status !== ARCHIVED && !isAreaNode(node),","expect":"被取代的不再参与召回"},
   {"name":"M170 recallable 传错不校验","file":"tools/area.mjs","old":"        if (args.recallable !== undefined && typeof args.recallable !== \"boolean\") {","neu":"        if (false) {","expect":"recallable 传错给明确错误"},
   {"name":"M171 关键词分拣失效","file":"organs/areas.mjs","old":"        if (hay.includes(kw.toLowerCase())) hits += 1;","neu":"        if (false) hits += 1;","expect":"省略 area 时按关键词分拣"},
   {"name":"M172 scope 项目名不成区","file":"organs/areas.mjs","old":"    if (projectDef?.recallable === true) return { areas: [project], tie: [] };","neu":"    if (false) return { areas: [], tie: [] };","expect":"scope 的项目名自动变成区（可召回区）"},
@@ -260,18 +264,17 @@ const MUTATIONS = [
   {"name":"M706 空白区名照落盘","file":"lib/area-table.mjs","old":"  if (name === \"\") throw new Error(`${where}不能为空。`);","neu":"  if (false) throw new Error(`${where}不能为空。`);","expect":"补区拒空白区名"},
   {"name":"M707 载入期 scope 不 trim","file":"lib/model.mjs","old":"  const rawScope = typeof node.scope === \"string\" ? node.scope.trim() : \"\";","neu":"  const rawScope = typeof node.scope === \"string\" ? node.scope : \"\";","expect":"载入期 scope 被 trim"},
   {"name":"M708 key 控制字符照收","file":"lib/model.mjs","old":"  if (KEY_CONTROL_RE.test(raw)) {","neu":"  if (false) {","expect":"key 含控制字符被拒"},
-  {"name":"M173 缺 action 时不报错","file":"tools/area.mjs","old":"        if (action !== \"create\" && action !== \"update\" && action !== \"remove\") {","neu":"        if (false) {","expect":"缺 action 时报错，不默认建区"},
+  {"name":"M173 缺 action 时不报错","file":"tools/area.mjs","old":"        if (!isAreaAction(action)) {","neu":"        if (false) {","expect":"缺 action 时报错，不默认建区"},
   {"name":"M709 放行即清票","file":"lib/retry-gate.mjs","old":"  return { allow: true, record: { at: prev.at, phase: \"armed\" } };","neu":"  return { allow: true, record: undefined };","expect":"结算前连发两次仍不放"},
   {"name":"M710 票键忽略内容","file":"lib/dup-call-guard.mjs","old":"const ticketOf = (rel, text) => `${rel}\\u0000${text}`;","neu":"const ticketOf = (rel) => `${rel}`;","expect":"dup-call：同文件不同内容要重新确认"},
   {"name":"M174 近名区不拦","file":"tools/area.mjs","old":"        if (near.length > 0 && args.force !== true) {","neu":"        if (false) {","expect":"近名区被拦下"},
   {"name":"M176 write 的 area 不校验","file":"tools/write.mjs","old":"          args.area !== undefined &&\n          (!Array.isArray(args.area) || args.area.some((id) => typeof id !== \"string\"))","neu":"          false","expect":"write 的 area 传字符串给明确错误"},
   {"name":"M177 search 的 area 不校验","file":"tools/search.mjs","old":"          args.area !== undefined &&\n          (!Array.isArray(args.area) || args.area.some((id) => typeof id !== \"string\"))","neu":"          false","expect":"search 的 area 传字符串给明确错误"},
   {"name":"M178 空数组退回分拣","file":"organs/areas.mjs","old":"    if (Array.isArray(area)) {","neu":"    if (Array.isArray(area) && area.length > 0) {","expect":"显式 area:[] 表示不分区（不退回关键词分拣）"},
-  {"name":"M179 补区不校验未知区","file":"tools/area.mjs","old":"        const bad = wanted.filter((x) => !table.byId.has(x));","neu":"        const bad = [];","expect":"补区也拒绝未知的区"},
   {"name":"M180 create 错成不可召回","file":"tools/area.mjs","old":"        const recallable = args.recallable === true;","neu":"        const recallable = false;","expect":"可以建 recallable 区"},
   {"name":"M181 恢复不回索引","file":"organs/ledger.mjs","old":"          byKey.set(index, node.id);\n        }\n      }\n      return op;\n    }\n    if (op.t === \"area\") {","neu":"        }\n      }\n      return op;\n    }\n    if (op.t === \"area\") {","expect":"还原后同 key 再写被拒（byKey 跟着 status 走）"},
   {"name":"M182 broken 归档不警告","file":"tools/area.mjs","old":"        if (node.kind === \"lesson\" && brokenTest) {","neu":"        if (false) {","expect":"test broken 归档的 lesson 才说被推翻"},
-  {"name":"M183 归档不摘区","file":"tools/area.mjs","old":"              ops.push({ t: \"area\", id: String(node.id), area: [] });\n              archived.push(String(node.id));","neu":"              archived.push(String(node.id));","expect":"随区归档的块同时摘区（restore 后不会悬空）"},
+  {"name":"M183 归档不摘区","file":"lib/area-table.mjs","old":"      ops.push({ t: \"area\", id: String(member.id), area: [] });\n      archived.push(String(member.id));","neu":"      archived.push(String(member.id));","expect":"随区归档的块同时摘区（restore 后不会悬空）"},
   {"name":"M184 区定义节点不进投影","file":"lib/area-table.mjs","old":"  for (const node of list) {","neu":"  for (const node of []) {","expect":"区表：夹具的 areaDef 节点进投影"},
   {"name":"M185 失败态缓存不重算","file":"organs/areas.mjs","old":"    if (ledger.loaded) cache = { at: now(), value };","neu":"    cache = { at: now(), value };","expect":"图恢复后区表立即重算（失败态不缓存）"},
   {"name":"M186 retitle 不改 key","file":"organs/ledger.mjs","old":"      dropKeyPointer(node);\n      node.key = key;","neu":"      dropKeyPointer(node);\n      void key;","expect":"retitle 改 key"},
@@ -281,7 +284,7 @@ const MUTATIONS = [
   {"name":"M191 读不到仍给 undefined","file":"tools/read.mjs","old":"          node: bodyHidden ? { ...node, body: \"\" } : node ?? null,","neu":"          node: bodyHidden ? { ...node, body: \"\" } : node,","expect":"读不存在的 id 返回 null（不是 undefined）"},
   {"name":"M192 缺 kind 放行","file":"domains/intake.mjs","old":"    if (!isNodeKind(args.kind)) {","neu":"    if (false) {","expect":"缺 kind 抛错（fail-closed）"},
   {"name":"M193 limit NaN 放开上限","file":"tools/search.mjs","old":"        if (!Number.isInteger(requested) || requested < 1) {","neu":"        if (false) {","expect":"limit 非数字给明确错误"},
-  {"name":"M194 空 scope 不过滤","file":"domains/recall.mjs","old":"    const scopeKey = scopeKeyOf(scope, {","neu":"    const scopeKey = scope === \"\" ? \"\" : scopeKeyOf(scope, {","expect":"空 scope 当作省略（域层）"},
+  {"name":"M194 空 scope 不过滤（工具层）","file":"tools/search.mjs","old":"        if (typeof args.scope === \"string\" && args.scope.trim().length === 0) {","neu":"        if (typeof args.scope === \"string\" && args.scope.trim().length === 0 && false) {","expect":"空 scope 被拒（工具层不再折成省略）"},
   {"name":"M195 scope 非字符串不报错","file":"tools/search.mjs","old":"        if (args.scope !== undefined && typeof args.scope !== \"string\") {","neu":"        if (false) {","expect":"scope 传非字符串给明确错误"},
   {"name":"M196 tags 非数组不报错","file":"tools/write.mjs","old":"          args.tags !== undefined &&\n          (!Array.isArray(args.tags) || args.tags.some((tag) => typeof tag !== \"string\"))","neu":"          false","expect":"tags 传字符串给明确错误，不崩"},
   {"name":"M197 terms 非数组不报错","file":"tools/search.mjs","old":"          args.terms !== undefined &&\n          (!Array.isArray(args.terms) || args.terms.some((x) => typeof x !== \"string\"))","neu":"          false","expect":"terms 传非数组给明确错误"},
@@ -292,7 +295,7 @@ const MUTATIONS = [
   {"name":"M203 坏 tags 不归一","file":"lib/model.mjs","old":"  node.tags = Array.isArray(node.tags)\n    ? node.tags.map((tag) => String(tag))\n    : typeof node.tags === \"string\" && node.tags.trim().length > 0\n      ? [node.tags.trim()]\n      : [];","neu":"  node.tags = node.tags;","expect":"坏 tags 读取归一化"},
   {"name":"M204 丢了写不提示","file":"organs/ledger.mjs","old":"    if (recoveredFromBak) {","neu":"    if (false) {","expect":"恢复后自检行说明丢了最后一次写"},
   {"name":"M205 主文件不修好","file":"organs/ledger.mjs","old":"          writeTextAtomicChecked(graphPath, serializeGraph(snapshot()), readSha, { backup: false });","neu":"          void 0;","expect":"恢复后主文件已修好（下一次写不会备份坏文件）"},
-  {"name":"M206 非法 status 不收留","file":"organs/ledger.mjs","old":"        node.status = \"active\";","neu":"        void 0;","expect":"非法 status 被按 active 收留"},
+  {"name":"M206 非法 status 不收留","file":"organs/ledger.mjs","old":"        node.status = ACTIVE;","neu":"        void 0;","expect":"非法 status 被按 active 收留"},
   {"name":"M207 结构写不通知","file":"organs/ledger.mjs","old":"      for (const op of ops) notify(op);","neu":"      void ops;","expect":"结构写成功后同步通知一次"},
   {"name":"M209 批量跳过 status 操作","file":"organs/ledger.mjs","old":"      for (const op of ops) applyOperation(op);","neu":"      for (const op of ops.filter((x) => x.t !== \"status\")) applyOperation(op);","expect":"批量变更一次生效"},
   {"name":"M210 批量不落盘","file":"organs/ledger.mjs","old":"      writeGraphChecked();","neu":"      void 0;","expect":"批量变更一次落盘"},
@@ -308,19 +311,19 @@ const MUTATIONS = [
   {"name":"M270 额度外的被挡命中也报","file":"domains/recall.mjs","old":"    const hiddenMatched = board.filter((item) => !visible(item.node));","neu":"    const hiddenMatched = scored.filter((item) => !visible(item.node));","expect":"被挡命中在结果额度外时不报"},
   {"name":"M271 榜上不取被挡命中","file":"domains/recall.mjs","old":"    const board = scored.slice(0, limit);","neu":"    const board = scored.slice(0, 0);","expect":"被挡命中在额度内时照报"},
   {"name":"M272 旧表在读也报缺表","file":"lib/mutation-table.mjs","old":"  if (typeof tableText === \"string\") return { required: true, tableText };","neu":"  if (false) return { required: true, tableText };","expect":"缺表判定：旧表在读 → 返回表文本"},
-  {"name":"M273 harness 扫描反了","file":"lib/affected.mjs","old":"    .filter((item) => !String(item?.text ?? \"\").includes('\"../harness.mjs\"'))","neu":"    .filter((item) => String(item?.text ?? \"\").includes('\"../harness.mjs\"'))","expect":"每个套件都 import harness（改 harness 会选中全表）"},
+  {"name":"M273 harness 扫描反了","file":"lib/affected.mjs","old":"    .filter((item) => !String(item?.text ?? \"\").includes('\"../harness.mjs\"'))","neu":"    .filter((item) => String(item?.text ?? \"\").includes('\"../harness.mjs\"'))","expect":"每个套件都 import harness：合成样本缺一条会被点出"},
   {"name":"M274 归属表把 suite-list 当闭包","file":"lib/test-owners.mjs","old":"  [\"tests/suite-list.mjs\", \"full\"],","neu":"  [\"tests/suite-list.mjs\", [\"guards\"]],","expect":"改 suite-list（映射表）按全量"},
   {"name":"M275 没改表也要求差分","file":"lib/mutation-table.mjs","old":"  if (!touched || since === null || since === undefined) return { required: false };","neu":"  if (since === null || since === undefined) return { required: false };","expect":"缺表判定：没改表不要求差分"},
   {"name":"M276 缺表不报错","file":"lib/mutation-table.mjs","old":"    fatal: `!! 批次里没有 tests/mutate-check.mjs，无法做表差分：${since}`,","neu":"    fatal: undefined,","expect":"缺表判定：改表但旧表读不到 → 报错退出"},
   {"name":"M277 备份漏一整层","file":"lib/backup.mjs","old":"      if (entry.isDirectory()) walk(full, rel);","neu":"      if (entry.isDirectory()) { if (entry.name !== \"tools\") walk(full, rel); continue; }","expect":"备份覆盖全部代码文件（聚合）"},
   {"name":"M280 器官导出非 create","file":"organs/ledger.mjs","old":"export function createLedger({ graphPath, now = () => new Date().toISOString(), isAlive = pidAlive }) {","neu":"export const OOPS = 1;\nexport function createLedger({ graphPath, now = () => new Date().toISOString(), isAlive = pidAlive }) {","expect":"器官只导出 create*（聚合）"},
   {"name":"M281 域导出非 create","file":"domains/intake.mjs","old":"export function createIntake({ ledger, areas, now = () => new Date().toISOString() }) {","neu":"export const OOPS = 1;\nexport function createIntake({ ledger, areas, now = () => new Date().toISOString() }) {","expect":"域只导出 create*（聚合）"},
-  {"name":"M503 注释里挂着不存在的方法","file":"domains/intake.mjs","old":"// 依赖：ledger 的 byKeyOf/live/append、areas 的 classify、lib/model 的 normKey。","neu":"// 依赖：ledger 的 byKeyOf/live/append/archived、areas 的 classify、lib/model 的 normKey。","expect":"头注释依赖的器官方法都在实际接口上"},
+  {"name":"M833 头注释依赖解析失效","file":"lib/policy-scan.mjs","old":"    if (names.length > 0) claims.push({ target: parsed[1], names });","neu":"    if (false) claims.push({ target: parsed[1], names });","expect":"头注释依赖：合成注释能解析出目标与方法"},
   {"name":"M504 注释点名已删的 lib 文件","file":"domains/intake.mjs","old":"// 依赖：ledger 的 byKeyOf/live/append、areas 的 classify、lib/model 的 normKey。","neu":"// 依赖：ledger 的 byKeyOf/live/append、areas 的 classify、lib/replay 的 normKey。","expect":"头注释点名的 lib 文件存在且含该符号"},
   {"name":"M282 工具持有索引","file":"tools/cite.mjs","old":"// 引用申报：memory_cite。","neu":"const nodes = 1;\n// 引用申报：memory_cite。","expect":"工具域不持有索引（聚合）"},
-  {"name":"M283 工具 import index","file":"tools/cite.mjs","old":"// 引用申报：memory_cite。","neu":"import { apply } from \"../index.js\";\n// 引用申报：memory_cite。","expect":"工具不 import index（聚合）"},
+  {"name":"M832 工具 import index 的规则失效","file":"lib/policy-scan.mjs","old":"  return badImports;","neu":"  return [];","expect":"工具 import index 的规则能抓住注入（合成）"},
   {"name":"M284 工具 import 器官","file":"tools/cite.mjs","old":"// 引用申报：memory_cite。","neu":"import { createLedger } from \"../organs/ledger.mjs\";\n// 引用申报：memory_cite。","expect":"工具不 import 器官（聚合）"},
-  {"name":"M285 血管 import 器官","file":"wire/host-edge.mjs","old":"//   projectionWired 会说真话（状态行据此报一句）。","neu":"import { createLedger } from \"../organs/ledger.mjs\";\n//   projectionWired 会说真话（状态行据此报一句）。","expect":"血管不 import 器官或 index（聚合）"},
+  {"name":"M285 边界层 import 器官","file":"wire/host-edge.mjs","old":"//   projectionWired 会说真话（状态行据此报一句）。","neu":"import { createLedger } from \"../organs/ledger.mjs\";\n//   projectionWired 会说真话（状态行据此报一句）。","expect":"边界层不 import 器官或 index（聚合）"},
   {"name":"M287 套件断言被误剔出覆盖","file":"lib/mutation-summary.mjs","old":"    if (known.has(name)) covered.push(name);\n    else stray.push(name);","neu":"    stray.push(name);","expect":"覆盖只收套件断言"},
   {"name":"M288 粘行检查认不出「|：」","file":"lib/changelog.mjs","old":"    if (/\\|[:：]/.test(line)) bad.push(","neu":"    if (/\\|%%/.test(line)) bad.push(","expect":"变更记录粘行会被认出"},
   {"name":"M289 正常行被误报成粘行","file":"lib/changelog.mjs","old":"    if (/\\|[:：]/.test(line)) bad.push(","neu":"    if (/\\|/.test(line)) bad.push(","expect":"变更记录正常行不误报"},
@@ -332,14 +335,14 @@ const MUTATIONS = [
   {"name":"M312 回合类型不落盘","file":"organs/turn-kind.mjs","old":"      appendText(logPath, `${JSON.stringify(record)}\\n`);","neu":"      void record;","expect":"turnkind：日志落盘"},
   {"name":"M313 验证型不优先","file":"lib/turn-kind.mjs","old":"  candidates.sort((a, b) => rank(a.kind.id) - rank(b.kind.id) || b.hits.length - a.hits.length);","neu":"  candidates.sort((a, b) => rank(b.kind.id) - rank(a.kind.id) || b.hits.length - a.hits.length);","expect":"分类：审查优先于产出"},
   {"name":"M314 失败命令也算确认","file":"lib/confirm.mjs","old":"    const ok = String(event?.data?.kind ?? \"\") === \"success\" && KIND_LABELS[kind] !== undefined;","neu":"    const ok = true;","expect":"命令折叠：失败不落确认"},
-  {"name":"M315 缺文件不说缺","file":"lib/inject.mjs","old":"  return `【${label}缺失】读不到 ${shown}${detail ? `（${detail}）` : \"\"}。规则不在上下文里，涉及边界时先停下确认。`;","neu":"  return \"\";","expect":"协议缺失有提示"},
+  {"name":"M315 缺文件不说缺","file":"lib/inject.mjs","old":"  return `【${flat(label)}缺失】读不到 ${shown}${flat(detail ? `（${detail}）` : \"\")}。规则不在上下文里，涉及边界时先停下确认。`;","neu":"  return \"\";","expect":"协议缺失有提示"},
   {"name":"M316 未知数据文件不回落","file":"lib/affected.mjs","old":"  if (dataOnly.length > 0) return { full: true, suites: [] };","neu":"  if (false) return { full: true, suites: [] };","expect":"未知数据文件回落全量"},
   {"name":"M317 映射表也当夹具","file":"lib/affected.mjs","old":"  const IGNORED_DATA = new Set([\"tests/assertion-map.json\"]);","neu":"  const IGNORED_DATA = new Set();","expect":"映射表本身不算数据夹具"},
   {"name":"M295 建边不记 linked","file":"domains/relations.mjs","old":"        linked.push(to);","neu":"        void to;","expect":"建边成功"},
   {"name":"M296 扇出只连第一条","file":"domains/relations.mjs","old":"      for (const to of [...new Set(list)]) {","neu":"      for (const to of [...new Set(list)].slice(0, 1)) {","expect":"一次扇出多条"},
   {"name":"M297 不存在的 id 当活节点","file":"domains/relations.mjs","old":"        const target = to.length === 0 ? undefined : ledger.get(to);","neu":"        const target = to.length === 0 ? undefined : (ledger.get(to) ?? { status: \"active\" });","expect":"指向不存在的 id 被跳过"},
   {"name":"M300 同 key 取代也报重复","file":"domains/intake.mjs","old":"    if (activeId !== undefined && supersedes !== activeId) {","neu":"    if (activeId !== undefined) {","expect":"supersedes 写入成功"},
-  {"name":"M301 重复写当成功","file":"domains/intake.mjs","old":"        status: \"duplicate\",","neu":"        status: \"created\",","expect":"不能反复替换已被取代的旧版本"},
+  {"name":"M301 重复返回指错的现存版本","file":"domains/intake.mjs","old":"          id: activeId,","neu":"          id: activeId + \"-x\",","expect":"不能反复替换已被取代的旧版本"},
   {"name":"M304 好行被过滤掉","file":"lib/diary-write.mjs","old":"  return { rows, bad };","neu":"  return { rows: rows.filter((row) => row.id !== \"d-good\"), bad };","expect":"插件读：好行照常留下"},
   {"name":"M305 原子写不存 .bak","file":"lib/atomic.mjs","old":"  if (backup && existsSync(path)) {","neu":"  if (false) {","expect":"原子写：旧内容进 .bak"},
   {"name":"M306 正文不写进条目","file":"organs/diary-write.mjs","old":"  const content = `时间：${ts}\\n一句话：${cleanHook}\\n\\n${text.length > 0 ? `${text}\\n` : \"\"}`;","neu":"  const content = `时间：${ts}\\n一句话：${cleanHook}\\n\\n`;","expect":"日记正文一次写全"},
@@ -351,18 +354,17 @@ const MUTATIONS = [
   {"name":"M223 读不到最新 mtime","file":"lib/code-freshness.mjs","old":"    return stat.isFile() ? stat.mtimeMs : 0;","neu":"    return 0;","expect":"能读到代码树的最新 mtime"},
   {"name":"M225 append 覆盖写","file":"lib/text-io.mjs","old":"  appendFileSync(path, encodeUtf8(text, path), \"utf8\");","neu":"  writeFileSync(path, encodeUtf8(text, path), \"utf8\");","expect":"appendText 追加 UTF-8"},
   {"name":"M226 可召回区全不可见","file":"lib/area-table.mjs","old":"    if (def.recallable) recallableIds.push(name);","neu":"    if (false) recallableIds.push(name);","expect":"可召回区默认可见"},
-  {"name":"M227 归档的区定义也进表","file":"lib/area-table.mjs","old":"    if (node.status !== \"active\") continue;","neu":"    if (false) continue;","expect":"迁移：removed 里的是归档区，不进表"},
+  {"name":"M227 归档的区定义也进表","file":"lib/area-table.mjs","old":"    if (node.status !== ACTIVE) continue;","neu":"    if (false) continue;","expect":"迁移：removed 里的是归档区，不进表"},
   {"name":"M711 区名不做 NFKC","file":"lib/area-table.mjs","old":"  return String(raw ?? \"\").normalize(\"NFKC\").trim();","neu":"  return String(raw ?? \"\").trim();","expect":"全角同名建区回已存在（force 也不行）"},
   {"name":"M228 插件导入网络模块","file":"lib/stamp.mjs","old":"export function localStamp(date = new Date()) {","neu":"import http from \"node:http\";\nexport function localStamp(date = new Date()) {","expect":"插件不导入网络模块"},
-  {"name":"M229 docOnly 也要标识符","file":"lib/params-check.mjs","old":"    if (spec?.docOnly === true) continue;","neu":"    if (false) continue;","expect":"params.json 的标识符都在代码里"},
+  {"name":"M229 docOnly 也要标识符","file":"lib/params-check.mjs","old":"    if (spec?.docOnly === true) continue;","neu":"    if (false) continue;","expect":"params.json 的 docOnly 条目不校验（合成）"},
   {"name":"M231 未登记开关不报","file":"lib/switch-check.mjs","old":"    if (known === undefined) {","neu":"    if (false) {","expect":"代码里没登记的开关会被点出来"},
   {"name":"M232 文档承诺不核对","file":"lib/switch-check.mjs","old":"      if (env[hit[0]] === undefined) problems.push(`文档承诺了没登记的 env：${hit[0]}（${doc}）`);","neu":"      if (false) void 0;","expect":"文档承诺了没登记的开关会被点出来"},
   {"name":"M233 两段读留缝也放行","file":"lib/write-guard.mjs","old":"    if (from > reach + 1) break;","neu":"    if (from > reach) break;","expect":"两段读覆盖全文即可覆写"},
   {"name":"M234 全文读也当作有缺口","file":"lib/write-guard.mjs","old":"    const gap = firstUnreadLine(seen.windows, total);","neu":"    const gap = total;","expect":"单次全文读仍可覆写"},
-  {"name":"M235 index.js 不触发重载","file":"lib/change-set.mjs","old":"  return file === entryName() || LOADED_DIRS.some((dir) => file.startsWith(dir));","neu":"  return LOADED_DIRS.some((dir) => file.startsWith(dir));","expect":"index.js 需要重载"},
-  {"name":"M236 闭包内不触发重载","file":"lib/change-set.mjs","old":"  if (runtime !== undefined) return runtime.has(file);","neu":"  if (runtime !== undefined) return false;","expect":"闭包内文件：需要重载"},
+  {"name":"M236 闭包内不触发重载","file":"lib/change-set.mjs","old":"  return runtime.has(file);","neu":"  return false;","expect":"闭包内文件：需要重载"},
   {"name":"M237 files 也算运行期字段","file":"lib/change-set.mjs","old":"const PKG_RUNTIME_FIELDS = [\"main\", \"exports\", \"dsh\", \"type\", \"dependencies\", \"peerDependencies\"];","neu":"const PKG_RUNTIME_FIELDS = [\"main\", \"exports\", \"dsh\", \"type\", \"dependencies\", \"peerDependencies\", \"files\"];","expect":"package.json 只认运行期字段：改 version/files 指纹不变、改 exports 指纹变"},
-  {"name":"M238 升级清单丢一项","file":"lib/upgrade.mjs","old":"export const UPGRADE_CHECKS = [\"doc-check\", \"params\", \"selftest\", \"check-injection\"];","neu":"export const UPGRADE_CHECKS = [\"doc-check\", \"params\", \"selftest\"];","expect":"升级清单：静态四项 + 实机四条"},
+  {"name":"M238 升级清单丢一项","file":"lib/upgrade.mjs","old":"export const UPGRADE_CHECKS = [\"doc-check\", \"params\", \"selftest\", \"check-injection\"];","neu":"export const UPGRADE_CHECKS = [\"doc-check\", \"params\", \"selftest\"];","expect":"升级清单：四项名字与四条实机逐条对得上"},
   {"name":"M239 成功后不写 baseline","file":"gate.mjs","old":"        writeBaseline(baselinePath, { files: current, entrySurface: await surfaceHash(), mutation: savedMutation, pkgRuntime: pkgNow });","neu":"        void baselinePath;","expect":"成功后写新 baseline"},
   {"name":"M240 无改动不查文档","file":"gate.mjs","old":"    const docOk = runStep(\"doc-check\", [join(pluginDir, \"sync-docs.mjs\"), \"--check\"]) === 0;","neu":"    const docOk = true;","expect":"无改动时不跑 selftest/变异，但仍查文档"},
   {"name":"M241 反向边失效","file":"lib/import-graph.mjs","old":"    if (deps.includes(file)) out.push(from);","neu":"    if (false) out.push(from);","expect":"导入反向边：a 的直接 importer 是 b"},
@@ -378,10 +380,10 @@ const MUTATIONS = [
   {"name":"M251 不可召回区不渲染提示","file":"tools/write.mjs","old":"              value.hiddenByDefault === true","neu":"              false","expect":"不可召回区写入的渲染带提示"},
   {"name":"M252 可召回区也标不可见","file":"domains/intake.mjs","old":"    const hiddenByDefault = areaList.some((areaId) => !table.recallableIds.includes(areaId));","neu":"    const hiddenByDefault = areaList.length > 0;","expect":"写公共区不带默认不可见标记"},
   {"name":"M712 默认召回不看 recallable","file":"domains/recall.mjs","old":"      return list.every((id) => recallable.has(id));","neu":"      return true;","expect":"混入不可召回区后默认整条不召回"},
-  {"name":"M713 remove 不归档区定义","file":"organs/ledger.mjs","old":"      existing.status = \"archived\";","neu":"      existing.status = \"active\";","expect":"移除区只归档定义节点"},
+  {"name":"M713 remove 不归档区定义","file":"organs/ledger.mjs","old":"      existing.status = ARCHIVED;","neu":"      existing.status = ACTIVE;","expect":"移除区只归档定义节点"},
   {"name":"M253 检索结果丢被挡区","file":"tools/search.mjs","old":"          hiddenMatchAreas: out.hiddenMatchAreas ?? [],","neu":"          hiddenMatchAreas: [],","expect":"检索结果的被挡区穿透到工具层"},
-  {"name":"M255 非 active 也能 retitle","file":"organs/ledger.mjs","old":"      if (node.status !== \"active\") {\n        throw new Error(`retitle 只作用于 active 节点：${String(op.id)} 当前是 ${node.status}`);","neu":"      if (false) {\n        throw new Error(`retitle 只作用于 active 节点：${String(op.id)} 当前是 ${node.status}`);","expect":"retitle 非 active 被拒"},
-  {"name":"M256 通知期间允许再写","file":"organs/ledger.mjs","old":"    if (notifying) {\n      throw new Error(\"store 通知期间不得再写入（架构 D11）\");","neu":"    if (false) {\n      throw new Error(\"store 通知期间不得再写入（架构 D11）\");","expect":"回调里再 append 被拒"},
+  {"name":"M255 非 active 也能 retitle","file":"organs/ledger.mjs","old":"      if (node.status !== ACTIVE) {\n        throw new Error(`retitle 只作用于 active 节点：${String(op.id)} 当前是 ${node.status}`);","neu":"      if (false) {\n        throw new Error(`retitle 只作用于 active 节点：${String(op.id)} 当前是 ${node.status}`);","expect":"retitle 非 active 被拒"},
+  {"name":"M256 通知期间允许再写","file":"organs/ledger.mjs","old":"    if (notifying) {\n      throw new Error(\"store 通知期间不得再写入（回调只准失效，不许写）\");","neu":"    if (false) {\n      throw new Error(\"store 通知期间不得再写入（回调只准失效，不许写）\");","expect":"回调里再 append 被拒"},
   {"name":"M257 --body - 不读 stdin","file":"diary.mjs","old":"    if (body === \"-\") body = readStdin();","neu":"    if (false) body = readStdin();","expect":"diary add --body - 读 stdin（标题与正文都在）"},
   {"name":"M258 审阅门不看请求","file":"lib/recall-gate.mjs","old":"      if (waiting !== undefined) {","neu":"      if (false) {","expect":"有待回顾请求时 write 被拒"},
   {"name":"M259 启动子代理不清账","file":"lib/recall-gate.mjs","old":"        review.clear(sessionId);","neu":"        void 0;","expect":"启动子代理后 write 放行（启动即算完成）"},
@@ -393,12 +395,10 @@ const MUTATIONS = [
   {"name":"M318 不可判定不再拦","file":"lib/verify/plan.mjs","old":"  if (full && unjudgeable.length > 0 && allowFull === null) {","neu":"  if (false) {","expect":"不可判定要停"},
   {"name":"M319 零选中一律放行","file":"lib/verify/plan.mjs","old":"  if (selectedCount === 0) {","neu":"  if (false) {","expect":"零选中且含代码改动要停"},
   {"name":"M321 catalog 不认套件头","file":"lib/verify/catalog.mjs","old":"    if (header) {","neu":"    if (false) {","expect":"catalog 与现文本解析结果一致"},
-  {"name":"M322 catalog 丢掉变异表","file":"lib/verify/catalog.mjs","old":"  return { assertions, mutations, expectToSuite, duplicates };","neu":"  return { assertions, mutations: [], expectToSuite, duplicates };","expect":"变异表只有一处出处"},
   {"name":"M323 崩溃不标记","file":"lib/verify/report.mjs","old":"      crashed: run.crashed === true,","neu":"      crashed: false,","expect":"JSON 有 crashed 字段"},
   {"name":"M324 套件通过数记 0","file":"lib/verify/report.mjs","old":"      passed: run.passed,","neu":"      passed: 0,","expect":"文本与 JSON 失败数一致"},
   {"name":"M326 工具坏降成红","file":"lib/verify/refuse.mjs","old":"  return { code: 2,","neu":"  return { code: 1,","expect":"verify 工具坏 exit 2"},
   {"name":"M327 gate 不报 verify 步骤","file":"lib/gate-report.mjs","old":"  const status = run(\"verify\", [selftestPath, ...extraArgs], outPath);","neu":"  const status = run(\"selftest\", [selftestPath, ...extraArgs], outPath);","expect":"改代码：doc-check + verify + 选择性变异都跑"},
-  {"name":"M330 未归因冲突被静默放行","file":"lib/verify/refuse.mjs","old":"  if (misses > 0 || conflicts > 0) return 1;","neu":"  if (misses > 0) return 1;","expect":"变异退出码：内容错=1、判不了=2"},
   {"name":"M401 任务崩了也报内容错","file":"lib/verify/refuse.mjs","old":"  if (crashed > 0) return 2;","neu":"  if (crashed > 0) return 1;","expect":"变异退出码：内容错=1、判不了=2"},
   {"name":"M331 allow-full 不转发","file":"lib/gate-steps.mjs","old":"  if (allowFull !== null) args.push(allowFull);","neu":"  if (false) args.push(allowFull);","expect":"gate 转发显式 --allow-full"},
   {"name":"M332 命中判定改反","file":"lib/verify/judge.mjs","old":"  const hit = failures.some((name) => name === expect);","neu":"  const hit = failures.some((name) => name !== expect);","expect":"变异判定：只认精确 expect"},
@@ -412,7 +412,7 @@ const MUTATIONS = [
   {"name":"M342 文件名校验短路","file":"lib/diary-write.mjs","old":"    typeof file === \"string\" &&","neu":"    typeof file === \"string\" ||","expect":"插件读：坏 id/file 行不算存在"},
   {"name":"M343 状态行塞日记行","file":"index.js","old":"      stats: statsLine(),","neu":"      stats: statsLine() + \" 日记：1 条\",","expect":"写完日记后系统提示里仍无日记行"},
   {"name":"M344 坏 id 不留记录","file":"domains/relations.mjs","old":"          rejected.push({ id: to || \"(空)\", reason: \"不存在\" });\n          continue;","neu":"          continue;","expect":"批量里坏的 id 只跳过、不中断"},
-  {"name":"M345 状态行不报机器类型","file":"organs/turn-kind.mjs","old":"    return withRulesNote(`本轮类型（机器）：${item.label}（依据：${item.evidence.join(\"、\")}）；预算：${item.budget}。判错直接说。`);","neu":"    return \"\";","expect":"状态行含机器类型"},
+  {"name":"M345 状态行不报机器类型","file":"organs/turn-kind.mjs","old":"    return withRulesNote(`本轮类型（机器粗判）：${item.label}（依据：${item.evidence.join(\"、\")}）；预算：${item.budget}。判错直接说。`);","neu":"    return \"\";","expect":"状态行含机器类型"},
   {"name":"M346 空 pre-step 写 unknown","file":"organs/turn-kind.mjs","old":"    if (value.trim().length === 0) return;","neu":"    if (false) return;","expect":"空 pre-step 不写 unknown"},
   {"name":"M347 重载后不补算","file":"organs/turn-kind.mjs","old":"    if (item === undefined) {\n      // 热重载会清空内存 map：用 session 最后一条 user 消息补算，否则整个回合都看不到提示。\n      const value = String(text ?? \"\").trim();\n      if (value.length === 0) return \"\";\n      item = { turn: 0, text: value.slice(0, 1000), ...safeClassify(value) };\n      kinds.set(id, item);\n      prune(kinds, MAP_MAX);\n    }","neu":"    if (item === undefined) return \"\";","expect":"重载后从 session 补出类型"},
   {"name":"M348 入口的基只记下游","file":"lib/import-graph.mjs","old":"      files.add(file);\n      continue;\n    }\n    files.add(file);","neu":"      continue;\n    }\n    files.add(file);","expect":"入口的基没变：只测入口自己"},
@@ -428,7 +428,7 @@ const MUTATIONS = [
   {"name":"M387 变异失败行抓不到","file":"lib/gate-report.mjs","old":"    if (/^- M/.test(line)) {","neu":"    if (/^- X/.test(line)) {","expect":"变异失败要点：只取 - M 行与 !! 块（块内到空行）"},
   {"name":"M388 变异输出不回文件","file":"gate.mjs","old":"      const mutationStatus = runStep(\"mutation:changed\", args, mutationOutPath);","neu":"      const mutationStatus = runStep(\"mutation:changed\", args);","expect":"变异步把输出收到文件（失败时有据可查）"},
   {"name":"M389 摘要里不带变异失败要点","file":"gate.mjs","old":"    const lines = mutationFailureLines(mutationOutPath);\n    parts.push(","neu":"    const lines = [];\n    parts.push(","expect":"失败摘要带失败变异名与错误块"},
-  {"name":"M412 graph-check 不查 id 格式","file":"lib/graph-check.mjs","old":"      if (!ID_FORMAT.test(node.id)) problems.push(","neu":"      if (false) problems.push(","expect":"非 uuid id 会被点出来"},
+  {"name":"M412 graph-check 不查 id 格式","file":"lib/graph-check.mjs","old":"      if (!ID_FORMAT.test(node.id)) add(\"other\", `${at} 的 id=${node.id} 不是 m_+uuid`);","neu":"      if (false) add(\"other\", `${at} 的 id=${node.id} 不是 m_+uuid`);","expect":"非 uuid id 会被点出来"},
   {"name":"M413 graph-check 不查断边","file":"lib/graph-check.mjs","old":"      if (isText(edge?.to) && !ids.has(edge.to)) {","neu":"      if (false) {","expect":"关系指向不存在的 id 会被点出来"},
   {"name":"M414 lib 写点扫描失效","file":"lib/layers.mjs","old":"    if (calls > 0 && !LIB_WRITERS.includes(rel)) problems.push(","neu":"    if (calls > 0) problems.push(","expect":"lib 里只有冻结名单在写盘（只准减少）"},
   {"name":"M366 任务崩了不算 crashed","file":"lib/verify/pool.mjs","old":"hit: false, crashed: true,","neu":"hit: false,","expect":"runPool：任务崩了标 crashed（不当没命中）"},
@@ -451,7 +451,7 @@ const MUTATIONS = [
   {"name":"M418 套件名写错也放行","file":"lib/affected.mjs","old":"    if (names.size === 0 || missing.length > 0) return { full: true, suites: [] };","neu":"    if (names.size === 0) return { full: true, suites: [] };","expect":"归属表：套件名不存在时回落全量"},
   {"name":"M420 插件管理守卫失效","file":"lib/plugin-manager-guard.mjs","old":"    if (!WRITE_ACTIONS.has(action)) return undefined;","neu":"    if (true) return undefined;","expect":"插件管理守卫：set_plugin 被拒"},
   {"name":"M421 write 撞同 key active 不拒","file":"organs/ledger.mjs","old":"            throw new Error(\n              `key 冲突：${index} 已有 active 节点 ${holder.id}；要替换它请走 supersedes，或先改掉另一条`,\n            );","neu":"            void 0;","expect":"write 撞同 key active 被拒（byKey 仍指原节点）"},
-  {"name":"M422 retitle 超长放行","file":"organs/ledger.mjs","old":"      if ([...key].length > KEY_MAX) {","neu":"      if (false) {","expect":"retitle 的 key 超过 40 字被拒"},
+  {"name":"M422 retitle 超长放行","file":"organs/ledger.mjs","old":"      assertKeyShape(key);","neu":"      if (false) assertKeyShape(key);","expect":"retitle 的 key 超过 40 字被拒"},
   {"name":"M423 expect 名核对恒通过","file":"lib/verify/expects.mjs","old":"    if (expect.length === 0 || !known.has(expect)) problems.push({ name: String(m?.name ?? \"?\"), expect });","neu":"    if (false) problems.push({ name: String(m?.name ?? \"?\"), expect });","expect":"变异 expect 名不存在被点出"},
   {"name":"M425 判定器恒假也放行","file":"lib/verify/judge.mjs","old":"    judgeCapture({ failures: [\"甲\"], expect: \"甲\" }).hit === true &&","neu":"    judgeCapture({ failures: [\"甲\"], expect: \"甲\" }).hit === false &&","expect":"判定器活性检查通过"},
   {"name":"M426 编号重复不报","file":"lib/verify/expects.mjs","old":"      if (byId.has(id)) problems.push({ id, first: byId.get(id), name });","neu":"      if (false) problems.push({ id, first: byId.get(id), name });","expect":"变异编号重复被点出"},
@@ -473,11 +473,11 @@ const MUTATIONS = [
   {"name":"M802 ps 不给新 agent 挂限制","file":"lib/ps-activate.mjs","old":"      const dispose = restrictOf(agent, { deny: [DENIED_TOOL] });","neu":"      const dispose = () => {};","expect":"ps：新 agent 在 agent/created 后挂上限制"},
   {"name":"M804 settle 接线断开","file":"index.js","old":"    if (guards !== null) guards.settleExec(exec, decision?.kind === \"accept\" && result?.isError !== true);","neu":"    void 0;","expect":"settle 接线：删票后的第二次仍放行（票真的删了，不是还挂在 armed）"},
   {"name":"M805 here-string 后文被内联","file":"lib/pwsh-guard.mjs","old":"          current += text.slice(i, hs.bodyStart);","neu":"          current += text.slice(i);","expect":"pwsh 守卫：@' 正文含撇号时不把后文内联（无害命令只确认一次）"},
-  {"name":"M806 盘上 key 形状不查","file":"lib/graph-check.mjs","old":"      for (const problem of keyShapeProblems(node.key)) problems.push(`${at}（${node.id ?? \"?\"}）的 ${problem}`);","neu":"      void 0;","expect":"手改 active 的 key 含换行会被点出来"},
+  {"name":"M806 盘上 key 形状不查","file":"lib/graph-check.mjs","old":"      for (const problem of keyShapeProblems(node.key)) add(\"other\", `${at}（${node.id ?? \"?\"}）的 ${problem}`);","neu":"      void 0;","expect":"手改 active 的 key 含换行会被点出来"},
   {"name":"M807 key 长度上限漏判","file":"lib/model.mjs","old":"  const length = [...raw].length;","neu":"  const length = 0;","expect":"手改 active 的 key 超长会被点出来"},
   {"name":"M808 坏地图裸抛给 CLI","file":"lib/doc-sync.mjs","old":"      } catch (error) {\n        return { ok: false, reason: `file-map.json 解析失败：${String(error?.message ?? error).slice(0, 120)}` };\n      }","neu":"      } catch (error) {\n        throw error;\n      }","expect":"坏 file-map：plan 不抛穿且报出文件名"},
-  {"name":"M809 archived 的旧 key 也进形状判据","file":"lib/graph-check.mjs","old":"    const activeForKey = node.status === \"active\" || node.status === undefined;","neu":"    const activeForKey = true;","expect":"archived 的超长 key 不报（历史豁免）"},
-  {"name":"M810 缺省 status 不按 active 判","file":"lib/graph-check.mjs","old":"    const activeForKey = node.status === \"active\" || node.status === undefined;","neu":"    const activeForKey = node.status === \"active\";","expect":"删掉 status 的超长 key 会被点出来（缺省按 active）"},
+  {"name":"M809 archived 的旧 key 也进形状判据","file":"lib/graph-check.mjs","old":"    const activeForKey = node.status === ACTIVE || node.status === undefined;","neu":"    const activeForKey = true;","expect":"archived 的超长 key 不报（历史豁免）"},
+  {"name":"M810 缺省 status 不按 active 判","file":"lib/graph-check.mjs","old":"    const activeForKey = node.status === ACTIVE || node.status === undefined;","neu":"    const activeForKey = node.status === ACTIVE;","expect":"删掉 status 的超长 key 会被点出来（缺省按 active）"},
   {"name":"M811 变异守卫按参数子串判","file":"lib/mutation-guard.mjs","old":"    if (!NODE_PROGRAMS.has(nameOf(words[0]))) continue;","neu":"    if (false) continue;","expect":"变异守卫：参数位置的文件名不是调用"},
   {"name":"M812 变异守卫不豁免 --check","file":"lib/mutation-guard.mjs","old":"    if (words.some((word) => flagOf(word) === CHECK_FLAG)) continue;","neu":"    if (false) continue;","expect":"变异守卫：--check 直接放行"},
   {"name":"M813 变异票键丢掉工作目录","file":"lib/ticket-dir.mjs","old":"  return resolved !== \"\" ? resolved : rawWorkdirOf(execution);","neu":"  return \"\";","expect":"变异确认：同文不同 workdir 再警告"},
@@ -596,6 +596,9 @@ if (CHANGED !== null && CHANGED.includes("tests/mutate-check.mjs")) {
   }
 }
 
+// 基线耗时（2026-12-12，仪表）：只有自己跑的那轮能记；复用 --baseline 时保持 null。
+let baselineMs = null;
+
 // 预检（2026-11-11）：先把所有锚点在目标文件里核一遍。
 // 锚点找不到＝这条变异**没在测任何东西**，而它会以「exit=1 期望红→红」的样子
 // 混进正常输出——M30 就这样空转过三天。预检不过就立刻停，不跑整轮变异。
@@ -614,7 +617,7 @@ if (CHANGED !== null && CHANGED.includes("tests/mutate-check.mjs")) {
     if (hits !== 1) broken.push(`${m.name}：${file} 里命中 ${hits} 次（应为 1）`);
   }
   // 变异的目标必须是生产文件：tests/ 下是断言与工具。写在那里，改断言会先让锚点预检失败，
-  // 而且破坏的是判决本身（评审 §八）。遇到就把被测逻辑搬进 lib——M77 就是这么做的。
+  // 而且破坏的是判决本身（评审与设计「断言与变异」）。遇到就把被测逻辑搬进 lib——M77 就是这么做的。
   for (const item of invalidMutationTargets(MUTATIONS)) broken.push(`${item}（目标必须在生产文件里）`);
   // 锚点坏了就别再花一轮基线 selftest：到这里已经知道答案（2026-11-20）。
   if (broken.length > 0 && !process.argv.includes("--check")) {
@@ -653,12 +656,14 @@ if (CHANGED !== null && CHANGED.includes("tests/mutate-check.mjs")) {
       }
     },
     runSelftest: () => {
+      const startedAt = Date.now();
       const out = spawnSync(process.execPath, [join(PLUGIN, "tests", "verify.mjs"), "--verbose"], {
         cwd: PLUGIN,
         encoding: "utf8",
         maxBuffer: 256 * 1024 * 1024,
         timeout: VERIFY_TIMEOUT_MS,
       });
+      baselineMs = Date.now() - startedAt;
       if (timedOut(out)) {
         console.error(`!! 基线 selftest 超时（> ${VERIFY_TIMEOUT_MS} ms），按没有基线处理`);
         return null;
@@ -678,7 +683,7 @@ if (CHANGED !== null && CHANGED.includes("tests/mutate-check.mjs")) {
   );
   const baselineNames = new Set(assertionNames(baselineText));
   // 期望名 → suite 的解析只有一处出处：lib/verify/catalog（2026-11-22 批 2）。
-  const view = catalog({ selftestText: baselineText, mutations: MUTATIONS });
+  const view = catalog({ selftestText: baselineText });
   for (const [name, suite] of view.expectToSuite) EXPECT_SUITE.set(name, suite);
   // 2026-12-05（S-0③）：同名断言不再后写覆盖；有重名就判不了「该跑哪个套件」，停在预检。
   for (const name of view.duplicates) {
@@ -783,7 +788,7 @@ if (CHANGED !== null) {
     const suites = affectedSuites({ changedTests, testGraph, suiteNames: SUITES.map((suite) => suite.name) });
     if (suites.full) {
       full = true;
-      fullReasons.push(FULL.testsUnmapped.text);
+      fullReasons.push(suites.reason === "harness" ? FULL.harnessChanged.text : FULL.testsUnmapped.text);
     } else {
       const suiteSet = new Set(suites.suites);
       suiteSelected = MUTATIONS.filter((m) => suiteSet.has(EXPECT_SUITE.get(m.expect)));
@@ -910,7 +915,7 @@ if (process.argv.includes("--plan")) {
   process.exit(0);
 }
 
-function runSelftestAsync(dir, suite, outPath) {
+function runSelftestAsync(dir, suite, outPath, block) {
   return new Promise((resolve) => {
     const out = openSync(outPath, "w");
     let done = false;
@@ -926,6 +931,7 @@ function runSelftestAsync(dir, suite, outPath) {
     };
     const args = [join(dir, "tests", "selftest.mjs")];
     if (suite !== undefined) args.push(`--only=${suite}`);
+    if (block !== undefined) args.push(`--block=${block}`);
     const child = spawn(NODE, args, { cwd: dir, stdio: ["ignore", out, out], env: { ...process.env, DSH_MUTATING: "1" } });
     // 2026-12-05（S-0①）：挂死的 selftest 不能把整轮变异永久卡住。超时按 verify 工具坏（2），
     // 不是断言红（1）——「工具坏了」与「断言没红」是两种结论。
@@ -956,8 +962,10 @@ function runSelftestAsync(dir, suite, outPath) {
 const TREES = [];
 const freeTrees = [];
 const treeWaiters = [];
+let poolMs = 0;
 
 function prepareTrees() {
+  const startedAt = Date.now();
   for (let i = 0; i < JOBS; i += 1) {
     const dir = join(BASE, `tree-${i + 1}`);
     rmSync(dir, { recursive: true, force: true });
@@ -968,6 +976,7 @@ function prepareTrees() {
     TREES.push(tree);
     freeTrees.push(tree);
   }
+  poolMs = Date.now() - startedAt;
 }
 
 function takeTree() {
@@ -993,23 +1002,78 @@ function resetTree(tree, rel, original) {
 }
 
 // 一条变异：取一棵树 → 改一处 → 跑它指定的套件 → 看指定断言红没红 → 恢复那棵树。
+// 四段耗时（2026-12-12，P0 仪表）：queue=等树、prepare=读源+写变异、run=套件子进程、restore=回写树。
 async function runOne(index, m) {
+  const startedAt = new Date().toISOString();
+  const queueStartedAt = Date.now();
   const tree = await takeTree();
+  const queueMs = Date.now() - queueStartedAt;
   const file = m.file ?? "index.js";
+  const prepareStartedAt = Date.now();
   const source = readFileSync(join(PLUGIN, file), "utf8");
   const hits = source.split(m.old).length - 1;
+  const suiteMs = [];
+  let result = null;
   try {
     if (hits !== 1) {
-      return { name: m.name, file, hit: false, statuses: [], failures: [], note: `原文命中 ${hits} 次（应为 1），变异无效` };
+      result = {
+        name: m.name,
+        file,
+        hit: false,
+        statuses: [],
+        failures: [],
+        note: `原文命中 ${hits} 次（应为 1），变异无效`,
+        block: null,
+        fallback: false,
+        queueMs,
+        prepareMs: Date.now() - prepareStartedAt,
+        runMs: 0,
+        restoreMs: 0,
+        suiteMs,
+        startedAt,
+        endedAt: "",
+      };
+      return result;
     }
     writeFileSync(join(tree.dir, file), source.replace(m.old, m.neu), "utf8");
+    const prepareMs = Date.now() - prepareStartedAt;
     const suiteNames = suitesForMutation(m);
     const runs = suiteNames === null ? [null] : suiteNames;
+    const mappedSuite = suiteNames !== null && suiteNames.length === 1 ? suiteNames[0] : null;
+    const suiteModule = mappedSuite === null ? null : SUITES.find((suite) => suite.name === mappedSuite)?.module ?? null;
+    const blocks = suiteModule !== null && Array.isArray(suiteModule.blocks) ? suiteModule.blocks : null;
+    const block = blocks === null ? null : blockFor({ blocks, expect: m.expect });
+    if (blocks !== null && block === null) {
+      result = {
+        name: m.name,
+        file,
+        hit: false,
+        statuses: [],
+        failures: [],
+        crashed: true,
+        note: `块定位失败（fail-closed）：expect「${m.expect}」不在 ${mappedSuite} 的任何 blocks 里`,
+        block: null,
+        fallback: false,
+        queueMs,
+        prepareMs,
+        runMs: 0,
+        restoreMs: 0,
+        suiteMs,
+        startedAt,
+        endedAt: "",
+      };
+      return result;
+    }
     const failures = [];
     const statuses = [];
     let hit = false;
+    let runMs = 0;
     for (const suite of runs) {
-      const status = await runSelftestAsync(tree.dir, suite ?? undefined, tree.out);
+      const suiteStartedAt = Date.now();
+      const status = await runSelftestAsync(tree.dir, suite ?? undefined, tree.out, suite === mappedSuite && block !== null ? block : undefined);
+      const elapsed = Date.now() - suiteStartedAt;
+      runMs += elapsed;
+      suiteMs.push({ suite: suite ?? "全文", ms: elapsed });
       statuses.push(status);
       // 2026-12-05（S-0①）：verify 自己坏了（含超时）不是「断言没红」——抛出去让池记 crashed，
       // 汇总按工具坏报（exit 2），不能混进「没命中指定断言」的清单。
@@ -1020,11 +1084,100 @@ async function runOne(index, m) {
       if (judgeCapture({ failures: current, expect: m.expect }).hit) hit = true;
       if (hit) break;
     }
-    return { name: m.name, file, hit, statuses, failures: [...new Set(failures)] };
+    let fallback = false;
+    if (!hit && block !== null) {
+      const fallbackStartedAt = Date.now();
+      const status = await runSelftestAsync(tree.dir, mappedSuite, tree.out);
+      const elapsed = Date.now() - fallbackStartedAt;
+      runMs += elapsed;
+      suiteMs.push({ suite: `${mappedSuite}（整套件回退）`, ms: elapsed });
+      statuses.push(status);
+      if (status === 2) throw new Error(`verify 工具坏（exit 2）：${mappedSuite}（整套件回退）`);
+      const current = failedAssertions(readFileSync(tree.out, "utf8"));
+      failures.push(...current);
+      if (judgeCapture({ failures: current, expect: m.expect }).hit) {
+        hit = true;
+        fallback = true;
+      }
+    }
+    result = {
+      name: m.name,
+      file,
+      hit,
+      statuses,
+      failures: [...new Set(failures)],
+      block,
+      fallback,
+      note: fallback ? "块 miss 回退整套件" : undefined,
+      queueMs,
+      prepareMs,
+      runMs,
+      restoreMs: 0,
+      suiteMs,
+      startedAt,
+      endedAt: "",
+    };
+    return result;
   } finally {
+    const restoreStartedAt = Date.now();
     resetTree(tree, file, source);
+    const restoreMs = Date.now() - restoreStartedAt;
     releaseTree(tree);
+    if (result !== null) {
+      result.restoreMs = restoreMs;
+      result.endedAt = new Date().toISOString();
+    }
   }
+}
+
+/** 毫秒 → 秒文本（仪表用）。 */
+function msText(ms) {
+  return `${((ms ?? 0) / 1000).toFixed(1)}s`;
+}
+
+/** 升序数组的分位数（最近秩）。 */
+function percentile(sorted, p) {
+  if (sorted.length === 0) return 0;
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[index];
+}
+
+// 耗时仪表（2026-12-12，P0）：只打印，不改判定/退出码/crashed 语义。
+function timingSummary() {
+  const measured = results.filter((result) => result !== undefined && typeof result.runMs === "number");
+  if (measured.length === 0) return;
+  const totalOf = (result) => (result.queueMs ?? 0) + (result.prepareMs ?? 0) + (result.runMs ?? 0) + (result.restoreMs ?? 0);
+  console.log(`\n== 耗时仪表（不影响判定）`);
+  console.log(
+    `总墙钟：${msText(process.uptime() * 1000)}；基线：${baselineMs === null ? "未知（复用 gate 输出）" : msText(baselineMs)}；副本池创建：${msText(poolMs)}`,
+  );
+  const suiteTotals = new Map();
+  const suiteDurations = [];
+  for (const result of measured) {
+    for (const item of result.suiteMs ?? []) {
+      suiteTotals.set(item.suite, (suiteTotals.get(item.suite) ?? 0) + item.ms);
+      suiteDurations.push(item.ms);
+    }
+  }
+  console.log(`各套件累计工作量：`);
+  for (const [suite, total] of [...suiteTotals].sort((left, right) => right[1] - left[1])) {
+    console.log(`  ${suite}：${msText(total)}`);
+  }
+  const sortedSuite = [...suiteDurations].sort((left, right) => left - right);
+  console.log(`套件单次耗时：P50=${msText(percentile(sortedSuite, 50))}  P95=${msText(percentile(sortedSuite, 95))}`);
+  const slowest = [...measured].sort((left, right) => totalOf(right) - totalOf(left)).slice(0, 20);
+  console.log(`最慢 20 条：`);
+  for (const result of slowest) {
+    console.log(
+      `  ${result.name}：${msText(totalOf(result))}（run ${msText(result.runMs)} / prepare ${msText(result.prepareMs)} / queue ${msText(result.queueMs)} / restore ${msText(result.restoreMs)}）`,
+    );
+  }
+  const totals = measured.map(totalOf).sort((left, right) => right - left);
+  const tailCount = Math.max(1, Math.ceil(totals.length * 0.1));
+  const tailMs = totals.slice(0, tailCount).reduce((sum, value) => sum + value, 0);
+  const allMs = totals.reduce((sum, value) => sum + value, 0);
+  const share = allMs === 0 ? "0" : ((tailMs / allMs) * 100).toFixed(1);
+  console.log(`尾部 10%（最慢 ${tailCount} 条）合计 ${msText(tailMs)}，占 ${share}%`);
 }
 
 // 块内并行与停止接线在 lib/verify/pool（可被变异钉住），这里只调用。
@@ -1145,6 +1298,8 @@ if (extras.length > 0) {
   if (verbose) for (const item of extras) console.log(`  - ${item.name}：${item.others.join("；")}`);
 }
 
+timingSummary();
+
 if (reportArg !== undefined) {
   // 逐变异结果（待办 13）：audit/prune 靠它判「expect 有没有红」「哪些断言没复现」。
   // 2026-11-23：每条自报 ran/crashed。没有 ran 的结果与「跑了但没命中」同形，
@@ -1159,6 +1314,15 @@ if (reportArg !== undefined) {
       crashed: result?.crashed === true,
       hit: result?.hit === true,
       others: result?.others ?? (judged === null ? [] : [...judged.others]),
+      block: result?.block ?? null,
+      fallback: result?.fallback === true,
+      note: result?.note ?? null,
+      queueMs: result?.queueMs ?? null,
+      prepareMs: result?.prepareMs ?? null,
+      runMs: result?.runMs ?? null,
+      restoreMs: result?.restoreMs ?? null,
+      startedAt: result?.startedAt ?? null,
+      endedAt: result?.endedAt ?? null,
     };
   });
   // 原子写（待办 13）：截断的报表会让 prune 按不完整失败集删条目。
@@ -1198,6 +1362,6 @@ if (crashedResults.length > 0) {
 console.log(
   bad === 0
     ? `\n${mutationSummary(selected.length)}`
-    : `\n有 ${bad} 个变异失败（没命中指定断言，或跨变异冲突未归因）：\n- ${failed.join("\n- ")}`,
+    : `\n有 ${bad} 个变异失败（没命中指定断言）：\n- ${failed.join("\n- ")}`,
 );
-process.exitCode = mutationExitCode({ misses: missCount, conflicts: 0, crashed: crashedResults.length });
+process.exitCode = mutationExitCode({ misses: missCount, crashed: crashedResults.length });

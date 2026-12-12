@@ -5,7 +5,8 @@
 // 依赖：../harness.mjs + 下面这些模块。
 // covers: lib/diary-write.mjs, lib/atomic.mjs, organs/diary.mjs
 
-import { check, freshRoot, makeHarness, PLUGIN, runEach } from "../harness.mjs";
+import { check, freshRoot, PLUGIN, runEach } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -203,7 +204,7 @@ async function testAtomicWrite() {
   }
 }
 
-export const covers = ["lib/diary-write.mjs", "lib/atomic.mjs", "organs/diary.mjs", "organs/diary-write.mjs"];
+export const covers = ["lib/diary-write.mjs", "lib/atomic.mjs", "organs/diary.mjs", "organs/diary-write.mjs", "index.js"];
 
 export async function run() {
   await runEach([

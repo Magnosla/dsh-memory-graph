@@ -5,7 +5,8 @@
 // 依赖：../harness.mjs + 下面这些模块。
 // covers: organs/areas.mjs, tools/area.mjs, lib/area-table.mjs, migrate-areas.mjs
 
-import { check, freshRoot, makeHarness, patchGraph, runEach } from "../harness.mjs";
+import { check, freshRoot, patchGraph, runEach } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createLedger } from "../../organs/ledger.mjs";
@@ -927,7 +928,7 @@ async function testAreaInputGates() {
   }
 }
 
-export const covers = ["organs/areas.mjs", "tools/area.mjs", "lib/area-table.mjs", "migrate-areas.mjs"];
+export const covers = ["organs/areas.mjs", "lib/area-table.mjs", "migrate-areas.mjs", "organs/ledger.mjs", "tools/area.mjs", "domains/recall.mjs", "tools/write.mjs", "tools/search.mjs"];
 
 export async function run() {
   await runEach([

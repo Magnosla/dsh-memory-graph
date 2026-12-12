@@ -11,6 +11,7 @@ export const LAYERS = [
   { dir: "tools", role: "适配器", gated: true, imports: ["lib", "domains"] },
   { dir: "wire", role: "宿主边缘", gated: true, imports: ["lib"] },
   // 验证工作台（第六层）：状态归它，运行时不得 import；见 immunity/state.mjs 头注释。
+  // tables/ 只放验证声明数据（纯数据、零 import），不放状态。
   { dir: "immunity", role: "验证工作台", gated: true, runtime: false, imports: ["lib"] },
 ];
 

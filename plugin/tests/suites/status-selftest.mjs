@@ -22,7 +22,7 @@ const base = {
   docWarn: "",
   patchWarn: "",
   reloadWarn: "",
-  smoke: "",
+  smoke: null,
 };
 
 function render(over) {
@@ -37,7 +37,11 @@ async function testHealthyIsSilent() {
     render({ nodeCount: 5, areaCount: 8 }) === "",
     render({ nodeCount: 5, areaCount: 8 }),
   );
-  check("冒烟通过不出现", !render({ smoke: "冒烟：通过" }).includes("冒烟"), render({ smoke: "冒烟：通过" }));
+  check(
+    "冒烟通过不出现",
+    !render({ smoke: { status: "ok", text: "冒烟：通过" } }).includes("冒烟"),
+    render({ smoke: { status: "ok", text: "冒烟：通过" } }),
+  );
   // 2026-12-07：上次重载失败是跨会话提醒——进健康行，直到下一次成功重载清掉标记。
   check(
     "上次重载失败进健康行",
@@ -48,9 +52,12 @@ async function testHealthyIsSilent() {
   );
   check(
     "冒烟失败才出现",
-    render({ smoke: "冒烟：失败（key=k 未命中）" }).includes("冒烟：失败"),
-    render({ smoke: "冒烟：失败（key=k 未命中）" }),
+    render({ smoke: { status: "failed", text: "冒烟：失败（key=k 未命中）" } }).includes("冒烟：失败"),
+    render({ smoke: { status: "failed", text: "冒烟：失败（key=k 未命中）" } }),
   );
+  // 2026-12-12（B 类第 2 件）：失败判据是 status，不是文案——文案里没有「失败」两字也必须出现。
+  const noWordSmoke = render({ smoke: { status: "failed", text: "冒烟：key=k 未命中" } });
+  check("冒烟失败只看 status，不靠文案", noWordSmoke.includes("冒烟：key=k 未命中"), noWordSmoke);
   check("没跑冒烟就不出现这个词", !render({}).includes("冒烟"), render({}));
 }
 
@@ -65,6 +72,13 @@ async function testAnomaliesShowOneLine() {
     "图其它读错误",
     render({ loadError: "EACCES" }) === "记忆图：库内 0 个节点，【记忆图读不到：EACCES，稍后自动重试】。",
     render({ loadError: "EACCES" }),
+  );
+  // A12（2026-12-12）：loadError 是宿主错误串，可能含换行——裸插值会伪造健康行。
+  const multilineLoad = render({ loadError: "EACCES\n伪造：状态行" });
+  check(
+    "A12：loadError 含换行时健康行仍是一行",
+    !multilineLoad.includes("\n伪造") && multilineLoad.includes("EACCES 伪造：状态行"),
+    multilineLoad,
   );
   // 未分区条数 2026-11-15 移出状态行：传进来也不显示。
   check(

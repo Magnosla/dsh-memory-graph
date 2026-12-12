@@ -6,8 +6,11 @@
 // 依赖：../harness.mjs（check/runEach）+ ../../lib/post-execute.mjs
 // covers: lib/post-execute.mjs
 
-import { check, runEach } from "../harness.mjs";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { check, PLUGIN, runEach } from "../harness.mjs";
 import { BACKTICK_HINT, TRUNCATION_MARKER, pwshPostExecute } from "../../lib/post-execute.mjs";
+import { rewriteDecisionContent } from "../../lib/post-execute-rewrite.mjs";
 
 const TAIL = "0123456789";
 const MARKER = `${TAIL}${TRUNCATION_MARKER}C:/tmp/spill.txt]`;
@@ -134,7 +137,52 @@ async function testPs() {
   check("ps 的非零退出码仍给反引号提醒", failedText.includes("[反引号提醒]"));
 }
 
-export const covers = ["lib/post-execute.mjs"];
+async function testRewriteDecisionContent() {
+  // 2026-12-12（B 类第 3 件）：grep 摘要的内容改写抽成 lib 纯函数——正常/畸形各一，且 handler 不再内联构造 content。
+  const summarize = (text) => (text.includes("hit") ? { summary: `摘要（${text.length} 字符）` } : null);
+  const rewritten = rewriteDecisionContent({
+    exec: { name: "grep" },
+    result: { isError: false, content: [{ type: "text", text: "hit line" }] },
+    decision: { kind: "accept", content: [{ type: "text", text: "hit line" }], additionalContexts: { k: 1 } },
+    summarize,
+  });
+  check(
+    "改写成摘要且保留 additionalContexts",
+    rewritten?.kind === "accept" &&
+      Array.isArray(rewritten?.content) &&
+      rewritten.content.length === 1 &&
+      String(rewritten.content[0]?.text ?? "").includes("摘要") &&
+      rewritten?.additionalContexts?.k === 1,
+    JSON.stringify(rewritten),
+  );
+  const passthrough = [
+    rewriteDecisionContent({ exec: { name: "read" }, result: {}, decision: { kind: "accept" }, summarize }),
+    rewriteDecisionContent({ exec: { name: "grep" }, result: {}, decision: { kind: "block" }, summarize }),
+    rewriteDecisionContent({ exec: { name: "grep" }, result: { isError: true }, decision: { kind: "accept" }, summarize }),
+    rewriteDecisionContent({ exec: { name: "grep" }, result: {}, decision: { kind: "accept" }, summarize: () => null }),
+  ];
+  check("非 grep / 非 accept / 失败 / 摘要 null 都不改写", passthrough.every((value) => value === null));
+  check(
+    "畸形输入不改写（content 非数组、摘要 null）",
+    rewriteDecisionContent({
+      exec: { name: "grep" },
+      result: { content: "not-array" },
+      decision: { kind: "accept", content: undefined },
+      summarize: () => null,
+    }) === null,
+  );
+  // handler 侧：index.js 只调用纯函数，不再自己拼摘要 content。
+  const indexSource = readFileSync(join(PLUGIN, "index.js"), "utf8");
+  check(
+    "post-execute handler 不再直接构造 grep 摘要内容",
+    indexSource.includes("rewriteDecisionContent(") &&
+      !indexSource.includes("summarized.summary") &&
+      !indexSource.includes("const summarized ="),
+    "",
+  );
+}
+
+export const covers = ["lib/post-execute.mjs", "lib/post-execute-rewrite.mjs"];
 
 export async function run() {
   await runEach([
@@ -142,5 +190,6 @@ export async function run() {
     ["testAppend", testAppend],
     ["testBacktick", testBacktick],
     ["testPs", testPs],
+    ["testRewriteDecisionContent", testRewriteDecisionContent],
   ]);
 }

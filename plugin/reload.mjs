@@ -17,9 +17,18 @@ import { MEMORY_DIR, profilePatchPath } from "./lib/paths.mjs";
 import { activationFailureLine, readLoadState, waitForActivation } from "./lib/load-state.mjs";
 import { runtimeFiles } from "./lib/change-set.mjs";
 import { isInstanceFresh, newestCodeMtime } from "./lib/code-freshness.mjs";
+// GA-N2（2026-12-11）：loadedAt 只有 pid 活着时才算当前实例的证据——与 gate 的「无需重载」
+// 分支共用同一条判据（instanceLoadedAtOf）。死 pid 残留的 loadedAt 会让 CLI 误判「实例已最新」而空转。
+import { instanceLoadedAtOf } from "./gate.mjs";
 import { createReloadMonitor } from "./organs/reload-monitor.mjs";
+import { enforceCli } from "./lib/cli-args.mjs";
 
-const explicit = process.argv[2];
+const RELOAD_SPEC = {
+  flags: [],
+  positionals: [{ name: "rest", rest: true }],
+};
+const RELOAD_CLI = enforceCli(process.argv.slice(2), RELOAD_SPEC);
+const explicit = RELOAD_CLI.rest[0] ?? profilePatchPath();
 const patch = explicit ?? profilePatchPath();
 
 if (patch === "" || !existsSync(patch)) {
@@ -51,7 +60,8 @@ if (baseline !== null && baseline.files !== null && typeof baseline.files === "o
 {
   const state = readLoadState(MEMORY_DIR);
   const newest = newestCodeMtime(pluginDir, runtimeFiles(pluginDir));
-  if (isInstanceFresh({ loadedAt: Date.parse(String(state?.loadedAt ?? "")), newest })) {
+  const loadedAt = instanceLoadedAtOf(state);
+  if (isInstanceFresh({ loadedAt, newest })) {
     console.log("运行实例已是当前代码，无需重载。");
     process.exit(0);
   }

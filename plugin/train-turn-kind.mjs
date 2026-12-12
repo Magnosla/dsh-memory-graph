@@ -9,7 +9,8 @@ import { classifyTurn, DEFAULT_RULES, PROTOCOL_KIND_IDS, kindLabel } from "./lib
 import { kindOfLabel as labelToKind, protocolLabels } from "./lib/confirm.mjs";
 import { FEATURE_VERSION, FEATURE_BUCKETS, featuresFor } from "./lib/turn-kind-features.mjs";
 import { MEMORY_DIR } from "./lib/paths.mjs";
-import { readText, writeText } from "./lib/text-io.mjs";
+import { readText } from "./lib/text-io.mjs";
+import { replaceText } from "./lib/atomic.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN = HERE;
@@ -188,11 +189,16 @@ if (samples.length === 0) {
   process.exit(1);
 }
 
-writeText(
+// PS-N3（2026-12-11）：下面三份都是插件运行期消费物（seed JSONL / candidate / model），
+// 半截 JSON 比没有文件更糟——消费方解析失败比「文件不存在」更难查。整份替换只走
+// lib/atomic.mjs 的 replaceText（内部即 writeTextAtomic；writeTextAtomic 本身被契约
+// write.text 禁止在 atomic 之外调用）。backup:false：内容整份派生，.bak 没有价值（PS-7 同口径）。
+replaceText(
   SEED_JSONL,
   `${all
     .map((item) => JSON.stringify({ row: item.row, text: item.text, label: item.label, verified: item.verified, source: item.source ?? "seed" }))
     .join("\n")}\n`,
+  { backup: false },
 );
 
 const counts = new Array(CLASSES.length).fill(0);
@@ -228,8 +234,8 @@ const model = {
   counts: { seed: seed.length, corrections: corrections.length, verified: verified.length, unverified: unverified.length, classes: counts },
   metrics: { rules: rulesMetrics, model: modelMetrics, gate },
 };
-writeText(CANDIDATE, `${JSON.stringify(model)}\n`);
-if (gate) writeText(MODEL, `${JSON.stringify(model)}\n`);
+replaceText(CANDIDATE, `${JSON.stringify(model)}\n`, { backup: false });
+if (gate) replaceText(MODEL, `${JSON.stringify(model)}\n`, { backup: false });
 
 const percent = (value) => (value === null ? "n/a" : `${(value * 100).toFixed(1)}%`);
 console.log(`seed=${seed.length} verified=${verified.length} unverified=${unverified.length} corrections=${corrections.length}`);

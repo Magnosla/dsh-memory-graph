@@ -8,7 +8,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { check, freshRoot, makeHarness, PLUGIN, runEach, skip } from "../harness.mjs";
+import { check, freshRoot, PLUGIN, runEach, skip } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import {
   ENCODING_PREFIX,
   approvePsEscalation,
@@ -17,6 +18,7 @@ import {
   escalationTargets,
   isWider,
   modeRank,
+  psResultOf,
   runPsCommand,
   runPsSmoke,
 } from "../../lib/ps-shell.mjs";
@@ -519,10 +521,54 @@ async function testGuardResolveDirService() {
 function testFailureClass() {
   check("ps：非零退出不算通道坏（分类）", classifyRun({ timedOut: false, exitCode: 7, stdout: { text: "x" }, stderr: { text: "" } }).broken === false);
   check("ps：超时按命令失败（不算通道坏）", classifyRun({ timedOut: true, stdout: { text: "" }, stderr: { text: "" } }).broken === false);
-  check("ps：解码失败是通道坏", classifyRun({ timedOut: false, stdout: { text: "ok\uFFFD" }, stderr: { text: "" } }).reason === "decode");
+  // 2026-12-12（FFFD 判据改口径）：只有截断保留段的**首字符**可能是半个 UTF-8 字符
+  // （宿主 dsh-subprocess-local/lib/output.js:129-131 字节级切头、189-199/230-237 整段解码），
+  // 剥掉；其余位置的 U+FFFD 是内容，不判 decode（旧口径会把合法输出判成 [ps: output decode failed]）。
+  const fffdResult = (stdout, options = {}) =>
+    psResultOf("C:\\ws", {
+      exitCode: options.exitCode ?? 0,
+      signal: null,
+      timedOut: false,
+      aborted: false,
+      timeoutMs: 1000,
+      stdout,
+      stderr: options.stderr ?? { text: "", truncated: false },
+    });
+  const headArtifact = fffdResult({ text: "\uFFFDok", truncated: true });
   check(
-    "ps：截断边界的替换字符不算解码失败",
-    classifyRun({ timedOut: false, stdout: { text: "\uFFFD", truncated: true }, stderr: { text: "", truncated: false } }).broken === false,
+    "ps：截断首字节伪影被剥掉且不算通道坏",
+    headArtifact.stdout.text === "ok" && headArtifact.channel.broken === false,
+    JSON.stringify({ text: headArtifact.stdout.text, channel: headArtifact.channel }),
+  );
+  const midFffd = fffdResult({ text: "ok\uFFFD", truncated: false });
+  check(
+    "ps：未截断的中段 FFFD 原样保留、不算通道坏",
+    midFffd.stdout.text === "ok\uFFFD" && midFffd.channel.broken === false,
+    JSON.stringify({ text: midFffd.stdout.text, channel: midFffd.channel }),
+  );
+  const notTruncatedHead = fffdResult({ text: "\uFFFDx", truncated: false });
+  check(
+    "ps：未截断的首字节 FFFD 也不剥（是内容）",
+    notTruncatedHead.stdout.text === "\uFFFDx" && notTruncatedHead.channel.broken === false,
+    JSON.stringify(notTruncatedHead.stdout),
+  );
+  const bothFffd = fffdResult({ text: "\uFFFDok\uFFFD", truncated: true });
+  check(
+    "ps：截断只剥第一位，中段 FFFD 保留",
+    bothFffd.stdout.text === "ok\uFFFD" && bothFffd.channel.broken === false,
+    JSON.stringify(bothFffd.stdout),
+  );
+  const failedExit = fffdResult({ text: "e\uFFFD", truncated: false }, { exitCode: 7 });
+  check(
+    "ps：非零退出 + FFFD 不算通道坏、仍按退出码失败",
+    failedExit.channel.broken === false && failedExit.exitCode === 7 && !renderPsResult(failedExit).includes("decode failed"),
+    JSON.stringify({ channel: failedExit.channel, exitCode: failedExit.exitCode }),
+  );
+  const stderrArtifact = fffdResult({ text: "", truncated: false }, { stderr: { text: "\uFFFDerr", truncated: true } });
+  check(
+    "ps：stderr 截断首字节也剥掉且不算通道坏",
+    stderrArtifact.stderr.text === "err" && stderrArtifact.channel.broken === false,
+    JSON.stringify(stderrArtifact.stderr),
   );
   check("ps：拿不到结果按起进程失败", classifyRun(null).reason === "spawn");
 }
@@ -826,6 +872,35 @@ function testToolDefinition() {
     stdout: { text: "tail", truncated: true, spillPath: "C:\\tmp\\spill.log" },
   });
   check("ps：渲染截断与 spill 路径", spilled.includes("[output truncated; full output: C:\\tmp\\spill.log]"), spilled);
+}
+
+// 2026-12-12（空值闸对齐）：workdir 是可选参数，空串曾被 resolveWorkdir 折成 session cwd，
+// 与身份卡的 empty=illegal 相反。现在空串是类型错，不想用就整个省略。
+async function testEmptyWorkdirGate() {
+  const tool = createPsTool({ defineTool, shell: fakeShell() });
+  let error = "";
+  try {
+    await tool.execute({ command: "Get-Date", workdir: "" }, {});
+  } catch (thrown) {
+    error = String(thrown?.message ?? thrown);
+  }
+  check(
+    "ps：workdir 空串被拒（不落 session cwd）",
+    error.includes("workdir 不能为空字符串") && error.includes("整个省略该字段"),
+    error || "没有报错",
+  );
+  // 2026-12-12：四个字段统一 trim 判空——纯空白与空串同口径；省略仍可用（空不是省略）。
+  error = "";
+  try {
+    await tool.execute({ command: "Get-Date", workdir: "   " }, {});
+  } catch (thrown) {
+    error = String(thrown?.message ?? thrown);
+  }
+  check(
+    "ps：workdir 纯空白被拒（与空串同口径）",
+    error.includes("workdir 不能为空字符串"),
+    error || "没有报错",
+  );
 }
 
 async function testToolExecute() {
@@ -1144,6 +1219,21 @@ async function testEscalatePairing() {
   } catch (caught) {
     onlyJustification = String(caught?.code ?? "");
   }
+  // NULL-1（2026-12-12）：String(null) = "null" 非空 → 旧实现放行，审批话术会渲染成「权限：null」。
+  let nullJustification = "";
+  try {
+    await tool.execute(
+      { command: "Get-Date", sandbox_permissions: "workspace-write", justification: null },
+      { agent: makeAgent("s-esc-null") },
+    );
+  } catch (caught) {
+    nullJustification = String(caught?.code ?? "");
+  }
+  check(
+    "NULL-1：justification: null 被类型闸拒绝（不是当成空串）",
+    nullJustification === "SANDBOX_ESCALATION_INVALID_ARGUMENT",
+    JSON.stringify({ nullJustification }),
+  );
   check(
     "ps：提权参数必须成对（只给一个就拒）",
     onlyPermissions === "SANDBOX_ESCALATION_INVALID_ARGUMENT" &&
@@ -1530,7 +1620,7 @@ async function testLateWiringPorts() {
   }
 }
 
-export const covers = ["tools/ps.mjs", "lib/ps-shell.mjs", "lib/ps-activate.mjs", "lib/pwsh-guard.mjs", "lib/shell-workdir.mjs", "index.js", "lib/tool-face.mjs"];
+export const covers = ["tools/ps.mjs", "lib/ps-shell.mjs", "lib/ps-activate.mjs", "lib/pwsh-guard.mjs", "lib/shell-workdir.mjs", "index.js"];
 
 export async function run() {
   await runEach([
@@ -1547,6 +1637,7 @@ export async function run() {
     ["testStatusCombined", testStatusCombined],
     ["testWorkingDirectoryLate", testWorkingDirectoryLate],
     ["testToolDefinition", testToolDefinition],
+    ["testEmptyWorkdirGate", testEmptyWorkdirGate],
     ["testJobDefaultPath", testJobDefaultPath],
     ["testJobOverWindow", testJobOverWindow],
     ["testJobLateFailure", testJobLateFailure],

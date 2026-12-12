@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "./fs-kernel.mjs";
 import { dirname, basename, join } from "node:path";
 import { localStamp } from "./stamp.mjs";
-import { readBytes, readText, writeText } from "./text-io.mjs";
+import { readBytes, readText } from "./text-io.mjs";
 import { diffCount, treeHash } from "./change-set.mjs";
 import { baselinePathOf } from "./state-read.mjs";
 import { PATCH_FILE, clientName, entryName } from "./paths.mjs";

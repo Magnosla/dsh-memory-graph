@@ -1,4 +1,4 @@
-// 文档引用：`文件.md §N` / `§N.M` / `架构 D11`；解析失败即错误。
+// 文档引用：`文件.md §N` / `§N.M`；解析失败即错误。
 //
 // 拥有：引用的收集与解析（节标签、决策号）。
 // 不拥有：文档结构策略（lib/doc-policy.mjs）、写前拦截（lib/doc-guard.mjs）。
@@ -129,7 +129,7 @@ export function checkRefs(entries) {
     for (const match of text.matchAll(D_RE)) {
       const target = docOf(match[1]);
       reportDecision(entry, text, match.index, target, match[2]);
-      // E-9（2026-12-05）：同一列表里的后续编号也要核（`架构 D11、D12` 原先只看 D11）。
+      // E-9（2026-12-05）：同一列表里连写的编号也要核，不能只看第一个。
       let tail = text.slice(match.index + match[0].length);
       let base = match.index + match[0].length;
       let more;

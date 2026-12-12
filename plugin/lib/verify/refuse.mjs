@@ -28,11 +28,11 @@ export function verdictLine({ code, passed, failed } = {}) {
   return `VERDICT=${kind}${counts}`;
 }
 
-// mutate-check 的退出码（2026-11-23 对齐 verify 的原义）：0 绿；1 内容错（有变异没命中指定断言、
-// 或有未归因的跨变异冲突——该改的是断言或名单）；2 判不了（任务崩了/工具坏）。
+// mutate-check 的退出码（2026-11-23 对齐 verify 的原义）：0 绿；1 内容错（有变异没命中指定断言）；
+// 2 判不了（任务崩了/工具坏）。
 // 2 只留给「读不了/算不出」，别让 gate 往断言红方向查。
-export function mutationExitCode({ misses, conflicts, crashed = 0 }) {
+export function mutationExitCode({ misses, crashed = 0 }) {
   if (crashed > 0) return 2;
-  if (misses > 0 || conflicts > 0) return 1;
+  if (misses > 0) return 1;
   return 0;
 }

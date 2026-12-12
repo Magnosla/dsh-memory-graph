@@ -15,7 +15,7 @@
 // 把两者塞进一个变量，就会出现「备份目录落在归属根下、相对路径按归属根解析」这类分裂。
 // 2026-12-05：分隔符的**文本归一**也只留这里（posixPath / relPosix）——凡是把路径写成
 // posix 字符串的地方都调它们；canonPath / pathKey / isUnder 的比较语义不变。
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 
 /**
  * 工作区根取不到时的统一拒绝话术（2026-12-09 / HS-6）：原因 / 修法 / 本次未执行，三件齐。

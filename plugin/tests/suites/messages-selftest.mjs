@@ -2,10 +2,11 @@
 // 这些以前是手册里 50 行症状表的一部分；现在钉在测试里，改文案丢了修法会红。
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { check, freshRoot, makeHarness, testId } from "../harness.mjs";
+import { check, freshRoot, testId } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import { formatResults } from "../../lib/format.mjs";
 
-export const covers = ["*"];
+export const covers = ["*", "lib/model.mjs", "domains/intake.mjs", "lib/scope.mjs", "lib/format.mjs", "tools/search.mjs"];
 
 // 自带的空图：不依赖真实数据，变异检查的临时副本里也能跑。
 const EMPTY_GRAPH = JSON.stringify({ version: 1, savedAt: "", areas: { defs: {}, removed: [] }, nodes: [] });

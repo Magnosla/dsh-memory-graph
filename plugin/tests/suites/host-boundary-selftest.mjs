@@ -3,16 +3,117 @@
 // 拥有：本套件的断言；跨域断言只在这里留一份。
 // 不拥有：夹具（../harness.mjs）、其他套件的断言、场景编排（../selftest.mjs）。
 // 依赖：../harness.mjs + 下面这些模块。
-// covers: organs/injection.mjs, client.js, lib/inject.mjs
+// covers: organs/injection.mjs, client.js, lib/inject.mjs, wire/host-edge.mjs（view 透传）
 
-import { check, checkHas, freshRoot, makeHarness, PLUGIN, runEach } from "../harness.mjs";
+import { check, checkHas, freshRoot, PLUGIN, runEach } from "../harness.mjs";
+import { makeHarness } from "../plugin-harness.mjs";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { apply } from "../../index.js";
 import { createInjection } from "../../organs/injection.mjs";
-import { budgetOf, capOf, readManifest, readSource } from "../../lib/inject-read.mjs";
+import { budgetOf, capOf, DEFAULT_CAP, readManifest, readSource } from "../../lib/inject-read.mjs";
 import { kindTable } from "../../lib/turn-kind.mjs";
 import { CORRECTION_PREFIX } from "../../lib/confirm.mjs";
+import { createHostEdgeWire } from "../../wire/host-edge.mjs";
+
+// 2026-12-12（H1 / 01 §F）：投影 view() 是宿主可见数据，必须 lossless JSON。
+// 递归检查 undefined / 函数 / Symbol / BigInt / 非有限数 / 循环引用 / Symbol 键——这些会被
+// JSON 序列化静默丢掉或改形（数组里的 undefined 还会变 null），契约就失真。
+// 纯函数：输入任意值 → `[{ path, problem }]`；无问题返回 []。
+function losslessProblems(value) {
+  const problems = [];
+  const ancestors = new Map();
+  const walk = (node, path) => {
+    if (node === undefined) {
+      problems.push({ path, problem: "undefined（会被 JSON 静默丢掉）" });
+      return;
+    }
+    const type = typeof node;
+    if (type === "function") {
+      problems.push({ path, problem: "function（会被 JSON 丢掉）" });
+      return;
+    }
+    if (type === "symbol") {
+      problems.push({ path, problem: "symbol（会被 JSON 丢掉）" });
+      return;
+    }
+    if (type === "bigint") {
+      problems.push({ path, problem: "bigint（JSON.stringify 会抛）" });
+      return;
+    }
+    if (type === "number" && !Number.isFinite(node)) {
+      problems.push({ path, problem: `非有限数 ${String(node)}（会变 null）` });
+      return;
+    }
+    if (node === null || type !== "object") return;
+    if (ancestors.has(node)) {
+      problems.push({ path, problem: `循环引用（回指 ${ancestors.get(node)}）` });
+      return;
+    }
+    for (const symbolKey of Object.getOwnPropertySymbols(node)) {
+      problems.push({ path: `${path}[${String(symbolKey)}]`, problem: "symbol 键（会被 JSON 丢掉）" });
+    }
+    ancestors.set(node, path);
+    if (Array.isArray(node)) {
+      node.forEach((item, index) => walk(item, `${path}[${index}]`));
+    } else {
+      for (const [key, item] of Object.entries(node)) walk(item, `${path}.${key}`);
+    }
+    ancestors.delete(node);
+  };
+  walk(value, "$");
+  return problems;
+}
+
+async function testViewLossless() {
+  // 校验器单测：每类各 1 条问题（含 path）。
+  const cycle = {};
+  cycle.self = cycle;
+  const cases = [
+    ["undefined 字段", { a: undefined }],
+    ["函数字段", { f() {} }],
+    ["NaN", { n: NaN }],
+    ["循环对象", cycle],
+    ["Symbol 值", { s: Symbol("x") }],
+    ["BigInt", { b: 1n }],
+    ["Infinity", { i: Infinity }],
+  ];
+  for (const [label, value] of cases) {
+    const problems = losslessProblems(value);
+    check(
+      `H1 lossless 校验：${label} → 1 条`,
+      problems.length === 1 && typeof problems[0]?.path === "string" && problems[0].path.length > 0,
+      JSON.stringify(problems),
+    );
+  }
+  check("H1 lossless 校验：合法 JSON → 0", losslessProblems({ a: 1, b: [true, null, "x"], c: { d: 0 } }).length === 0, "");
+
+  // 真实 view()（投影注册后的 wire.view）必须 0 问题。
+  let def = null;
+  const wire = createHostEdgeWire({
+    ctx: {
+      agents: undefined,
+      get: (name) =>
+        name === "sessionProjections"
+          ? {
+              register: (value) => {
+                def = value;
+              },
+            }
+          : undefined,
+    },
+    turnkind: {
+      view: () => ({ kind: "verification", label: "验证型", budget: "≤5 步", evidence: [], kinds: kindTable() }),
+    },
+    sessionIdOf: () => "s-lossless",
+    utcIso: () => "2026-12-12T00:00:00.000Z",
+    review: null,
+  });
+  wire.register();
+  const view = def?.wire?.view?.({ sessionId: "s-lossless", text: "检查并决定", turn: 1, confirm: null });
+  const viewProblems = losslessProblems(view);
+  check("H1 view() 返回是 lossless JSON", viewProblems.length === 0, JSON.stringify(viewProblems));
+}
 
 async function testClientModule() {
   // 客户端模块在启动路径上：factory 必须显式接收 require（新徽标用了 React），apply 不能抛。
@@ -212,6 +313,124 @@ async function testClientModule() {
   );
 }
 
+// HS-N2（2026-12-11）：apply 期一次性 ctx.get('sessions') 并锁成变量，服务晚就绪就永久 null。
+// 这里用 fake ctx 复现「apply 时还没有、之后才有」：点完判错按钮必须刷新投影。
+// 修复前 refreshProjections 锁成 null → 不会刷新；修复后用时现取 → 会刷新。
+async function testClientLazyServices() {
+  const states = [];
+  let cursor = 0;
+  // 只给组件路径需要的最小 React：createElement 返回可遍历的描述树，useState 保留跨次渲染状态。
+  const React = {
+    createElement(type, props, ...children) {
+      return { type, props: props ?? {}, children: children.flat(Infinity) };
+    },
+    useState(initial) {
+      const at = cursor++;
+      if (!(at in states)) states[at] = typeof initial === "function" ? initial() : initial;
+      return [
+        states[at],
+        (value) => {
+          states[at] = typeof value === "function" ? value(states[at]) : value;
+        },
+      ];
+    },
+    useEffect() {},
+  };
+  let captured = null;
+  const window = { __ModuleLoader__: { load(spec) { captured = spec; } } };
+  const source = readFileSync(join(PLUGIN, "client.js"), "utf8");
+  new Function("window", source)(window);
+  const mod = captured.factory((id) => {
+    if (id === "react") return React;
+    throw new Error(`unexpected require: ${id}`);
+  });
+
+  const refreshCalls = [];
+  let sessionsReady = false;
+  const registered = [];
+  const ctx = {
+    get(name) {
+      if (name === "sessions") {
+        return sessionsReady ? { refreshProjections: (sessionId) => refreshCalls.push(sessionId) } : undefined;
+      }
+      if (name === "remote.commands") {
+        return { execute: () => Promise.resolve({ commandId: "c1", result: { kind: "success", text: "ok" } }) };
+      }
+      if (name === "remote") return {};
+      return undefined;
+    },
+    slots: {
+      inject(_key, callback) {
+        callback();
+      },
+      register(spec, component) {
+        registered.push({ spec, component });
+        return () => undefined;
+      },
+    },
+  };
+  mod.apply(ctx);
+  // 晚就绪：apply 之后 sessions 才可用。锁值的实现拿不到它。
+  sessionsReady = true;
+
+  const textOf = (node) => {
+    if (node === null || node === undefined || node === false) return "";
+    if (typeof node === "string" || typeof node === "number") return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join("");
+    return textOf(node.children);
+  };
+  const buttonsOf = (node, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (Array.isArray(node)) {
+      for (const child of node) buttonsOf(child, out);
+      return out;
+    }
+    if (node.type === "button") out.push(node);
+    buttonsOf(node.children, out);
+    return out;
+  };
+  const buttonOf = (tree, label) => buttonsOf(tree).find((item) => textOf(item).includes(label));
+
+  const target = registered.find((item) => item?.spec?.id === "memory-turn-kind");
+  check(
+    "HS-N2：fake ctx 能拿到徽标组件（sessions 晚就绪）",
+    target !== undefined,
+    JSON.stringify(registered.map((item) => item?.spec?.id)),
+  );
+  if (target === undefined) return;
+
+  const info = {
+    kind: "production",
+    label: "产出型",
+    kinds: [
+      { id: "production", label: "产出型" },
+      { id: "decision", label: "决策型" },
+    ],
+    correctionPrefix: "probe-",
+  };
+  const render = () => {
+    cursor = 0;
+    return target.component({ useProjection: () => info, sessionId: "session-x" });
+  };
+
+  let tree = render();
+  const badge = buttonOf(tree, "本轮：产出型");
+  check("HS-N2：fake ctx 能渲染出徽标按钮", badge !== undefined, JSON.stringify(buttonsOf(tree).map(textOf)));
+  if (badge === undefined) return;
+  badge.props.onClick();
+  tree = render();
+  buttonOf(tree, "决策型")?.props.onClick();
+  tree = render();
+  buttonOf(tree, "确认")?.props.onClick();
+  // commit 的刷新在 remote promise 的 then 里，等一个宏任务让整条链跑完。
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check(
+    "HS-N2：apply 时 sessions 未就绪，用时仍刷新投影（不锁值）",
+    refreshCalls.length === 1 && refreshCalls[0] === "session-x",
+    `refreshProjections 调用 ${JSON.stringify(refreshCalls)}`,
+  );
+}
+
 async function testInjection() {
   // 2026-11-09：静态注入改为数据文件（协议.md + inject.json）+ 代码拼接。
   const root = freshRoot("inject");
@@ -240,10 +459,10 @@ async function testInjection() {
       messages: [{ role: "user", content: [{ type: "text", text: "检查一下这段" }] }],
     });
     const hinted = h.status();
-    checkHas("状态行含机器类型", hinted, "本轮类型（机器）：验证型");
+    checkHas("状态行含机器类型", hinted, "本轮类型（机器粗判）：验证型");
     checkHas("机器类型带依据", hinted, "依据：检查");
     await h.fire("agent/pre-step", { agent, turn: 1, step: 1, messages: [] });
-    checkHas("工具步不覆盖回合类型", h.status(), "本轮类型（机器）：验证型");
+    checkHas("工具步不覆盖回合类型", h.status(), "本轮类型（机器粗判）：验证型");
     const surfaceAgent = {
       session: {
         id: "s-surface",
@@ -259,19 +478,19 @@ async function testInjection() {
     checkHas(
       "session 回退取到 user 文本",
       surfaceHarness.status(),
-      "本轮类型（机器）：验证型",
+      "本轮类型（机器粗判）：验证型",
     );
     checkHas(
       "重载后从 session 补出类型",
       makeHarness(root, surfaceAgent).status(),
-      "本轮类型（机器）：验证型",
+      "本轮类型（机器粗判）：验证型",
     );
     const emptyAgent = { session: { id: "s-empty" } };
     const emptyHarness = makeHarness(root, emptyAgent);
     await emptyHarness.fire("agent/pre-step", { agent: emptyAgent, turn: 2, step: 0, messages: [] });
     check(
       "空 pre-step 不写 unknown",
-      !emptyHarness.status().includes("本轮类型（机器）：未判定"),
+      !emptyHarness.status().includes("本轮类型（机器粗判）：未判定"),
       emptyHarness.status().slice(0, 200),
     );
     // 总预算截断：新实例，避开 60s 缓存。
@@ -343,7 +562,15 @@ async function testInjectionConfigInvalid() {
     check("capOf 照收有限数字", capOf({ maxChars: 500 }) === 500);
     check("capOf 拒绝布尔（旧实现 Number(true)=1）", errorOf(() => capOf({ maxChars: true })) !== null);
     check("capOf 拒绝数组（旧实现 Number([500])=500）", errorOf(() => capOf({ maxChars: [500] })) !== null);
-    check("budgetOf 拒绝布尔（旧实现 Number(true)=1）", !Number.isFinite(budgetOf({ budgetChars: true })));
+    // A7（2026-12-12 定稿）：空串不是「未设置」——两个键都必须抛配置非法；省略才是默认。
+    check("capOf 空串按配置非法抛（不是未设置）", errorOf(() => capOf({ maxChars: "" })) !== null);
+    check("budgetOf 空串按配置非法抛（不是未设置）", errorOf(() => budgetOf({ budgetChars: "" })) !== null);
+    check("budgetOf 非空非数字（布尔）抛错", errorOf(() => budgetOf({ budgetChars: true })) !== null);
+    check("budgetOf 非空非数字（字符串）抛错", errorOf(() => budgetOf({ budgetChars: "500" })) !== null);
+    check(
+      "budgetOf 0/负数抛错（与 capOf 同口径）",
+      errorOf(() => budgetOf({ budgetChars: 0 })) !== null && errorOf(() => budgetOf({ budgetChars: -5 })) !== null,
+    );
 
     // 单文件上限是布尔：不能说成「超出单文件预算」——那是配置非法。
     writeFileSync(
@@ -366,9 +593,21 @@ async function testInjectionConfigInvalid() {
     );
     const budgetSection = makeHarness(root, { session: { id: "s-budget-bool" } }).section();
     check(
-      "布尔 budgetChars 报配置不合法，不冒充超总预算",
-      budgetSection.includes("配置不合法") && !budgetSection.includes("超总预算"),
+      "布尔 budgetChars 抛配置错误，不冒充超总预算",
+      budgetSection.includes("静态注入读失败") && !budgetSection.includes("超总预算"),
       budgetSection.slice(0, 200),
+    );
+    // A7：空串按配置非法处理（不是未设置），静态注入读失败进状态行。
+    writeFileSync(
+      join(root, "inject.json"),
+      JSON.stringify({ budgetChars: "", protocol: { path: protocolPath, maxChars: "" } }),
+      "utf8",
+    );
+    const emptySection = makeHarness(root, { session: { id: "s-empty-cfg" } }).section();
+    check(
+      "空串预算/上限按配置非法报错（不是未设置）",
+      emptySection.includes("静态注入读失败"),
+      emptySection.slice(0, 200),
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -430,14 +669,54 @@ async function testInjectionSourceBase() {
   }
 }
 
-export const covers = ["organs/injection.mjs", "client.js", "lib/inject.mjs", "lib/inject-read.mjs"];
+// 2026-12-11（H1）：turnkind.view 判出混合型时带 mixed 标记，投影 view() 必须原样透传。
+// 红例：删掉 wire/host-edge.mjs view() 里的 `mixed: result.mixed === true || undefined`
+// → 第一条红（client 的 mixed 分支永不触发，徽标只说「未判定」，与状态行的混合型提示分裂）。
+async function testViewMixedPassthrough() {
+  let def = null;
+  let result = { kind: "unknown", label: "混合型", budget: "自行判断", evidence: [], mixed: true };
+  const wire = createHostEdgeWire({
+    ctx: {
+      agents: undefined,
+      get: (name) =>
+        name === "sessionProjections"
+          ? {
+              register: (value) => {
+                def = value;
+              },
+            }
+          : undefined,
+    },
+    turnkind: { view: () => result },
+    sessionIdOf: () => "s-mixed",
+    utcIso: () => "2026-12-11T00:00:00.000Z",
+    review: null,
+  });
+  wire.register();
+  const viewOf = () => def?.wire?.view?.({ sessionId: "s-mixed", text: "检查并决定", turn: 2, confirm: null });
+  const mixedView = viewOf();
+  check("H1 view() 透传 mixed", mixedView?.mixed === true, JSON.stringify(mixedView ?? null));
+  // 不是混合型的回合不下发 mixed 键：字段在不在本身是信息，别用 false 占位。
+  result = { kind: "verification", label: "验证型", budget: "≤5 步", evidence: [] };
+  const plainView = viewOf();
+  check(
+    "H1 非混合回合不下发 mixed",
+    plainView !== undefined && plainView.mixed === undefined,
+    JSON.stringify(plainView ?? null),
+  );
+}
+
+export const covers = ["organs/injection.mjs", "client.js", "lib/inject.mjs", "lib/inject-read.mjs", "wire/host-edge.mjs", "organs/turn-kind.mjs"];
 
 export async function run() {
   await runEach([
     ["testClientModule", testClientModule],
+    ["testClientLazyServices", testClientLazyServices],
     ["testInjection", testInjection],
     ["testInjectionMissingNotCached", testInjectionMissingNotCached],
     ["testInjectionConfigInvalid", testInjectionConfigInvalid],
     ["testInjectionSourceBase", testInjectionSourceBase],
+    ["testViewMixedPassthrough", testViewMixedPassthrough],
+    ["testViewLossless", testViewLossless],
   ]);
 }

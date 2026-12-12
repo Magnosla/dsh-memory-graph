@@ -1,0 +1,871 @@
+{
+  "entries": {
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "给了 --dir 但目录不存在 → 直接退出，不在深处报 ENOENT",
+      "assertion": "exit 1，stderr「数据目录不存在：<DIR>」；索引未读写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~2": {
+      "why": "默认数据目录缺失 → 报缺目录并退出 1",
+      "assertion": "exit 1，stderr 为 requireDataDir 的错误文本；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::requireWritable#exit:process.exit(1);~0335548a": {
+      "why": "索引有坏行/重复 → 拒绝重写，先让人修",
+      "assertion": "exit 1，stderr「索引有 N 行坏行/重复…拒绝重写。」；索引未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::requireWritable#exit:process.exit(1);~0335548a~2": {
+      "why": "索引读不到 → 拒绝重写，不拿空索引覆盖",
+      "assertion": "exit 1，stderr「索引读不到：…；拒绝重写。」；索引未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::writeAtomic#exit:process.exit(1);~0335548a": {
+      "why": "原子写失败 → 报错退出，不继续拿旧索引往下做",
+      "assertion": "exit 1，stderr 为原子写错误；原文件未动（临时文件已清）。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "diary.mjs::writeRows#exit:process.exit(1);~0335548a": {
+      "why": "索引整份重写失败 → 报错退出，不静默丢行",
+      "assertion": "exit 1，stderr 为错误文本；索引原内容未动（临时文件已清）。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "diary.mjs::read#exit:process.exit(2);~08c22dba": {
+      "why": "--offset/--limit 不是非负整数 → 参数错，退 2",
+      "assertion": "exit 2，stderr 含「要非负整数」与用法；不读索引。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~3": {
+      "why": "add 缺一句话 hook → 打用法，退 1",
+      "assertion": "exit 1，stderr 为 add 用法；索引与正文未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~4": {
+      "why": "器官写日记失败 → 报错退出，不报成功",
+      "assertion": "exit 1，stderr「日记索引写入失败（…）；正文已回滚」；索引未写。",
+      "semantic": "broken",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~5": {
+      "why": "list 读不到索引 → 报读不到，不报空列表",
+      "assertion": "exit 1，stderr「索引读不到：…；无法列出。」；不输出条目。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~6": {
+      "why": "unreviewed 读不到索引 → 不伪装成没有待检查项",
+      "assertion": "exit 1，stderr「索引读不到：…；无法列出未检查条目。」；无条目输出。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~7": {
+      "why": "show 读不到索引 → 不报「没有这个 id」",
+      "assertion": "exit 1，stderr「索引读不到：…；无法定位条目。」；不输出正文。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~8": {
+      "why": "show 的 id 不在索引 → 报没有这个 id，退 1",
+      "assertion": "exit 1，stderr「没有这个 id：<id>」；不输出正文。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~9": {
+      "why": "索引里的文件路径非法（越界/带分隔符）→ 拒绝读",
+      "assertion": "exit 1，stderr「非法文件路径：<file>」；不读盘外文件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~10": {
+      "why": "索引有行但正文缺失 → 指路 verify/gc，不吐裸栈",
+      "assertion": "exit 1，stderr「正文缺失：<id> <file>（跑 … verify / gc 查）」；无输出。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~11": {
+      "why": "mark 读不到索引 → 拒绝按 id 定位（不是没这个 id）",
+      "assertion": "exit 1，stderr「日记索引读不到：…；拒绝按 id 定位」；正文未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~12": {
+      "why": "mark 的 id 不存在 → 报没有这个 id",
+      "assertion": "exit 1，stderr「没有这个 id：<id>」；正文未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~13": {
+      "why": "mark 缺「一句话」→ 打用法，退 1",
+      "assertion": "exit 1，stderr 为 mark 用法；正文未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~14": {
+      "why": "mark 的正文缺失 → 不新建正文，退 1",
+      "assertion": "exit 1，stderr「正文缺失：<id> <file>（跑 … verify 查）」；未建文件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~15": {
+      "why": "archive 的 id 不存在 → 报没有这个 id",
+      "assertion": "exit 1，stderr「没有这个 id：<id>」；回收站与索引未动。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~16": {
+      "why": "archive 的正文/回收站路径非法 → 拒绝移动",
+      "assertion": "exit 1，stderr「非法文件路径：<file>」；未移动、索引未动。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~17": {
+      "why": "回收站目录建不出来 → 拒绝归档，索引未动",
+      "assertion": "exit 1，stderr「回收站目录不可用：<code>」；索引未动；回收站目录可能已创建。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~18": {
+      "why": "回收站清单读不到 → 拒绝归档，保持可重跑",
+      "assertion": "exit 1，stderr「回收站清单读不到：…；索引未动。」；文件未移；回收站目录可能已创建。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~19": {
+      "why": "回收站清单有坏行 → 拒绝归档，先让人修",
+      "assertion": "exit 1，stderr「回收站清单有 N 行坏行…索引未动。」；文件未移；回收站目录可能已创建。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~20": {
+      "why": "正文移进回收站失败（含复制兜底）→ 索引未动",
+      "assertion": "exit 1，stderr「移动失败：…；索引未动」；文件可能仍在原位；回收站目录可能已创建。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~21": {
+      "why": "正文不在、回收站也没有 → 不留半截状态",
+      "assertion": "exit 1，stderr「正文不在，回收站里也没有…」；索引未动；回收站目录可能已创建。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~22": {
+      "why": "trash 读不到清单 → 报读不到，不报空",
+      "assertion": "exit 1，stderr「回收站清单读不到：…」；无列表输出。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~23": {
+      "why": "purge 读不到回收站清单 → 不把读不到当空",
+      "assertion": "exit 1，stderr「回收站清单读不到：…」；不删任何文件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~24": {
+      "why": "purge 遇清单坏行 → 拒绝重写清单",
+      "assertion": "exit 1，stderr「回收站清单有 N 行坏行…拒绝重写」；不删文件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~25": {
+      "why": "purge 的 id 不在回收站 → 报没有这个 id",
+      "assertion": "exit 1，stderr「回收站里没有这个 id：<id>（直接删正文用 rm）」；不删。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~26": {
+      "why": "清单文件名不是回收站条目名（防删日志）→ 拒绝",
+      "assertion": "exit 1，stderr「清单里的文件名不合法：…」；不删任何文件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~27": {
+      "why": "回收站条目解析到 trash/ 之外 → 拒绝删除",
+      "assertion": "exit 1，stderr「非法文件路径：<name>」；不删任何文件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~28": {
+      "why": "回收站条目删不掉：清单已先重写，正文还在 → 报错并点明中间态",
+      "assertion": "exit 1，stderr「清单已删掉 <id> 这条记录，但正文没删掉：<path>（<code>）；回收站里会多一个没有清单记录的孤儿文件…」；清单此时已不含该 id（写序：清单 → 正文）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~29": {
+      "why": "verify 遇索引坏行 → 先修索引再对账",
+      "assertion": "exit 1，stderr「索引有 N 行坏行/重复，先修索引再对账」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~30": {
+      "why": "verify 读不到索引 → 退 1，不把读不到当通过",
+      "assertion": "exit 1，stderr「索引读不到：…」；不输出对账通过。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~31": {
+      "why": "verify 发现问题 → 列出并退 1，不报通过",
+      "assertion": "exit 1，stderr「对账失败：N 项」+最多 10 条明细；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~32": {
+      "why": "rm 的 id 不存在 → 报没有这个 id",
+      "assertion": "exit 1，stderr「没有这个 id：<id>」；索引未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "非失败：索引为空时 migrate 无事可做",
+      "assertion": "exit 0，stdout「索引为空，无需迁移。」；不写盘。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~33": {
+      "why": "migrate 读不到索引 → 拒绝迁移，不凭空重建",
+      "assertion": "exit 1，stderr「索引读不到：…；拒绝迁移」；索引未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~34": {
+      "why": "migrate 遇索引坏行 → 先修再迁，避免重写丢行",
+      "assertion": "exit 1，stderr「索引有 N 行坏行/重复…已拒绝」；索引未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(0);~17323d72~2": {
+      "why": "非失败：索引已是新格式，migrate 空转",
+      "assertion": "exit 0，stdout「索引已是新格式（N 条），无需迁移。」；不写盘。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "diary.mjs::<module>#exit:process.exit(0);~17323d72~3": {
+      "why": "非失败：dry-run 只报告，不写索引",
+      "assertion": "exit 0，stdout「（dry-run，未写入。）」；索引未写。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~35": {
+      "why": "迁移前快照失败 → 不改索引，先保住旧账",
+      "assertion": "exit 1，stderr「迁移前快照失败…未改索引」；索引未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "diary.mjs::<module>#exit:process.exit(1);~0335548a~36": {
+      "why": "认不出的子命令 → 打命令表并退 1",
+      "assertion": "exit 1，stdout 为命令用法表；不读不写任何文件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::parseArgs#throw:if (rootEq.length <= \"--root=\".length) t~4905030d": {
+      "why": "--root= 后没有目录 → parseArgs 抛错，主流程退 2",
+      "assertion": "抛 Error「--root= 缺目录」，main 捕获后 exit 2；不读图、不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::parseArgs#throw:if (value === undefined || value.startsW~fb0e2c46": {
+      "why": "--root 后缺值或跟了下一个选项 → 抛错退 2",
+      "assertion": "抛 Error「--root 缺目录」，main 捕获后 exit 2；不读图。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::parseArgs#throw:throw new Error(`未知参数：${arg}（可用：--apply ~b12821b8": {
+      "why": "未知参数 → 抛错退 2，不静默忽略（含 --apply 拼错）",
+      "assertion": "抛 Error「未知参数：<arg>（可用：…）」，main 捕获后 exit 2；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::<module>#exit:process.exit(2);~08c22dba": {
+      "why": "参数解析失败 → 打印错误并 exit 2",
+      "assertion": "exit 2，stderr 为 parseArgs 的错误文本；不读图、不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "读不到图 → 指路 --root，退 1",
+      "assertion": "exit 1，stderr「读不到图：<path>。改过数据目录就把 --root 指过去。」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::<module>#exit:process.exit(1);~0335548a~2": {
+      "why": "graph.json 解析失败 → 报失败退 1，不覆盖",
+      "assertion": "exit 1，stderr「graph.json 解析失败：…」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::<module>#exit:process.exit(1);~0335548a~3": {
+      "why": "自检发现区成员数变了 → 不写任何文件",
+      "assertion": "exit 1，stderr「自检失败：区成员数变了（…）。未写入任何文件。」；盘上未动。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::<module>#exit:process.exit(1);~0335548a~4": {
+      "why": "迁移结果不满足盘上不变量 → 不写任何文件",
+      "assertion": "exit 1，stderr「自检失败：…不变量 N 条。未写入任何文件。」；盘上未动。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "非失败：dry-run 只报告计划，不写文件",
+      "assertion": "exit 0，stdout 计划 JSON +「（dry-run：没写任何文件…）」；盘上未动。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "migrate-areas.mjs::<module>#exit:process.exit(0);~17323d72~2": {
+      "why": "非失败：图已是投影模型，无改动可做",
+      "assertion": "exit 0，stdout「已是投影模型：没有改动。」；图未写。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "migrate-areas.mjs::<module>#exit:process.exit(1);~0335548a~5": {
+      "why": "图 30 秒内刚被写过 → 拒绝覆盖，等会话闲",
+      "assertion": "exit 1，stderr 提示刚被写过、等会话闲下来或加 --force；图未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate-areas.mjs::<module>#exit:process.exit(1);~0335548a~6": {
+      "why": "写图失败 → 报没写，备份路径留给人回滚",
+      "assertion": "exit 1，stderr「没写 graph.json：…（备份在 <path>）」；图未被替换，备份保留。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "release.mjs::<module>#exit:process.exit(2);~08c22dba": {
+      "why": "缺 --version 或 --notes → 打用法并 exit 2",
+      "assertion": "exit 2，stderr 为 release 用法；不读 package/变更记录。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "release.mjs::<module>#exit:process.exit(2);~08c22dba~2": {
+      "why": "版本号不是 X.Y.Z → 拒绝发版，exit 2",
+      "assertion": "exit 2，stderr「版本号不合法：<version>」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "release.mjs::<module>#exit:process.exit(2);~08c22dba~3": {
+      "why": "日期不是真实日历日 → 拒绝发版，exit 2",
+      "assertion": "exit 2，stderr 含「日期不合法」；对照 tests/suites/release-selftest.mjs 的 check(\"release：--date 非法 exit 2\")。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "release.mjs::<module>#exit:process.exit(2);~08c22dba~4": {
+      "why": "package.json 不存在 → 报缺文件，不误报解析失败",
+      "assertion": "exit 2，stderr「package.json 不存在：…（这是缺文件，不是解析失败）」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "release.mjs::<module>#exit:process.exit(2);~08c22dba~5": {
+      "why": "package.json 不是合法 JSON → exit 2，不写任何文件",
+      "assertion": "exit 2，stderr「package.json 解析失败」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "release.mjs::<module>#exit:process.exit(2);~08c22dba~6": {
+      "why": "新版本不高于当前 → 拒绝发版，不降级覆盖",
+      "assertion": "exit 2，stderr「新版本必须大于当前 <current>（收到 <version>）」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "release.mjs::<module>#exit:process.exit(2);~08c22dba~7": {
+      "why": "bumpPackageVersion 失败（缺 version 等）→ 不写 package",
+      "assertion": "exit 2，stderr「没写 package.json：<原因>」；package 与变更记录均未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "release.mjs::<module>#exit:process.exit(2);~08c22dba~8": {
+      "why": "变更记录文件不存在 → 报缺文件，不误报插入失败",
+      "assertion": "exit 2，stderr「变更记录不存在：…（这是缺文件）」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "release.mjs::<module>#exit:process.exit(2);~08c22dba~9": {
+      "why": "插入变更记录失败 → 两份文件都还没写，安全停",
+      "assertion": "exit 2，stderr「没写任何文件（变更记录插入失败）：…」；package 未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "release.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "sync-docs 超时 → 版本已写，文档需重跑",
+      "assertion": "exit 1，stderr「sync-docs 超时：版本与变更记录已写…」；package/变更记录已落盘。",
+      "semantic": "broken",
+      "check": "text-template"
+    },
+    "release.mjs::<module>#exit:process.exit(1);~0335548a~2": {
+      "why": "sync-docs 失败 → 版本已写，文档未同步",
+      "assertion": "exit 1，stderr「sync-docs 失败：版本与变更记录已写…」；需重跑 sync-docs。",
+      "semantic": "broken",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::insertRow#throw:if (!validDate(date)) throw new Error(`日~c5d6f011": {
+      "why": "日期不合法 → insertRow 抛错，调用方不写盘",
+      "assertion": "抛 Error「日期不合法：…（要 YYYY-MM-DD，且是真实日历日）」；返回前未改文本。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::insertRow#throw:if (!VERSION.test(tag)) throw new Error(~05b87a5e": {
+      "why": "版本不像 X.Y.Z → 抛错，不插行",
+      "assertion": "抛 Error「版本不像 X.Y.Z：<version>」；未插行。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::insertRow#throw:if (typeof notes !== \"string\" || notes.t~ace21c27": {
+      "why": "变更说明不是字符串或为空 → 抛错",
+      "assertion": "抛 Error「变更说明不能为空」；未插行。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::insertRow#throw:if (/[\\r\\n|]/.test(notes)) throw new Err~7b3b253e": {
+      "why": "说明里有竖线或换行 → 会切坏表格，抛错",
+      "assertion": "抛 Error「变更说明里不能有竖线或换行…」；未插行。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::insertRow#throw:if (at < 0) throw new Error(\"缺主表结束标记，先手工~c47f68c2": {
+      "why": "变更记录缺主表结束标记 → 拒绝插入",
+      "assertion": "抛 Error「缺主表结束标记，先手工放一行 …」；未插行。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::insertRow#throw:if (appendix >= 0 && appendix < at) thro~6828955a": {
+      "why": "主表标记落在附录之后 → 位置不对，抛错",
+      "assertion": "抛 Error「主表标记在附录之后，位置不对」；未插行。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::insertRow#throw:throw new Error(`主表标记之后还有 ${late.length}~e34a76ac": {
+      "why": "主表标记之后还有日期行 → 先搬走再插，抛错",
+      "assertion": "抛 Error「主表标记之后还有 N 行日期行…」；未插行。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::insertRow#throw:if (lines.some((line) => parseRow(line)?~4810f7cb": {
+      "why": "版本已有一行 → 重复版本，抛错",
+      "assertion": "抛 Error「版本 v<tag> 已有一行」；未插行。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::insertRow#throw:throw new Error(`日期倒序：${date} 早于最后一行 ${p~bb1a3b2b": {
+      "why": "新日期早于表中最后一行 → 日期倒序，抛错",
+      "assertion": "抛 Error「日期倒序：<date> 早于最后一行 <date>」；未插行。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/changelog.mjs::validDate#return-false:if (!DATE.test(raw)) return false;~ba2bca97": {
+      "why": "日期形状不是 YYYY-MM-DD → 判非法，交给调用方拒",
+      "assertion": "返回 false；insertRow/release 按非法日期拒绝，不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate.mjs::<module>#exit:process.exit(2);~08c22dba": {
+      "why": "--root= 后没有目录 → 参数错，exit 2",
+      "assertion": "exit 2，stderr「--root= 缺目录」；不读 events/图。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate.mjs::<module>#exit:process.exit(2);~08c22dba~2": {
+      "why": "--root 后缺值或跟了下一个选项 → exit 2",
+      "assertion": "exit 2，stderr「--root 缺目录」；不读盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate.mjs::<module>#exit:process.exit(2);~08c22dba~3": {
+      "why": "未知参数 → exit 2，不静默忽略拼错的 --apply",
+      "assertion": "exit 2，stderr「未知参数：<arg>（可用：…）」；不读盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate.mjs::<module>#exit:process.exit(2);~08c22dba~4": {
+      "why": "对现场库 --apply → 迁移已退役，拒绝重建今天的图",
+      "assertion": "exit 2，stderr 含「已退役」；对照 tests/suites/guards-selftest.mjs 的 check(\"migrate：现场库拒绝 --apply\")。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "migrate.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "读不到 events.jsonl → 报路径与原因，退 1",
+      "assertion": "exit 1，stderr「读不到事件日志：<path>（<code>）。」；不写图。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate.mjs::<module>#exit:process.exit(1);~0335548a~2": {
+      "why": "dry-run 结果违反盘上不变量 → exit 1 并列出",
+      "assertion": "exit 1，stderr 含「不满足盘上不变量」；对照 tests/suites/guards-selftest.mjs 的 check(\"migrate dry-run：坏图 exit 1\")。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "migrate.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "非失败：dry-run 只报告，不写任何文件",
+      "assertion": "exit 0，stdout「（dry-run：没写任何文件；确认后加 --apply）」；图未写。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "migrate.mjs::<module>#exit:process.exit(1);~0335548a~3": {
+      "why": "目标图已存在且没 --force → 拒绝覆盖，exit 1",
+      "assertion": "exit 1，stderr「graph.json 已存在：…确认后加 --force」；图未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate.mjs::<module>#exit:process.exit(1);~0335548a~4": {
+      "why": "图 30 秒内刚被写过 → 拒绝覆盖，等会话闲",
+      "assertion": "exit 1，stderr 提示刚被写过、等会话闲再重跑 --apply；图未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "migrate.mjs::<module>#exit:process.exit(1);~0335548a~5": {
+      "why": "写图失败（含 STALE）→ 报没写，退出 1",
+      "assertion": "exit 1，stderr「没写 graph.json：…」（STALE 时提示重跑）；图未被半截覆盖。",
+      "semantic": "rejected",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "reload.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "找不到 patch（没给路径且无 DSH_PROFILE_DIR）→ 退 1",
+      "assertion": "exit 1，stderr「找不到 patch：<path 或提示>」；不写 marker。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "reload.mjs::<module>#exit:process.exit(1);~0335548a~2": {
+      "why": "baseline 存在但读不出 → 拒绝重载，不 fail-open",
+      "assertion": "exit 1，stderr「未重载：.gate-baseline.json 存在但读不出…」；patch 未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "reload.mjs::<module>#exit:process.exit(1);~0335548a~3": {
+      "why": "代码树与最近一次 gate 不一致 → 拒绝上线",
+      "assertion": "exit 1，stderr「未重载：代码树与最近一次 gate 不一致…」；patch 未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "reload.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "非失败：运行实例已是当前代码，重载是空转",
+      "assertion": "exit 0，stdout「运行实例已是当前代码，无需重载。」；patch 未改。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "reload.mjs::<module>#exit:process.exit(1);~0335548a~4": {
+      "why": "patch 读不到（missing）→ 拒绝重载，退 1",
+      "assertion": "exit 1，stderr「未重载：patch 不存在：<path>」；patch 未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "reload.mjs::<module>#exit:process.exit(1);~0335548a~5": {
+      "why": "patch 里没有可用 marker 或标记重复 → 拒绝",
+      "assertion": "exit 1，stderr「未重载：<plan.error>」；patch 未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "reload.mjs::<module>#exit:process.exit(0);~17323d72~2": {
+      "why": "非失败：marker 已是目标行，无需改动",
+      "assertion": "exit 0，stdout「标记已是 <line>，未改动」；patch 未写。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "reload.mjs::<module>#exit:process.exit(1);~0335548a~6": {
+      "why": "写 marker 失败（含 STALE）→ 未重载，重跑一次",
+      "assertion": "exit 1，stderr「未重载：…」（STALE 提示重跑）；patch 未改。",
+      "semantic": "rejected",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "reload.mjs::<module>#exit:process.exit(2);~08c22dba": {
+      "why": "写后等不到新实例激活 → exit 2 并留失败标记",
+      "assertion": "exit 2，stderr 为激活失败行；已写 reload-failure 与 reload-failed 事件；reload-failure.json 与 reload-failed 事件已写；内容未校验。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "sync-docs.mjs::skip#exit:process.exit(2);~08c22dba": {
+      "why": "现场手册没有 auto 区 → 拒绝静默跳过，exit 2",
+      "assertion": "exit 2，stderr「现场手册没有可用的自动区：…」；文档未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "sync-docs.mjs::skip#exit:process.exit(0);~17323d72": {
+      "why": "非失败：副本里找不到文档或标记，跳过同步",
+      "assertion": "exit 0，stdout「跳过：找不到 <DOC>…（副本里正常）」；不写盘。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "sync-docs.mjs::uncomputable#exit:process.exit(2);~08c22dba": {
+      "why": "算不出该写什么（读不到/坏编码）→ 文档不改进，exit 2",
+      "assertion": "exit 2，stderr「算不出该写什么：<reason>。文档未改动。」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "sync-docs.mjs::<module>#exit:process.exit(2);~08c22dba": {
+      "why": "--check 发现问题 → 列出并 exit 2，文档未写",
+      "assertion": "exit 2，stderr 为问题列表 + 重跑提示；文档未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "sync-docs.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "非失败：--check 一致，无需改动",
+      "assertion": "exit 0，stdout「一致：<summary>，都在地图里。」；不写盘。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "sync-docs.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "文档写不进去 → 报可能仍是旧版，exit 1",
+      "assertion": "exit 1，stderr「写不进去：…（文档可能仍然是旧的）」；文档未半截覆盖。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "sync-docs.mjs::<module>#exit:process.exit(1);~0335548a~2": {
+      "why": "locale 写不进去 → 报文件名，exit 1",
+      "assertion": "exit 1，stderr「写不进去：locale/<name>（…）」；该文件未半截覆盖。",
+      "semantic": "rejected",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "sync-docs.mjs::<module>#exit:if (!existsSync(DOC)) process.exit(0);~e15dc55f": {
+      "why": "非失败：文档不存在，收尾时静默跳过",
+      "assertion": "exit 0，不写任何文件（DOC 不存在，无需收尾）。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/docs-backup.mjs::createDocsBackupGuard#throw:throw new Error(\"createDocsBackupGuard 需~bd8e1f7f": {
+      "why": "没给 workspaceRoot → 构造守卫即抛错，不静默用错根",
+      "assertion": "抛 Error「createDocsBackupGuard 需要 workspaceRoot…」；未建守卫、不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/docs-backup.mjs::isMemoryDoc#return-false:if (parse(base).root.toLowerCase() !== p~8370b4d7": {
+      "why": "非失败：基路径与目标跨盘，relative 不可算",
+      "assertion": "返回 false（非记忆文档）；调用方按未命中放行，不备份。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/docs-backup.mjs::isMemoryDoc#return-false:if (rel.startsWith(\"..\")) return false;~44fc598f": {
+      "why": "非失败：目标在文档目录之外（rel 以 .. 开头）",
+      "assertion": "返回 false（非记忆文档）；不备份、不拦截。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/docs-backup.mjs::isMemoryDoc#return-false:if (!rel.toLowerCase().endsWith(\".md\")) ~7ce43e97": {
+      "why": "非失败：目标不是 .md",
+      "assertion": "返回 false；不备份、不拦截。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/docs-backup.mjs::isMemoryDoc#return-false:if (/^(?:data|experiments|\\.backups)\\//.~93312915": {
+      "why": "非失败：目标在 data/experiments/.backups 下",
+      "assertion": "返回 false；不备份、不拦截。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/docs-backup.mjs::isMemoryDoc#return-false:if (rel.includes(\"/backups/\")) return fa~fa67a1c6": {
+      "why": "非失败：目标在 /backups/ 路径里",
+      "assertion": "返回 false；不备份、不拦截。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "lib/docs-backup.mjs::isDocPath#return-false:if (abs === null) return false;~126fc3c3": {
+      "why": "非失败：路径解析不出绝对目标（null）",
+      "assertion": "返回 false；调用方按未命中放行，不备份。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "changelog.mjs::<module>#exit:process.exit(2);~08c22dba": {
+      "why": "变更记录文件不存在 → 报缺文件，exit 2",
+      "assertion": "exit 2，stderr「没写：变更记录不存在（<path>）。」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "changelog.mjs::<module>#exit:process.exit(2);~08c22dba~2": {
+      "why": "--check 查出标记/日期/表格问题 → exit 2",
+      "assertion": "exit 2，stderr 为 problems 列表；文件未改。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "changelog.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "非失败：--check 全部通过",
+      "assertion": "exit 0，stdout「一致：标记唯一、位置对、日期不减…」；文件未改。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "changelog.mjs::<module>#exit:process.exit(2);~08c22dba~3": {
+      "why": "写变更记录失败 → 报错 exit 2，不静默",
+      "assertion": "exit 2，stderr「没写：<error.message>」；文件未动（原子写已清临时文件）。",
+      "semantic": "broken",
+      "check": "text-template",
+      "via": [
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(`写入失败：${tmp}（${error?.co~30ccfb50",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa",
+        "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
+      ]
+    },
+    "gate.mjs::autoReloadNote#throw:if (checked.missing) throw new Error(`pa~09aeb66f": {
+      "why": "patch 在读前消失 → 抛错，重试一次后记 failed",
+      "assertion": "抛 Error「patch 不存在：…」被本函数 catch；重试后返回 failed:true，不向调用方抛。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::autoReloadNote#throw:if (!plan.ok) throw new Error(plan.error~1241282b": {
+      "why": "marker 缺失/重复 → planReload 拒绝，重试后 failed",
+      "assertion": "抛 Error(plan.error) 被 catch；重试后返回 failed:true，patch 未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "CLI --help：打印可用参数后 exit 0（2026-12-12 统一参数解析 lib/cli-args.mjs）",
+      "assertion": "stdout「可用参数：」；不跑 gate、不写 baseline；退出码 0。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::<module>#exit:process.exit(2);~08c22dba": {
+      "why": "未知参数（含拼错）→ exit 2，不静默跳过变异检查",
+      "assertion": "exit 2，stderr「未知参数：…。gate 只认 …」；不跑 gate。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::<module>#exit:process.exit(2);~08c22dba~2": {
+      "why": "gate 自身崩（文件锁/读不出）→ exit 2，标工具坏",
+      "assertion": "exit 2，stderr「!! gate 崩了…」+ stdout「VERDICT=red（工具坏，exit 2…）」；不写 baseline。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "index.js::apply#throw:throw error;~8c468a57": {
+      "why": "applyPlugin 抛错 → 先写 load-state=failed 再重抛",
+      "assertion": "load-state 落盘 phase=failed（含 error/stack）；异常重抛，插件加载失败；若 load-state 写失败，新错误会代替原错误上抛。",
+      "semantic": "broken",
+      "check": "text-template"
+    },
+    "index.js::startPsActivation#throw:throw new Error(\"tools.restrict 不可用\");~7eeb47fb": {
+      "why": "宿主没有 tools.restrict → 抛错，该 agent 的 ps 不放行",
+      "assertion": "抛 Error「tools.restrict 不可用」；attach 收成 state=failed，不向 agent 创建抛。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "index.js::applyPlugin#throw:throw new Error(~5233f2aa": {
+      "why": "维护工具名单与注册表不一致 → 拒绝加载插件",
+      "assertion": "抛 Error 点名名单多出/注册表多出的工具；apply 写 load-state=failed 后重抛。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "index.js::applyPlugin#throw:throw new Error(~5233f2aa~2": {
+      "why": "实际注册工具与名单不一致 → 拒绝加载",
+      "assertion": "抛 Error「工具面与注册表不一致…」；apply 写 load-state=failed 后重抛。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "arch-report.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "非失败：--calls 报告分支正常结束",
+      "assertion": "exit 0，stdout 为契约调用点报告；不写盘。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "code-overview.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "非失败：--help / -h 只打印用法",
+      "assertion": "exit 0，stdout 为用法；不写文件。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "graph-report.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "未捕获异常 → 只打一行诊断，exit 1（不吐栈）",
+      "assertion": "exit 1，stderr「graph-report 失败：<message>」；不输出栈。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "graph-stats.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "读不到/解析不了 graph.json → 报路径与原因，exit 1",
+      "assertion": "exit 1，stderr「读不到图：<path>（…）。改过数据目录就把 DSH_MEMORY_DATA 指过去。」；无统计输出。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "train-turn-kind.mjs::<module>#exit:process.exit(1);~0335548a": {
+      "why": "seed 与 correction 都没可用样本 → 不训练、不写候选",
+      "assertion": "exit 1，stderr「没有可用样本…不训练，也不写候选模型。」；不写盘。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::declReportStep#return-false:return false;~dabbdf16": {
+      "why": "decl 引擎 exit≠0 → 报告不可信，按仪器坏返回 false",
+      "assertion": "返回 false；日志「!! decl 报告失败（exit N）：…」+≤5 行错误摘要；gate 判红；本轮报告未写出（旧报告已先删）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::declReportStep#return-false:return false;~dabbdf16~2": {
+      "why": "引擎 exit 0 却没写出报告 → 按仪器坏返回 false",
+      "assertion": "返回 false；日志「!! decl 报告读不到（<name>.json）…」；该报告不存在/读不出（旧报告已先删）；gate 判红。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::declReportStep#return-false:return false;~dabbdf16~3": {
+      "why": "报告不是条目数组 → 形状坏，按仪器坏返回 false",
+      "assertion": "返回 false；日志「!! decl 报告形状不对（<name>.json）…」；报告不被当条目数组使用，gate 判红。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "index.js::apply#throw:if (configProblems.length > 0) throw new~fabc63e6": {
+      "why": "config.maintenance/loadState/docSync 不是严格布尔（字符串/数字）→ 配置错误，加载失败",
+      "assertion": "抛「配置错误：config.X 必须是布尔…整个省略该字段才取默认」；不进入运行期。测试：host-boundary 的布尔拒载用例。",
+      "semantic": "rejected",
+      "check": "executable"
+    },
+    "covers-gap.mjs::<module>#return-false:if (!file.endsWith(\".mjs\")) return false~51d9f116": {
+      "why": "非 .mjs/.js 文件不参与源文件集合（SKIP 目录同理）",
+      "assertion": "返回 false：该文件不进 sources，不参与三源缺口对账。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "covers-gap.mjs::readJson#throw:if (!existsSync(path)) throw new Error(`~77318e4c": {
+      "why": "三源判据要求 spawn-read.json / untested.json 必须存在；读不到是仪器坏，不能当空表静默绿",
+      "assertion": "抛「<rel> 不存在（三源判据要求它存在）」；covers-gap 非 0 退出。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "lib/selection-graph.mjs::readJson#return-empty:return null;~4ad2292c": {
+      "why": "选择器的登记表读不到（夹具/副本缺 spawn-read/untested）→ 按空表处理，不阻断选择",
+      "assertion": "返回 null；selectionInputs 用 ?? [] 兜底，选择继续。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::execute#swallowed-catch:} catch (error) {~7a9b78c9~5": {
+      "why": "DI 扫描失败被吞：套件选择退回 import 闭包（DI 边仅补强，不是唯一来源）",
+      "assertion": "catch 不退出：选择继续、violation 仍照常产；不影响 gate 判定。",
+      "semantic": "control",
+      "check": "none"
+    }
+  }
+}

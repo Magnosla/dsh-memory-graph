@@ -14,6 +14,7 @@ import { readText } from "./text-io.mjs";
 import { catalog } from "./verify/catalog.mjs";
 import { mutationObjects, parseMutationTable } from "./mutation-table.mjs";
 import { expectProblems } from "./verify/expects.mjs";
+import { literalCheckNames } from "./check-names.mjs";
 import { MUTATION_TIMEOUT_MS, VERIFY_TIMEOUT_MS, timedOut } from "./verify/timeouts.mjs";
 
 /** 静态核变异 expect 名：默认链路不跑变异时，写错名（或断言被改名）无人发现。只核「名字真实存在」。 */
@@ -45,23 +46,20 @@ export function expectNameProblems(pluginDir, selftestOutPath) {
   // 2026-12-10（GA-3）：读不到/解不出 ≠ 一条 expect 都不存在。返回一条自成一体的「清单读不到」，
   // 不再拿空清单去 expectProblems 逐条判「不存在」——那会把真因说成断言改名（且 gate 红得没方向）。
   // 没有变异条目时没有名字要核：空清单不是问题（夹具/副本里常见），别把它变成 gate 的失败。
-  let assertions;
+  // 2026-12-12（§L 前置 5）：断言名 = tests/suites 直接 check("…") 的字面量 ∪ 本次 selftest 输出里的已知断言名。
+  // 前者覆盖选跑没执行到的直接断言；后者覆盖「名字放在表/循环里传给 check(name)」的形态——那些名字虽是真字面量，
+  // 但不在 check( 的相邻位置，单看静态扫描会漏。输出缺失时只用字面量集，不报「读不到」。
+  const literalNames = literalCheckNames(pluginDir);
+  const assertions = new Set(literalNames);
   try {
-    assertions = catalog({ selftestText: readText(selftestOutPath) }).assertions;
-  } catch (error) {
-    if (mutations.length === 0) return [];
-    return [
-      `断言清单读不到（${selftestOutPath}）：${String(error?.code ?? error?.message ?? error).slice(0, 160)}` +
-        "——变异 expect 名本回合核不了；先修 selftest 输出，别按「名字不存在」改断言。",
-    ];
+    for (const name of catalog({ selftestText: readText(selftestOutPath) }).assertions) assertions.add(name);
+  } catch {
+    // 输出不可用（夹具/选跑）：静态字面量集仍然有效；不把「没输出」判成断言改名。
   }
-  if (assertions.length === 0 && mutations.length > 0) {
-    return [
-      `断言清单是空的（${selftestOutPath}）：变异 expect 名本回合核不了（输出形状变了或 selftest 没跑）` +
-        "——先修 selftest 输出，别按「名字不存在」改断言。",
-    ];
+  if (assertions.size === 0 && mutations.length > 0) {
+    return [`断言清单是空的（tests/suites 静态扫描 + selftest 输出都取不到名字）：变异 expect 名本回合核不了`];
   }
-  return expectProblems({ mutations, assertions });
+  return expectProblems({ mutations, assertions: [...assertions] });
 }
 
 export function defaultRun(pluginDir) {

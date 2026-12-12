@@ -1,0 +1,436 @@
+{
+  "$howTo": [
+    "身份卡（报告模式）：全部已注册工具参数，一参数一张卡。工具文件/参数集合由 tests/decl/identity-card.mjs 用 readdir 扫 tools/*.mjs 得到（不硬编码文件名或参数清单）；卡按 tool::param 身份存放，同名参数跨工具不合并。",
+    "type 是分支数组（union 原生支持），每个分支独立声明 shape 与 empty：卡的主张 = illegal（默认，空是类型错）| meaningful（空有 distinct 语义，必须显式）| equivalent（2026-12-12 第三态：实现接受空、但空与省略等价、没有 distinct 语义——宽容但必须显式登记）。nullPolicy 全局唯一 error；consumerProbe = 消费点由机器推导与卡对拍；gate = 类型闸种类（typeof=实现里有显式类型/域判据；coerce=只有 String()/?? 归一）。卡字段闭集 = tool/param/type/required/nullPolicy/consumerProbe/gate；normalize 已移除（2026-12-12）：工具实参来自 JSON，深拷贝无必要，归一层不实现。",
+    "2026-12-12 起 empty 的**实况是三值观测**（tests/decl/identity-card.mjs 的 live()）：rejected（实现拒空：判空/长度闸、`args.x === \"\"`、checkAreaName/validateEscalationArgs、enum/闭合集合）、accepted（有类型闸、无拒空判据）、unknown（连类型闸都找不到）。观测值不再折成卡的 illegal/meaningful。",
+    "对拍分两类，分开计数、分开打印：①差异（kind=declared-vs-live）＝卡 illegal 而实况 accepted，或卡 meaningful 而实况 rejected，或卡 equivalent 而实况 rejected（实现比声明严）/ accepted 但有 distinct 语义；②政策推定（kind=drifted，单列）＝卡 meaningful 而实况 accepted，但实现/文案没有 distinct 空语义 → 按 02 §0 视为该拒，**不折进实况值**。卡 equivalent 与实况 accepted + 无 distinct 语义**一致**（不再产政策推定）。实况 empty unknown 落 unknown-live。",
+    "现役 meaningful 卡：memory_write.area（空数组表示不分区）、memory_set_area.area（空数组表示摘成未分区）、memory_cite.ids（可以为空数组；required，空数组＝不主张）、memory_area.desc（checkAreaDesc 明确允许空；update 时空串＝清空描述）。memory_search.area / memory_search.terms 已改卡 **equivalent**（实现接受 []、与省略等价、文案只是「不限定区 / 无额外检索词」）——显式登记后对拍 0 条，不再产政策推定。2026-12-12 已给 search.scope / link.note / unlink.to / ps.workdir 补上空值闸，四个字段的实况为 rejected。",
+    "依据（每张卡从实现读到的证据、三值定义、改前/当前两次运行的数字）写在 D:\\DocumentWorkSpace\\tmp\\12.12\\reports\\identity-cards.md；改卡 = 改声明，改实现后重跑 node tests/decl/identity-card.mjs 与 node tests/decl-engine.mjs --only=identity-card。",
+    "报告模式只产清单、不拦截：卡 ≠ 推导（declared-vs-live / drifted）、实现无卡（no-decl）、卡无实况（no-live）、实现无可识别闸（unknown-live）都记入清单；nullPolicy / required / 每分支 empty 都进对拍。"
+  ],
+  "cards": [
+    {
+      "tool": "diary_write",
+      "param": "body",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "diary_write",
+      "param": "hook",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_area",
+      "param": "action",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_area",
+      "param": "desc",
+      "type": [{ "shape": "string", "empty": "meaningful" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_area",
+      "param": "force",
+      "type": [{ "shape": "boolean", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_area",
+      "param": "id",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_area",
+      "param": "recallable",
+      "type": [{ "shape": "boolean", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_cite",
+      "param": "ids",
+      "type": [{ "shape": "string[]", "empty": "meaningful" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_link",
+      "param": "from",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_link",
+      "param": "note",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_link",
+      "param": "targets",
+      "type": [{ "shape": "string[]", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_link",
+      "param": "type",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_read",
+      "param": "id",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_read",
+      "param": "includeBody",
+      "type": [{ "shape": "boolean", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_restore",
+      "param": "id",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_retitle",
+      "param": "id",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_retitle",
+      "param": "key",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_search",
+      "param": "area",
+      "type": [{ "shape": "string[]", "empty": "equivalent" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_search",
+      "param": "limit",
+      "type": [{ "shape": "integer", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_search",
+      "param": "query",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_search",
+      "param": "scope",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_search",
+      "param": "terms",
+      "type": [{ "shape": "string[]", "empty": "equivalent" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_set_area",
+      "param": "area",
+      "type": [{ "shape": "string[]", "empty": "meaningful" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_set_area",
+      "param": "id",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_test",
+      "param": "id",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_test",
+      "param": "note",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_test",
+      "param": "verdict",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_unlink",
+      "param": "from",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_unlink",
+      "param": "to",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_unlink",
+      "param": "type",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "area",
+      "type": [{ "shape": "string[]", "empty": "meaningful" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "body",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "key",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "kind",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "provenance",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "revision",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "scope",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "summary",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "supersedes",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "tags",
+      "type": [{ "shape": "string[]", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "memory_write",
+      "param": "weight",
+      "type": [{ "shape": "number", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "ps",
+      "param": "command",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": true,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "ps",
+      "param": "justification",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "ps",
+      "param": "run_in_background",
+      "type": [{ "shape": "boolean", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "ps",
+      "param": "sandbox_permissions",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "ps",
+      "param": "timeoutMs",
+      "type": [{ "shape": "integer", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    },
+    {
+      "tool": "ps",
+      "param": "workdir",
+      "type": [{ "shape": "string", "empty": "illegal" }],
+      "required": false,
+      "nullPolicy": "error",
+      "consumerProbe": true,
+      "gate": "typeof"
+    }
+  ]
+}

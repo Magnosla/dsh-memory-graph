@@ -3,9 +3,10 @@
     "这张表只登记「唯一生产者决定」的消费者（一个决定只有一处生产、其余人调用它）。tests/suites/sites-selftest.mjs 拿它和实际调用点双向对账。",
     "红了两类：① 实况里多出未登记的消费者 → 先确认它该不该共用这个决定。该 → 在对应 sites 项的 consumers 里加 {file, why}（why 写为什么它合法地消费同一决定，一句话）；不该 → 改调用方去调生产者，参数化，别自己再推一遍。② 登记的消费者不再调用（文件删了/改名了/改走别处了）→ 把这条从表里删掉，别让表漂。",
     "why 不是装饰：只有清单没有判断的表，下一个人只会照着加行。",
-    "加一条**新的**被锁函数：在 sites 里加一项 {producer, decision, consumers}，decision 写清它唯一生产的是哪个判断。"
+    "加一条**新的**被锁函数：在 sites 里加一项 {producer, decision, consumers}，decision 写清它唯一生产的是哪个判断。",
+    "`tests/` 下的消费者只能作为**验证消费者**显式登记：必须文件存在、且真的调用生产者；生产面的调用点对账仍只算生产代码（根 *.mjs/*.js + GATED_DIRS），tests/ 不进判定面。"
   ],
-  "scope": "生产代码：插件根 *.mjs/*.js + GATED_DIRS（lib domains organs tools wire immunity）下的 .mjs。tests/ 与 backups/ 不算消费者——测试直接调函数是验证实现，不是第二个决定；算进来会让每次加测试都改锁表，红就不再是信号。生产者文件自己不登记（它内部复用同一份实现，不是第二个出处）。",
+  "scope": "生产代码：插件根 *.mjs/*.js + GATED_DIRS（lib domains organs tools wire immunity）下的 .mjs。tests/ 下的 consumers 是验证消费者：不参与生产调用点对账，但要求文件存在且真的调用生产者；backups/ 不算消费者。生产者文件自己不登记（它内部复用同一份实现，不是第二个出处）。",
   "sites": {
     "dataDirFrom": {
       "producer": "lib/paths.mjs",
@@ -64,8 +65,40 @@
           "why": "检验/归档结果的渲染文本。"
         },
         {
+          "file": "tools/relations.mjs",
+          "why": "连边/撤边结果回显（跳过行、已撤/无操作行、更新说明行）折叠调用方原串，换行不能伪造结果行。"
+        },
+        {
           "file": "tools/write.mjs",
           "why": "写入回显（同 key 已有条目、列表行）。"
+        },
+        {
+          "file": "lib/inject.mjs",
+          "why": "缺失提示/状态行在系统提示边界折叠外部文本（label、detail、stats）。"
+        },
+        {
+          "file": "lib/status-text.mjs",
+          "why": "健康行的 usage.cited 默认值在渲染边界折叠。"
+        },
+        {
+          "file": "tools/ps.mjs",
+          "why": "进程/沙箱结果回显（workdir/timeoutMs/run_in_background、错误、view.detail、sandbox.mode）折叠外部串。"
+        },
+        {
+          "file": "wire/host-edge.mjs",
+          "why": "回顾请求未登记的错误消息折叠错误文本。"
+        },
+        {
+          "file": "client.js",
+          "why": "浏览器侧渲染出口的内联 flat：无构建、不能 import lib/format.mjs，按同一判据折叠宿主下发的 label/错误文本（渲染面不得多行）。"
+        },
+        {
+          "file": "diary.mjs",
+          "why": "日记列表/回收站打印的 hook/why 折叠换行：旧数据里已落盘的换行不能伪造多行输出（入口闸只管新数据）。"
+        },
+        {
+          "file": "lib/post-execute-rewrite.mjs",
+          "why": "grep 摘要会折进模型可见的 decision.content，换行能伪造结果行，故在改写出口折叠。"
         }
       ]
     },
@@ -130,6 +163,34 @@
         {
           "file": "tools/area.mjs",
           "why": "区工具（memory_set_area / memory_area）的区名入参校验。"
+        }
+      ]
+    },
+    "scanFieldGate": {
+      "producer": "lib/decl-scan.mjs",
+      "decision": "参数/操作字段的形状识别唯一实现。",
+      "consumers": [
+        {
+          "file": "tests/decl/identity-card.mjs",
+          "why": "工具参数卡推导用同一识别器。"
+        },
+        {
+          "file": "tests/ops-scan.mjs",
+          "why": "op 字段白名单的形状推导用同一识别器（op. 前缀），不另写识别正则。"
+        }
+      ]
+    },
+    "assertKeyShape": {
+      "producer": "lib/model.mjs",
+      "decision": "记忆 key 的形状判据（控制字符/长度）唯一实现；写入口抛错，检查器用同文件的 keyShapeProblems。",
+      "consumers": [
+        {
+          "file": "domains/intake.mjs",
+          "why": "写入/改名入口：key 形状闸（与 graph-check 的判据同源，EN-22 的另一半）。"
+        },
+        {
+          "file": "organs/ledger.mjs",
+          "why": "retitle 器官侧门（migrate / CLI 直连器官）与 intake 共用同一份 key 形状判据（EN-22）。"
         }
       ]
     }

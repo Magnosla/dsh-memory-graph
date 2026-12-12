@@ -8,6 +8,10 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
 
+    // 渲染通道 #3（C22 扩面）：浏览器侧自插值同样守「单行」——宿主侧 lib/format.mjs 的 flat 是
+    // 渲染面约定；这里无构建、跨不了模块边界，内联同一规则（非字符串先转字符串，空白折成单空格）。
+    const flat = (value) => String(value ?? '').replace(/\s+/g, ' ');
+
     // 颜色留客户端（口味）：按 kind id 查调色板。中文标签一律由宿主下发（投影里的 info.kinds），
     // 这里一个标签都不写——2026-12-10（M-06）把原来那张带 label 的表删掉了。
     // 七个 id 在「白底上过 4.5:1」；mixed 与 unknown 同色。
@@ -67,7 +71,7 @@ window.__ModuleLoader__.load({
       const machineKind = info && info.mixed === true ? 'mixed' : info && info.kind;
       const kind = manual ?? (machineKind ?? 'unknown');
       const label = kindLabelOf(info, kind);
-      return manual ? `已确认：${label}` : `本轮：${label}`;
+      return manual ? `已确认：${flat(label)}` : `本轮：${flat(label)}`;
     }
 
     // 纯函数：与 selftest 共用；命令通道的形态与判错按钮一致（sessionId, line, []）。
@@ -111,6 +115,7 @@ window.__ModuleLoader__.load({
           setState('没有会话 id');
           return;
         }
+        const remoteApi = remoteApiOf(clientCtx);
         if (typeof remoteApi !== 'function') {
           setState('没有命令通道，改用 /memory-review');
           return;
@@ -119,14 +124,14 @@ window.__ModuleLoader__.load({
           .then((execution) => {
             const outcome = commandOutcome(execution);
             if (!outcome.ok) {
-              setState(`未登记：${outcome.text}`);
+              setState(`未登记：${flat(outcome.text)}`);
               return;
             }
             setState('已登记：下回合开头审阅');
           })
           .catch((error) => {
             const detail = String((error && error.message) || error || '').slice(0, 80);
-            setState(`未登记：${detail || '发送失败'}`);
+            setState(`未登记：${flat(detail || '发送失败')}`);
           });
       };
       const text = state === null ? '回顾' : state;
@@ -147,9 +152,46 @@ window.__ModuleLoader__.load({
       );
     }
 
-    let remoteApi = null;
+    // HS-N2（2026-12-11）：服务只在用时现取，不在 apply 期锁成变量。
+    // 宿主同一棵树上的条目并发挂载，apply 时 ctx.get('remote.commands') / ctx.get('sessions')
+    // 可能还没 ACTIVE；锁值会让它整场都是 null（index 侧的 P2 家族已全部惰性化）。
+    let clientCtx = null;
+
+    // 每次调用都现取：ctx.get 自身可能抛（服务没就绪 / 被守卫），按「还没有」处理。
+    function serviceOf(ctx, name) {
+      try {
+        return ctx && typeof ctx.get === 'function' ? ctx.get(name) : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+
+    // remote 层封装没有可读契约，形状沿用原实现：优先 remote.commands，其次 remote.commands 属性。
+    function remoteApiOf(ctx) {
+      try {
+        const remote = serviceOf(ctx, 'remote');
+        const commands = serviceOf(ctx, 'remote.commands') ?? (remote ? remote.commands : undefined);
+        return commands && typeof commands.execute === 'function'
+          ? (...args) => commands.execute(...args)
+          : null;
+      } catch {
+        return null;
+      }
+    }
+
     // 点完之后强制刷新投影：徽标只认宿主的 manual，不再用本地乐观状态。
-    let refreshProjections = null;
+    // 刷新器同样用时现取：sessions 晚就绪也能用上。
+    function refreshProjectionsOf(ctx) {
+      try {
+        const sessions = serviceOf(ctx, 'sessions');
+        if (sessions && typeof sessions.refreshProjections === 'function') {
+          return (sessionId) => sessions.refreshProjections(sessionId);
+        }
+      } catch {
+        // 服务暂不可用：这次不刷新，下次点再取。
+      }
+      return null;
+    }
 
     function Hidden() {
       return null;
@@ -176,10 +218,10 @@ window.__ModuleLoader__.load({
       const badgeColor = colorOf(displayKind);
 
       const tooltip = [
-        `机器：${info.label ?? machineKind}`,
-        info.budget ? `预算：${info.budget}` : '',
-        Array.isArray(info.evidence) && info.evidence.length > 0 ? `依据：${info.evidence.join('、')}` : '',
-        confirmed ? `已确认：${kindLabelOf(info, confirmed)}` : '',
+        `机器：${flat(info.label ?? machineKind)}`,
+        info.budget ? `预算：${flat(info.budget)}` : '',
+        Array.isArray(info.evidence) && info.evidence.length > 0 ? `依据：${flat(info.evidence.join('、'))}` : '',
+        confirmed ? `已确认：${flat(kindLabelOf(info, confirmed))}` : '',
         '点击判错；判错直接说也行',
       ]
         .filter((part) => part.length > 0)
@@ -204,8 +246,9 @@ window.__ModuleLoader__.load({
         }
         // client api 层的报错说得很清楚：execute 要 3 个业务参数 + 可选 AbortSignal。
         // 第一个参数直接给 sessionId 字符串（agent 在 wire 上就是 agentId）。
+        const remoteApi = remoteApiOf(clientCtx);
         if (typeof remoteApi !== 'function') {
-          setFailure(`请改用 ${command} 提交；没有命令通道`);
+          setFailure(`请改用 ${flat(command)} 提交；没有命令通道`);
           return;
         }
         remoteApi(...confirmArgs(sessionId, kind, info), new AbortController().signal)
@@ -219,13 +262,15 @@ window.__ModuleLoader__.load({
               return;
             }
             // 不写本地状态：徽标只认宿主回传的 manual；写完强制刷新投影让它出现。
+            // HS-N2：刷新器用时现取——apply 时 sessions 可能还没就绪。
+            const refreshProjections = refreshProjectionsOf(clientCtx);
             if (typeof refreshProjections === 'function') {
               Promise.resolve(refreshProjections(sessionId)).catch(() => undefined);
             }
           })
           .catch((error) => {
             const detail = String((error && error.message) || error || '').slice(0, 120);
-            setFailure(`请改用 ${command} 提交；发送失败${detail ? '：' + detail : ''}`);
+            setFailure(`请改用 ${flat(command)} 提交；发送失败${flat(detail ? '：' + detail : '')}`);
           });
       };
 
@@ -264,7 +309,7 @@ window.__ModuleLoader__.load({
       const wrapper = { display: 'flex', flexDirection: 'column', alignItems: 'flex-start' };
       // 命令失败要说出来——以前无论成败都显示「已确认」，失败用户看不见。
       const failureLine = failure
-        ? h('span', { style: { fontSize: 11, color: '#b91c1c', marginTop: 2 } }, `未记录：${failure}`)
+        ? h('span', { style: { fontSize: 11, color: '#b91c1c', marginTop: 2 } }, `未记录：${flat(failure)}`)
         : null;
       // 鼠标移开就收回菜单（没做选择时）；已经点出一项待确认的，留着那行。
       const box = (children) =>
@@ -283,7 +328,7 @@ window.__ModuleLoader__.load({
           h(
             'span',
             { style: { fontSize: 11, fontWeight: 600, color: pendingColor } },
-            `标为${pendingLabel}？`,
+            `标为${flat(pendingLabel)}？`,
           ),
           h(
             'button',
@@ -326,7 +371,7 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               key: item.kind,
-              title: `标为${item.label}`,
+              title: `标为${flat(item.label)}`,
               onClick: () => setPending(item.kind),
               style: {
                 ...SMALL,
@@ -348,28 +393,11 @@ window.__ModuleLoader__.load({
       // selftest 用：只暴露两段纯判断，不是新的运行面。
       _test: { confirmArgs, badgeLabel, reviewArgs, commandOutcome },
       apply(ctx) {
-        // 在 apply（本插件 ctx，带 remote.commands inject）里取出并绑定 execute；
-        // 组件只调这个函数，避免运行期再触碰被守卫的 remote.commands 属性。
-        try {
-          if (typeof ctx.get === 'function') {
-            const remote = ctx.get('remote');
-            const commands = ctx.get('remote.commands') ?? (remote ? remote.commands : undefined);
-            remoteApi = commands && typeof commands.execute === 'function' ? commands.execute.bind(commands) : null;
-          }
-        } catch {
-          remoteApi = null;
-        }
+        // HS-N2（2026-12-11）：不再在 apply 期把服务取出来锁成变量。宿主同树的条目并发挂载，
+        // 取到 undefined 后锁值会让命令通道 / 投影刷新整场为 null。这里只留 ctx，
+        // 每次用时由 serviceOf 现取（remoteApiOf / refreshProjectionsOf）。
+        clientCtx = ctx;
         // 官方派发通道 commandUi 不再使用（它的 args 形状与网关不一致）。
-        // 写完强制刷新投影：徽标只认宿主回传的 manual，不用本地乐观状态。
-        try {
-          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
-          refreshProjections =
-            sessions && typeof sessions.refreshProjections === 'function'
-              ? sessions.refreshProjections.bind(sessions)
-              : null;
-        } catch {
-          refreshProjections = null;
-        }
         // slot 名漂移时只降级该组件：整段抛出会让 client 插件加载失败，损失更大（2026-12-02 修）。
         try {
           ctx.slots.inject('tool.call.toolview', () => {

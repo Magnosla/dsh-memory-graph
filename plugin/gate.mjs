@@ -10,16 +10,16 @@
 //
 // 可注入 runner：测试用假命令，不真跑 selftest/变异。
 
-import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync } from "./lib/fs-kernel.mjs";
+import { existsSync, mkdirSync, rmSync } from "./lib/fs-kernel.mjs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
-import { readBytes, readText, writeText } from "./lib/text-io.mjs";
-import { readChecked, textSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { readText, writeText } from "./lib/text-io.mjs";
+import { readChecked, replaceText, textSha, writeTextAtomicChecked } from "./lib/atomic.mjs";
+import { helpText, parseArgs } from "./lib/cli-args.mjs";
 import { planReload, REFRESH_PAGE_NOTE, RELOAD_WINDOW_NOTE } from "./lib/reload.mjs";
-import { MEMORY_DIR, PATCH_FILE, changelogPath, entryPath, packageJsonPath, profilePatchPath } from "./lib/paths.mjs";
+import { MEMORY_DIR, PATCH_FILE, changelogPath, entryPath, entryName, packageJsonPath, profilePatchPath } from "./lib/paths.mjs";
 import { activationFailureLine, readLoadState, waitForActivation } from "./lib/load-state.mjs";
 import { isInstanceFresh, newestCodeMtime } from "./lib/code-freshness.mjs";
 import { createReloadMonitor } from "./organs/reload-monitor.mjs";
@@ -33,11 +33,10 @@ import { pidAlive } from "./lib/mutation-lock.mjs";
 import { checkParams } from "./lib/params-check.mjs";
 import { checkSwitches } from "./lib/switch-check.mjs";
 import { verdictLine } from "./lib/verify/refuse.mjs";
-import { catalog } from "./lib/verify/catalog.mjs";
-import { expectProblems } from "./lib/verify/expects.mjs";
 
 // 代码树清单、整树哈希与 A/B/C/D 分级只有一份：lib/change-set.mjs（gate 与重载守卫共用）。
-import { classify, diffCount, gatedFiles, jsonInputProblems, needsPageRefresh, needsReload, pkgRuntimeFingerprint, runtimeFiles, treeHash } from "./lib/change-set.mjs";
+import { classify, gatedFiles, jsonInputProblems, runtimeFiles, treeHash } from "./lib/change-set.mjs";
+import { DECL_POINTS } from "./immunity/tables/decl-points.mjs";
 export { classify, gatedFiles, treeHash };
 
 /**
@@ -60,6 +59,11 @@ import { UPGRADE_TIMEOUT_MS } from "./lib/verify/timeouts.mjs";
 // writeFailureDigest 留在本文件——它要写盘，而 lib 只准读。这里转发导出，
 // 既有的 `import { coverageLine, … } from "./gate.mjs"` 不用改。
 import { coverageLine, defaultRun, expectNameProblems, failureLines, mutationFailureLines, runSelftestStep, unrunCount } from "./lib/gate-report.mjs";
+import { SUITES } from "./tests/suite-list.mjs";
+import { selectSuites } from "./lib/select-suites.mjs";
+import { parseMutationTable } from "./lib/mutation-table.mjs";
+import { loadComposerSources, scanDiEdges } from "./tests/di-edges-scan.mjs";
+import { selectionInputs } from "./lib/selection-graph.mjs";
 export { coverageLine, expectNameProblems, failureLines, runSelftestStep };
 
 /**
@@ -119,6 +123,82 @@ export function writeFailureDigest({ ok, level, changed, ran, selftestOutPath, m
   }
 }
 
+// 2026-12-11（批 C1，A 口径：看见不拦截）：decl 报告接入。
+// 声明（人写卡）与实况（机器推导）的差异只打印、不判红——看见 ≠ 拦截；
+// 引擎自己坏（exit≠0、没写出可解析的报告）才红：仪器坏 ≠ 无漂移（同 verify exit 2 的口径）。
+// 名单单源在 immunity/tables/decl-points.mjs（2026-12-11 批 C9；2026-12-12 搬进验证工作台）：gate 与引擎 CLI 共用，不在这里再写一份。
+
+/** 报告目录：规格约定 `_AI协作区\tmp\decl-report`（plugin 的上两级），与引擎默认值同一处。 */
+export function declReportDir(pluginDir) {
+  return resolve(pluginDir, "..", "..", "tmp", "decl-report");
+}
+
+/** 引擎/输出坏时的错误摘要：控制台只留「哪坏」，不吐整份输出。 */
+function declErrorLines(outPath) {
+  try {
+    return readText(outPath)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== "")
+      .slice(-5);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 跑 decl 引擎（report 模式）并打印有差异的接入点。
+ * 返回 true = 不判红（0 条或有差异）；false = 引擎/输出坏了，gate 红。
+ * runner 与 gate 其余步骤同形：run(label, args, capturePath) → exit code。
+ */
+export function declReportStep({ run, pluginDir, outDir, outPath, log = console.log }) {
+  // 先删上一轮的报告：引擎没写出文件时读到旧报告，会把「没跑」读成「0 条」或上一轮的差异。
+  for (const name of DECL_POINTS) {
+    try {
+      rmSync(join(outDir, `${name}.json`), { force: true });
+    } catch {
+      // 删不掉不改变判定：下一步读不到就当仪器坏。
+    }
+  }
+  const status = run(
+    "decl",
+    [join(pluginDir, "tests", "decl-engine.mjs"), `--only=${DECL_POINTS.join(",")}`, `--out=${outDir}`],
+    outPath,
+  );
+  if (status !== 0) {
+    log(`!! decl 报告失败（exit ${status}）：引擎/接入点坏了，报告不可信（仪器坏 ≠ 无漂移）。`);
+    const lines = declErrorLines(outPath);
+    for (const line of lines) log(`   ${line}`);
+    if (lines.length === 0) log("   （引擎输出读不到：没有错误摘要）");
+    return false;
+  }
+  for (const name of DECL_POINTS) {
+    let entries;
+    try {
+      entries = JSON.parse(readText(join(outDir, `${name}.json`)));
+    } catch {
+      // exit 0 但没写出报告＝引擎没按契约跑完，不是「没有漂移」。
+      log(`!! decl 报告读不到（${name}.json）：引擎 exit 0 但没写出报告——按仪器坏处理。`);
+      return false;
+    }
+    if (!Array.isArray(entries) || entries.some((entry) => entry === null || typeof entry !== "object" || typeof entry.key !== "string")) {
+      log(`!! decl 报告形状不对（${name}.json）：不是「条目数组」——按仪器坏处理。`);
+      return false;
+    }
+    if (entries.length === 0) continue; // 0 条：不打印任何内容。
+    const counts = {};
+    for (const entry of entries) counts[entry.kind] = (counts[entry.kind] ?? 0) + 1;
+    const detail = Object.entries(counts)
+      .map(([kind, count]) => `${kind} ${count}`)
+      .join("、");
+    log(`decl: ${name} ${entries.length} 条（${detail}）`);
+    const keys = entries.slice(0, 5).map((entry) => entry.key);
+    const more = entries.length > keys.length ? `…（共 ${entries.length} 条，只列前 5）` : "";
+    log(`  ${name} 前 ${keys.length} 条 key：${keys.join("、")}${more}`);
+  }
+  return true;
+}
+
 /**
  * execute() → { ok, level, changed, ran:[], reload }
  * 成功才写 baseline；写失败返回 ok=false（不能把没记上的成功当成功）。
@@ -130,8 +210,12 @@ export function createGate({
   mutationReportPath = join(tmpdir(), `memory-mutation-report-${process.pid}.json`),
   selftestOutPath = join(tmpdir(), `memory-selftest-${process.pid}.txt`),
   mutationOutPath = join(tmpdir(), `memory-mutation-out-${process.pid}.txt`),
+  declOutDir = declReportDir(pluginDir),
+  declOutPath = join(tmpdir(), `memory-decl-out-${process.pid}.txt`),
   mutation = false,
   allowFull = null,
+  full = false,
+  drySelect = false,
   log = console.log,
 }) {
 
@@ -168,6 +252,9 @@ export function createGate({
       const badInputs = jsonInputProblems(pluginDir, changed);
       if (badInputs.length > 0) {
         console.log(`!! 输入 JSON 解析失败：\n- ${badInputs.join("\n- ")}`);
+        // GA-N5（2026-12-11）：早退也是失败——与同函数其他失败路径一样留摘要。
+        // 否则 stdout 被截断/过滤时，「为什么红」只剩上面一行 console，细节无处可查。
+        writeFailureDigest({ ok: false, level, changed, ran, selftestOutPath, mutationReportPath, mutationOutPath, log });
         return {
           ok: false,
           level,
@@ -181,7 +268,8 @@ export function createGate({
         };
       }
     }
-    if (changed.length === 0 && baseline !== null) {
+    // 2026-12-12（P1）：默认无改动早退（只查文档）；显式 --full 跳过这条早退，强制跑全量验证。
+    if (!full && changed.length === 0 && baseline !== null) {
       // 2026-12-09（GA-2）：接受态快照失败会保留 marker，并让人「重跑 gate」；但 baseline 在那条
       // 失败路径之前就写好了，重跑走的就是这里——原先直接早退，永远不补拍，marker 也留着，
       // 下一次改前的守卫同样因为 marker 跳过快照。组合起来：窗口期的接受态没有任何回滚点。
@@ -214,6 +302,49 @@ export function createGate({
     }
 
     let ok = docOk;
+    // 套件选择（2026-12-12，§L）：默认按改动选；--full 保持今天的全量行为；--dry-select 只打印。
+    // 夹具/副本树不选：它们没有真实 covers/图（合成文件不在套件声明里），照旧全量——真实树才默认选择。
+    const realTree = resolve(pluginDir) === resolve(dirname(fileURLToPath(import.meta.url)));
+    let selection = null;
+    if (!full && realTree && changed.length > 0) {
+      try {
+        selection = selectForGate(pluginDir, changed);
+      } catch (error) {
+        ok = false;
+        log(`!! 套件选择器坏了（kind: broken）：${String(error?.message ?? error)}`);
+      }
+      if (selection !== null && selection.violations.length > 0) {
+        ok = false;
+        log(
+          `!! 套件选择：${selection.violations.length} 个改动文件没有登记（kind: violation）：\n- ${selection.violations
+            .map((item) => `${item.file}：${item.why}`)
+            .join("\n- ")}\n   修法：把它登记进 covers / spawn-read / untested / extern，或改回被覆盖的路径；不要用 --allow-full 绕过。`,
+        );
+      }
+      if (selection !== null) {
+        const normalInputs = selectionInputs(pluginDir, { suites: SUITES, scanDiEdges, loadComposerSources });
+        const comparison = selectSuites({ changed, ...normalInputs });
+        log(shadowSelectionLine(selection, comparison, SUITES.length, "对照（全闭包）"));
+      }
+      if (drySelect) {
+        log(
+          `套件选择（dry）：${selection === null ? "选择器坏了" : `${selection.suites.length} 个套件${selection.suites.length > 0 ? `：${selection.suites.join("、")}` : ""}`}${
+            selection?.reason ? `；原因：${selection.reason}` : ""
+          }`,
+        );
+        return {
+          ok,
+          level,
+          changed,
+          ran: ["select"],
+          reload: false,
+          refreshPage: false,
+          reloadReason: "",
+          mutation: null,
+          note: "",
+        };
+      }
+    }
     let mutationReport = null;
     // 参数清单与开关登记也必须对得上：params.json 说参数在哪个文件，switches.json 说
     // 开关的读者在哪。副本/夹具里没有清单时跳过——只有真实仓库才要求它们在。
@@ -264,35 +395,61 @@ export function createGate({
       }
     }
 
-    if (ok && level !== "A") {
+    if (ok && (level !== "A" || full)) {
       // 输出落到 selftestOutPath：变异检查复用它，省第二轮 selftest。
       // 失败时把这份输出打出来（runSelftestStep）——否则只看到「失败」，细节在临时文件里，等于逼人重跑。
       // --verbose：变异检查的基线要从这份输出里读全部断言名（2026-12-02：verify 默认不再打印逐条）。
-      if (
+      if (selection !== null) {
+        const total = SUITES.length;
+        if (selection.suites.length === total) {
+          log(`套件选择：${total}/${total}（${representativeReason(selection)}）`);
+        } else if (selection.suites.length === 0) {
+          log(`套件选择：0/${total}${selection.reason ? `（${selection.reason}）` : ""}——本批不跑 selftest/verify。`);
+        } else {
+          log(`套件选择：${selection.suites.length}/${total}`);
+          for (const suite of selection.suites) {
+            log(`  ${suite} ← ${(selection.reasons?.get(suite) ?? []).join("；")}`);
+          }
+        }
+      }
+      const suiteArgs = full || selection === null ? [] : selection.suites.length > 0 ? [`--only=${selection.suites.join(",")}`] : null;
+      if (suiteArgs === null) {
+        // 0 个套件：上面的选择输出已带 reason。
+      } else if (
         !runSelftestStep({
           run: runStep,
           selftestPath: join(pluginDir, "tests", "verify.mjs"),
           outPath: selftestOutPath,
-          extraArgs: ["--verbose"],
+          extraArgs: ["--verbose", ...suiteArgs],
         })
       ) {
         ok = false;
-      } else {
-        // 默认链路不跑变异，但 expect 写错名（或断言被改名）必须当场红：变异「表面绿、实际没测」的入口之一。
+      } else if (full || selection === null) {
+        // 全量路径：与今天完全一致（输出含全部断言名，expect 核对走全量）。
         const problems = expectNameProblems(pluginDir, selftestOutPath);
         if (problems.length > 0) {
           ok = false;
-          // 2026-12-10（GA-3）：problems 有两种形态——变异条目的 {name, expect}，与「清单读不到」这类
-          // 自成的字符串（没有变异名）。裸取 p.name 会把后者印成 undefined → undefined，归因又坏一次。
           const problemLines = problems.map((p) => (typeof p === "string" ? p : `${p.name} → 「${p.expect}」`));
           log(`!! 变异 expect 名核对失败（默认链路不跑变异，但名字必须核得上）：\n- ${problemLines.join("\n- ")}`);
         }
       }
     }
+    // 批 C1（2026-12-11，A 口径）：decl 报告——与 verify 同条件（本批有 B/C/D 改动才跑）。
+    // 看见不拦截：有差异只打印、gate 仍绿；引擎/输出坏了才红（仪器坏 ≠ 无漂移）。
+    // 夹具/副本里没有接入点引擎时跳过——那里的「0 条」不代表真实仓库。
+    if (ok && level !== "A" && existsSync(join(pluginDir, "tests", "decl-engine.mjs"))) {
+      if (!declReportStep({ run: runStep, pluginDir, outDir: declOutDir, outPath: declOutPath, log })) {
+        ok = false;
+      }
+    }
+    // 2026-12-12（P1）：--full 且无改动时不静默——变异步仍按既有条件（有 B/C/D 改动）判，不在这里扩跑全表。
+    if (full && changed.length === 0) {
+      log("变异：--full 且无改动，未自动跑全表；需要时显式 node tests/mutate-check.mjs --all。");
+    }
     if (mutation && ok && level !== "A") {
       // package.json 不是变异目标：版本/描述改动不该把整张表跑一遍（全表也不测它）。
       // 只改它时显式承认零选中；有别的代码改动就按那些文件选。规则在 lib/gate-steps.mjs。
-      const args = mutationArgs({ pluginDir, changed, allowFull, selftestOutPath, mutationReportPath });
+      const args = mutationArgs({ pluginDir, changed, allowFull, baselinePath: full || selection === null ? selftestOutPath : null, mutationReportPath });
       // 变异输出落文件：终端里的输出会被截断、被管道过滤，失败要点就没了（2026-11-23）。
       log(`变异：输出写到 ${mutationOutPath}（失败时只回显 - M / !! 行）`);
       const mutationStatus = runStep("mutation:changed", args, mutationOutPath);
@@ -363,13 +520,26 @@ export function createGate({
       pkgText = null;
     }
     const pkgNow = pkgText === null ? null : pkgFingerprintOf(pkgText);
+    // GA-N6（2026-12-11）：读变异表与写 baseline 是两件写盘的事。原先同一个 try——读不到表
+    // （副本/坏树/被删）会报成「baseline 写不进去」，把「表差分缺旧表」误诊成「状态没记上」。
+    let tableReadFailure = "";
     if (ok) {
       try {
         mkdirSync(dirname(baselinePath), { recursive: true });
         // baseline 存一份「这次通过时的变异表」（2026-11-23）：表差分永远拿得到旧表，
         // 不必赌备份快照早于改动（快照在改动之后拍时，diff 一字不差、判成「算不出」）。
-        const tableText = readText(join(pluginDir, "tests", "mutate-check.mjs"));
-        const savedMutation = mutationReport === null ? null : { ...mutationReport, table: tableText };
+        let tableText = null;
+        try {
+          tableText = readText(join(pluginDir, "tests", "mutate-check.mjs"));
+        } catch (error) {
+          // 表读不到不拦 baseline：丢掉的只该是 table 字段，不是整次「已 gate 过」的记录。
+          tableReadFailure = `读变异表失败：${String(error?.message ?? error)}（baseline 已写，这次没有可留的旧表）`;
+          console.error(`!! ${tableReadFailure}`);
+        }
+        let savedMutation = null;
+        if (mutationReport !== null) {
+          savedMutation = tableText === null ? { ...mutationReport } : { ...mutationReport, table: tableText };
+        }
         writeBaseline(baselinePath, { files: current, entrySurface: await surfaceHash(), mutation: savedMutation, pkgRuntime: pkgNow });
         // 接受的新状态留一份备份：成功后自动快照。
         // 随后清掉标记：下一轮改前必须重新快照——否则守卫只在首次生效（2026-11-20）。
@@ -400,7 +570,8 @@ export function createGate({
     const runtime = runtimeFiles(pluginDir);
     const { reload, refreshPage, reason: reloadReason } = reloadDecision({ changed, baseline, pkgNow, runtime });
     writeFailureDigest({ ok, level, changed, ran, selftestOutPath, mutationReportPath, mutationOutPath, log });
-    return { ok, level, changed, ran, reload, refreshPage, reloadReason, mutation: mutationReport };
+    // GA-N6：表读失败不改变判定，但必须说出来（否则只剩一条 console.error，早退对象里看不见）。
+    return { ok, level, changed, ran, reload, refreshPage, reloadReason, mutation: mutationReport, ...(tableReadFailure === "" ? {} : { note: tableReadFailure }) };
   }
 
   return { execute };
@@ -526,41 +697,160 @@ async function autoReloadNote(pluginDir, changed = []) {
 }
 
 /**
- * 重载失败后回写上一份 baseline（2026-12-10 / GA-4）：expectedSha 必须是**读到 baseline 那次**的 sha。
- * 原先在回写点现取 fileSha(path)，与 writeTextAtomicChecked 内部再取的时刻相同——恒过；
- * gate 跑动期间别人改过 baseline 也会被无声盖掉。凭据只认读入的那一份。
+ * 重载失败后回写上一份 baseline（2026-12-10 / GA-4；2026-12-12 GA-N1 改无条件写）。
+ * 语义是「覆盖本轮自己写的 baseline」——唯一走 restore 的路径在本轮里必已覆盖过它，任何版本校验
+ * 都会恒判 STALE 并把失败吞掉。所以这里只做整份替换（replaceText），失败如实抛给调用方判「通道断」。
  * baseline 不存在/空（读入时 missing 或空文件）→ 删掉，让下一轮从头判断；读入的是坏文件 → 删掉重来。
  */
 export function restoreBaselineAfterReloadFailure({
   baselinePath,
   checked,
-  write = writeTextAtomicChecked,
+  write = replaceText,
   remove = rmSync,
 }) {
   if (checked === null || checked === undefined || checked.missing === true || checked.text === "") {
     remove(baselinePath, { force: true });
     return;
   }
-  write(baselinePath, checked.text, checked.sha);
+  write(baselinePath, checked.text, { backup: false });
+}
+
+/**
+ * 执行选择（2026-12-12 P2 证据分区，已切默认）：有变异证据的文件走 opaque（index.js 不展开），
+ * 其余文件走完整闭包保守；逐文件选择后并集，violations/reasons 一并合并。
+ */
+export function partitionSelection({ changed = [], mutationFiles = new Set(), selectNormal, selectOpaque }) {
+  const files = Array.isArray(changed) ? changed : [];
+  const evidence = files.filter((file) => mutationFiles.has(file));
+  const conservative = files.filter((file) => !mutationFiles.has(file));
+  const suites = new Set();
+  const violations = [];
+  const reasons = new Map();
+  const reasonText = new Set();
+  const collect = (result) => {
+    for (const suite of result.suites ?? []) suites.add(suite);
+    for (const violation of result.violations ?? []) violations.push(violation);
+    if (typeof result.reason === "string" && result.reason !== "") reasonText.add(result.reason);
+    for (const [suite, list] of result.reasons ?? []) {
+      const merged = reasons.get(suite) ?? [];
+      for (const item of list) if (!merged.includes(item)) merged.push(item);
+      reasons.set(suite, merged);
+    }
+  };
+  if (evidence.length > 0) for (const file of evidence) collect(selectOpaque([file]));
+  if (conservative.length > 0) for (const file of conservative) collect(selectNormal([file]));
+  const base = [...reasonText].join("；");
+  const reason = conservative.length > 0 ? `${base}${base === "" ? "" : "；"}证据分区：${conservative.length} 个无证据文件走完整闭包保守` : base;
+  return { suites: [...suites].sort(), violations, reason, reasons, evidence, conservative };
+}
+
+/** 兼容旧探针/单测：只返回 suites/evidence/conservative 的影子视图（执行用 partitionSelection）。 */
+export function shadowSelection(args) {
+  const result = partitionSelection(args);
+  return { suites: result.suites, evidence: result.evidence, conservative: result.conservative };
+}
+
+/** 套件选择 + violation 输出（供 execute）：证据分区逐文件选，再并集。 */
+function selectForGate(pluginDir, changed) {
+  const mutationFiles = new Set(
+    parseMutationTable(readText(join(pluginDir, "tests", "mutate-check.mjs"))).map((mutation) => mutation.file ?? entryName()),
+  );
+  const normalInputs = selectionInputs(pluginDir, { suites: SUITES, scanDiEdges, loadComposerSources });
+  const opaqueInputs = selectionInputs(pluginDir, { suites: SUITES, scanDiEdges, loadComposerSources, opaqueRoots: [entryName()] });
+  return partitionSelection({
+    changed,
+    mutationFiles,
+    selectNormal: (files) => selectSuites({ changed: files, ...normalInputs }),
+    selectOpaque: (files) => selectSuites({ changed: files, ...opaqueInputs }),
+  });
+}
+
+/** 对照/影子行：prefix 缺省「影子选择」；N/35（+a −b：名字）。只打印，不改执行。 */
+export function shadowSelectionLine(selection, other, total, prefix = "影子选择") {
+  const before = new Set(selection.suites);
+  const after = new Set(other.suites);
+  const added = other.suites.filter((suite) => !before.has(suite));
+  const removed = selection.suites.filter((suite) => !after.has(suite));
+  const names = [...added.map((suite) => `+${suite}`), ...removed.map((suite) => `−${suite}`)];
+  const shown = names.slice(0, 8).join("、");
+  return `${prefix}：${other.suites.length}/${total}（+${added.length} −${removed.length}${shown ? `：${shown}${names.length > 8 ? "…" : ""}` : ""}）`;
+}
+
+/** N/总数 时挑一条最能说明「为什么全选」的原因（如可达 index.js）。 */
+function representativeReason(selection) {
+  for (const list of selection.reasons?.values() ?? []) {
+    for (const reason of list) {
+      if (reason.startsWith("可达") && reason.includes(entryName())) return reason;
+    }
+  }
+  for (const list of selection.reasons?.values() ?? []) {
+    if (list.length > 0) return list[0];
+  }
+  return "全部套件";
+}
+
+
+export function baselineRestoreLines({ restored, error }) {
+  if (restored === true) {
+    return {
+      error: null,
+      info: "!! 已回写上一份 baseline：下一次 node gate.mjs 会再试重载；两次都失败再看 hmr-events.jsonl 与宿主 console。",
+    };
+  }
+  return {
+    error: `!! baseline 回写失败（通道断）：${String(error?.message ?? error ?? "未知错误")}——先修文件通道/权限（或删掉 baseline 让下一轮重建），再手跑 node gate.mjs；不要直接重跑。`,
+    info: null,
+  };
+}
+
+// CLI 参数（2026-12-12 统一到 lib/cli-args.mjs）：gate 只认这四项。
+export const GATE_SPEC = {
+  flags: [
+    { name: "mutation", type: "boolean" },
+    { name: "upgrade", type: "boolean" },
+    { name: "init", type: "boolean" },
+    { name: "allow-full", type: "string", inlineOnly: true },
+    { name: "full", type: "boolean" },
+    { name: "dry-select", type: "boolean" },
+  ],
+  positionals: [],
+};
+
+/** gate 的 CLI 解析（纯函数，供自测；未知/多余参数进 errors，--help 只置 help）。 */
+export function gateCli(argv) {
+  const parsed = parseArgs(argv, GATE_SPEC);
+  const errors = [...parsed.errors];
+  if (parsed.rest.length > 0) errors.push(`未知参数：${parsed.rest.join(" ")}；用 --help 看可用参数`);
+  const allowFullValue = parsed.values["allow-full"];
+  return {
+    ...parsed,
+    errors,
+    mutation: parsed.values.mutation === true,
+    upgrade: parsed.values.upgrade === true,
+    init: parsed.values.init === true,
+    full: parsed.values.full === true,
+    drySelect: parsed.values["dry-select"] === true,
+    allowFull: allowFullValue === undefined ? null : `--allow-full=${allowFullValue}`,
+  };
 }
 
 // CLI：node gate.mjs [--init]
 // --init 只写当前 baseline（首次接入用），不跑闸门。
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const pluginDir = dirname(fileURLToPath(import.meta.url));
-  const argv = process.argv.slice(2);
-  // 2026-12-02（C-10）：未知参数一律 exit 2。原先只认精确 token，`--mutaiton` 拼错一个字母
-  // 就等于「操作者要求的变异检查被静默跳过」，拿到的是一张没跑变异的绿。
-  const KNOWN_ARGS = new Set(["--mutation", "--upgrade", "--init"]);
-  const unknownArgs = argv.filter((arg) => !KNOWN_ARGS.has(arg) && !arg.startsWith("--allow-full="));
-  if (unknownArgs.length > 0) {
-    console.error(`未知参数：${unknownArgs.join(" ")}。gate 只认 --mutation / --upgrade / --init / --allow-full=<原因>。`);
+  const cli = gateCli(process.argv.slice(2));
+  if (cli.help) {
+    console.log(helpText(GATE_SPEC));
+    process.exit(0);
+  }
+  if (cli.errors.length > 0) {
+    console.error(cli.errors.join("\n"));
     process.exit(2);
   }
   // 全量承认由操作者给：node gate.mjs --allow-full="<原因>"（会转发给变异检查并记进日志）。
-  const allowFull = argv.find((arg) => arg.startsWith("--allow-full=")) ?? null;
-  const mutation = argv.includes("--mutation");
-  if (process.argv.includes("--upgrade")) {
+  const allowFull = cli.allowFull;
+  const mutation = cli.mutation;
+  if (cli.upgrade) {
     // 升级检查：清单来自 lib/upgrade.mjs（可测的数据），这里只负责跑与打印。
     const plan = upgradePlan();
     const runCli = (args) =>
@@ -585,7 +875,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`下面 ${plan.live.length} 件要实机做（gate 调不到活插件）：`);
     plan.live.forEach((line, i) => console.log(`${i + 1}. ${line}`));
     process.exitCode = ok ? 0 : 1;
-  } else if (process.argv.includes("--init")) {
+  } else if (cli.init) {
     const pluginDir = dirname(fileURLToPath(import.meta.url));
     let surface = null;
     try {
@@ -617,7 +907,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // → 崩栈收场：没有 verdict、没有失败摘要。这里折成 exit 2（工具坏），与 params 的 W-4 同一口径。
     let result;
     try {
-      result = await createGate({ pluginDir, allowFull, mutation }).execute();
+      result = await createGate({ pluginDir, allowFull, mutation, full: cli.full, drySelect: cli.drySelect }).execute();
     } catch (error) {
       console.error(`!! gate 崩了（多半是某个 gated 文件被锁/不可解码）：${String(error?.message ?? error)}`);
       console.log("VERDICT=red（工具坏，exit 2；这不是断言红）");
@@ -648,13 +938,26 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // 2026-12-08：客户端文件改动不重载宿主，但必须给出动作——否则「不重载」被读成「不用管」。
     if (result.ok && result.refreshPage === true) console.log(REFRESH_PAGE_NOTE);
     if (reloadFailed) {
+      let restored = false;
+      let restoreError = null;
       try {
         restoreBaselineAfterReloadFailure({ baselinePath, checked: baselineChecked });
+        restored = true;
       } catch (error) {
-        console.error(`!! baseline 回写失败：${String(error?.message ?? error)}——下一轮 gate 可能不会重试。`);
+        restoreError = error;
+      }
+      // GA-N1：健康行要区分「可重试」与「通道断」——把回写结果写回失败标记（写不进去就只剩 console）。
+      try {
+        const monitor = createReloadMonitor({ root: MEMORY_DIR });
+        const previous = monitor.readFailure() ?? { at: new Date().toISOString(), by: "gate" };
+        monitor.writeFailure({ ...previous, restored });
+      } catch {
+        // 标记写不进去不改变判定。
       }
       console.error(`!! ${String(reloadInfo.note ?? "").replace(/^；/, "")}`);
-      console.error("!! 已回写上一份 baseline：下一次 node gate.mjs 会再试重载；两次都失败再看 hmr-events.jsonl 与宿主 console。");
+      const restoreLines = baselineRestoreLines({ restored, error: restoreError });
+      if (restoreLines.error !== null) console.error(restoreLines.error);
+      if (restoreLines.info !== null) console.error(restoreLines.info);
     }
     // 最后一行是给人/智能体读的结论：退出码会被 shell 管道篡改，这一行不会（2026-11-22）。
     const code = reloadFailed ? 2 : result.ok ? 0 : 1;

@@ -43,7 +43,7 @@ export function logicChanged(changed) {
  * 全量承认只能由操作者给（--allow-full=<原因>），这里只按规则拼，不替人决定。
  * package.json 不是变异目标：只改它时显式承认零选中。
  */
-export function mutationArgs({ pluginDir, changed, allowFull = null, selftestOutPath, mutationReportPath }) {
+export function mutationArgs({ pluginDir, changed, allowFull = null, baselinePath = null, mutationReportPath }) {
   const codeTargets = changed.filter((file) => file !== packageJsonName());
   const args = [join(pluginDir, "tests", "mutate-check.mjs")];
   if (codeTargets.length === 0) {
@@ -54,7 +54,9 @@ export function mutationArgs({ pluginDir, changed, allowFull = null, selftestOut
   }
   if (allowFull !== null) args.push(allowFull);
   // 闸门默认 fail-fast：第一条没被捕获就停。手工跑 mutate-check 不带它，全量跑完。
-  args.push("--fail-fast", `--baseline=${selftestOutPath}`, `--report=${mutationReportPath}`);
+  args.push("--fail-fast");
+  if (baselinePath !== null && baselinePath !== undefined && baselinePath !== "") args.push(`--baseline=${baselinePath}`);
+  args.push(`--report=${mutationReportPath}`);
   return args;
 }
 

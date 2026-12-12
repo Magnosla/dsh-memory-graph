@@ -10,9 +10,9 @@
 
 import { randomUUID } from "node:crypto";
 import { normKey } from "../lib/model.mjs";
-import { assertBody, assertKeyShape } from "../lib/field-rules.mjs";
+import { assertBody, assertKeyShape, assertOneLine } from "../lib/field-rules.mjs";
 
-import { isNodeKind, nodeKinds, PROVENANCES } from "../lib/node-tables.mjs";
+import { ACTIVE, ARCHIVED, DEFAULT_PROVENANCE, DEFAULT_REVISION, isNodeKind, isRevision, isVerdict, nodeKinds, PROVENANCES, SUPERSEDED } from "../lib/node-tables.mjs";
 import { SUMMARY_MAX } from "../lib/limits.mjs";
 import { scopeKeyOf } from "../lib/scope.mjs";
 import { createRetryGate } from "../lib/retry-gate.mjs";
@@ -34,7 +34,7 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
     }
     if (args.provenance !== undefined && !PROVENANCES.includes(args.provenance)) {
       throw new Error(
-        `memory_write 的 provenance 必须是 ${PROVENANCES.join(" | ")}；收到 ${JSON.stringify(args.provenance)}。`,
+        `memory_write 的 provenance 必须是 ${PROVENANCES.join(" | ")}；收到 ${JSON.stringify(args.provenance)}。可选；不想用就整个省略，不要传 null。`,
       );
     }
     const scope = scopeKeyOf(args.scope, {
@@ -74,14 +74,14 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
         args.weight > 1
       ) {
         throw new Error(
-          `memory_write 的 weight 必须是 0–1 之间的数；收到 ${JSON.stringify(args.weight)}。`,
+          `memory_write 的 weight 必须是 0–1 之间的数；收到 ${JSON.stringify(args.weight)}。可选；不想用就整个省略，不要传 null。`,
         );
       }
       weight = args.weight;
     }
     const revision = args.revision;
-    if (revision !== undefined && revision !== "compact" && revision !== "keep") {
-      throw new Error(`memory_write 的 revision 只能是 compact | keep；收到 ${JSON.stringify(revision)}。`);
+    if (revision !== undefined && !isRevision(revision)) {
+      throw new Error(`memory_write 的 revision 只能是 compact | keep；收到 ${JSON.stringify(revision)}。可选；不想用就整个省略，不要传 null。`);
     }
     if (revision !== undefined && args.supersedes === undefined) {
       throw new Error("revision 只能和 supersedes 一起用：它描述的是这一版如何取代旧版。");
@@ -90,9 +90,9 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
     // 只有活着的同 key 节点才算冲突：已归档的 key 必须能重新写。
     // 旧写法把调用方推向 supersedes 一个 archived 节点，等于把"归档"改写成"被取代"
     // （被取代的不能还原），而且压实后该 id 根本不在主日志里，只会留一条坏指针。
-    const activeId = existing?.status === "active" ? existing.id : undefined;
+    const activeId = existing?.status === ACTIVE ? existing.id : undefined;
     const supersedes = args.supersedes;
-    const revisionKind = supersedes === undefined ? undefined : revision ?? "keep";
+    const revisionKind = supersedes === undefined ? undefined : revision ?? DEFAULT_REVISION;
     if (activeId !== undefined && supersedes !== activeId) {
       return {
         status: "duplicate",
@@ -111,10 +111,10 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
           `supersedes 指向的 id 不存在：${String(supersedes)}。先用 memory_search 取准确 id；指向空处的取代链不是出身，是坏指针。`,
         );
       }
-      if (target.status !== "active") {
+      if (target.status !== ACTIVE) {
         throw new Error(
           `supersedes 只能指向 active 的节点：${supersedes} 当前是 ${target.status}。` +
-            (target.status === "superseded"
+            (target.status === SUPERSEDED
               ? "它已经被新版本取代；要改就接当前活着的那一版。"
               : "已归档的块不在召回池里；直接写同 key 的新条目即可，不用 supersedes。"),
         );
@@ -164,10 +164,10 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
       summary: String(args.summary).trim(),
       body,
       tags: args.tags ?? [],
-      provenance: args.provenance ?? "inferred",
+      provenance: args.provenance ?? DEFAULT_PROVENANCE,
       weight,
       ts,
-      status: "active",
+      status: ACTIVE,
       ...(args.kind === "lesson" ? { tested: false } : {}),
       edges: supersedes === undefined ? [] : [{ to: supersedes, type: "supersedes", kind: revisionKind }],
       stats: { cite: 0, miss: 0, touch: 0, lastCited: ts, tests: [] },
@@ -208,23 +208,29 @@ export function createIntake({ ledger, areas, now = () => new Date().toISOString
     if (node.kind !== "lesson") {
       throw new Error(`memory_test 只检验 lesson；${id} 的 kind 是 ${node.kind ?? "缺"}。`);
     }
-    if (node.status === "archived" || node.status === "superseded") {
+    if (node.status === ARCHIVED || node.status === SUPERSEDED) {
       throw new Error(`${id} 已经是 ${node.status}，不再检验。`);
     }
     const verdict = String(args.verdict ?? "");
-    if (verdict !== "held" && verdict !== "broken" && verdict !== "merged" && verdict !== "retired") {
+    if (!isVerdict(verdict)) {
       throw new Error(`verdict 只能是 held / broken / merged / retired，收到 ${JSON.stringify(args.verdict)}。`);
     }
     const note = String(args.note ?? "").trim();
     if (note.length === 0) {
       throw new Error("memory_test 需要 note：写你拿什么去反驳它。没有反例的检验不算检验。");
     }
+    // 2026-12-12（A13）：note 是一行字段——控制字符（换行/制表/NUL）走统一 assertOneLine，不落盘。
+    assertOneLine(args.note ?? "", "memory_test 的 note");
     const ts = now();
     await ledger.append({ t: "test", ts, id, verdict, note });
     return { status: "tested", id, key: String(node.key ?? ""), verdict, note, tested: verdict === "held" || verdict === "broken" };
   }
 
   async function retitle(args) {
+    // 与 memory_test 同口径：缺参报缺参（下面的「需要 id」），非字符串不再被 String() 折成 "undefined" 去查。
+    if (args.id !== undefined && typeof args.id !== "string") {
+      throw new Error(`memory_retitle 的 id 必须是字符串；收到 ${JSON.stringify(args.id)}。`);
+    }
     const id = String(args.id ?? "").trim();
     const key = String(args.key ?? "").trim();
     assertKeyShape(key);

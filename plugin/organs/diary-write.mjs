@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "../lib/fs-kernel.mjs";
 import { resolve, sep } from "node:path";
-import { fileSha, writeTextAtomic, writeTextAtomicChecked } from "../lib/atomic.mjs";
+import { fileSha, writeTextAtomicChecked } from "../lib/atomic.mjs";
 import { localIso, readDiaryIndex } from "../lib/diary-write.mjs";
 import { writeText } from "../lib/text-io.mjs";
 

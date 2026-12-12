@@ -5,7 +5,8 @@
 //
 //   node release.mjs --version 2.11.34 --notes "一句话" [--date 2026-12-01]
 //
-// 顺序：package → 变更记录 → sync-docs（locale 与 auto:version 在最后一步同步）。任一失败即停并报。
+// 顺序：变更记录 → package.json → sync-docs（locale 与 auto:version 在最后一步同步）。任一失败即停并报，
+// 报什么取决于「已写哪份、没写哪份」——只写了一部分时不许说「没写任何文件」。
 // 重载不在这里做：跑 node gate.mjs，绿了且运行期有改时 gate 自己会重载。
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -86,16 +87,32 @@ if (logChecked.missing) {
 }
 const logText = logChecked.text;
 const logSha = logChecked.sha;
+// 2026-12-12：写序对调成「变更记录 → package.json」。
+// 变更记录是纯追加，写失败可原样重跑；package.json 是版本号的唯一来源，放最后一步——它写成功发版才算成立。
+// 原先 package 先写，变更记录失败就留下「版本号已前进、变更记录没跟上」的半截状态，而且话术分不清写了哪份。
+// 任一步失败都停，话术按「哪步失败、哪步还没写」分支：只写了一部分时不许说「没写任何文件」。
 let nextLog;
+let step = "变更记录插入";
 try {
   nextLog = insertRow(logText, { date, version, notes });
+  step = "写变更记录";
+  writeChecked(logPath, nextLog, join(HERE, "backups", "atomic", changelogName() + ".bak"), logSha);
+  step = "写 package.json";
+  writeChecked(pkgPath, pkg.text, join(HERE, "backups", "atomic", packageJsonName() + ".bak"), pkgSha);
 } catch (error) {
-  console.error(`没写任何文件（变更记录插入失败）：${error?.message ?? error}`);
+  const detail = String(error?.message ?? error);
+  if (step !== "写 package.json") {
+    // 走到这里两份文件都没被改写：insertRow 是纯函数，变更记录的写是原子替换。
+    console.error(`没写任何文件（${step}失败）：${detail}`);
+  } else {
+    // 这一支是真的只写了一部分：变更记录已前进、版本号还是旧的。必须明说，别让人以为盘上干净。
+    console.error(`已写变更记录（v${version} 那一行已在），package.json 没写：${detail}`);
+    console.error(
+      `盘上是半截状态：变更记录已前进，版本号还是 ${current}。重跑前先把变更记录里 v${version} 那一行删掉（或从 backups/atomic/${changelogName()}.bak 取回旧版），否则 insertRow 会以「版本已有一行」拒。`,
+    );
+  }
   process.exit(2);
 }
-
-writeChecked(pkgPath, pkg.text, join(HERE, "backups", "atomic", packageJsonName() + ".bak"), pkgSha);
-writeChecked(logPath, nextLog, join(HERE, "backups", "atomic", changelogName() + ".bak"), logSha);
 
 const syncResult = spawnSync(process.execPath, [join(HERE, "sync-docs.mjs")], {
   stdio: "inherit",

@@ -3,10 +3,7 @@
 // 文本格式从这一批起是显式契约：`== <suite>` 开一个套件，断言行是 `  ok  <名字>` 或 `  FAIL  <名字>`，
 // 名字之后 ` — ` 起是明细（名字里没有 em dash，所以截掉是安全的）。解析规则只有这一份，
 // tests/mutate-check.mjs 的 EXPECT_SUITE 改从这里取，变异才打得到它。
-//
-// mutations 是**入参**，不是本模块的数据：变异表只有一处出处（tests/mutate-check.mjs），
-// 这里只原样带回去并补上套件映射，不另存一份。
-export function catalog({ selftestText, mutations }) {
+export function catalog({ selftestText }) {
   const assertions = [];
   const expectToSuite = new Map();
   const duplicates = [];
@@ -29,7 +26,7 @@ export function catalog({ selftestText, mutations }) {
     }
     expectToSuite.set(name, currentSuite);
   }
-  return { assertions, mutations, expectToSuite, duplicates };
+  return { assertions, expectToSuite, duplicates };
 }
 
 

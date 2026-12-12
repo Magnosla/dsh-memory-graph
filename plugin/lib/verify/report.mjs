@@ -10,6 +10,7 @@ export function summarizeSuites(runs) {
       passed: run.passed,
       failures: [...run.failures],
       crashed: run.crashed === true,
+      ms: typeof run.ms === "number" ? run.ms : 0,
     })),
   };
 }

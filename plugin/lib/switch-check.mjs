@@ -7,6 +7,8 @@
 //   3. 手册/评审/协议里写出的 DSH_* 或 config.<key> 没有登记（文档在承诺不存在的开关）；
 //   4. 声明 single 的 env，除登记文件外还有读者（第二读口；2026-12-07 起数据根 env 用这条）。
 // 注释不算读者：否则注释里的 config.x 能替死开关作证。
+// data 段（数据文件键）不在这里对账——由 tests/decl/config.mjs 用 reader+pattern 校验；
+// 只跑 switch-check（如 policy 套件）时不覆盖它，别以为数据键也被查了。
 
 import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join, relative } from "node:path";
@@ -16,17 +18,19 @@ import { GATED_DIRS } from "./layers.mjs";
 import { posixPath } from "./guard-path.mjs";
 
 const DOC_FILES = ["手册.md", "评审与设计.md", "协议.md"];
-const ENV_READ = /process\.env\.([A-Z][A-Z0-9_]*)|process\.env\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g;
-const CONFIG_READ = /(?<![\w.])config\s*\??\.\s*([A-Za-z_][A-Za-z0-9_]*)/g;
+// 2026-12-12（批 C21b）：扫描口径导出给配置接入点（tests/decl/config.mjs）复用——
+// 「生产文件」与「注释不算读者」两件事只在这份实现里定义，不在接入点再抄一遍。
+export const ENV_READ = /process\.env\.([A-Z][A-Z0-9_]*)|process\.env\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g;
+export const CONFIG_READ = /(?<![\w.])config\s*\??\.\s*([A-Za-z_][A-Za-z0-9_]*)/g;
 
-function stripComments(source) {
+export function stripComments(source) {
   // 2026-12-02（W-3）：原先只剥整行注释，行尾 `// config.x` 会被当成真读者，把死开关洗白。
   // 不再自己写第二份注释识别——复用 policy-scan 的词法 sanitize（它连字符串一起空白化，
   // 而读者本来就该是代码不是字符串）。
   return sanitize(source);
 }
 
-function stripCommentsKeepStrings(source) {
+export function stripCommentsKeepStrings(source) {
   // 2026-12-04：`process.env["X"]` 的字符串会被 sanitize 挖空 → 方括号读法以前恒不命中；
   // 注释仍由 sanitize 的注释分支剥掉，不会把注释里的写法洗成读者。
   return sanitize(source, { keepStrings: true });
@@ -41,7 +45,7 @@ function walk(dir) {
 }
 
 /** 会被加载或执行的生产文件：根脚本 + lib/organs/tools/wire。tests/ 不算（测试读开关不证明它活着）。 */
-function productionFiles(pluginDir) {
+export function productionFiles(pluginDir) {
   const files = readdirSync(pluginDir).filter((name) => /\.(mjs|js)$/.test(name));
   for (const dir of GATED_DIRS) {
     for (const abs of walk(join(pluginDir, dir))) files.push(posixPath(relative(pluginDir, abs)));

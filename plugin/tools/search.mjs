@@ -18,10 +18,10 @@ export function createSearchTool({ defineTool, formatResults, ledger, recall, us
       "按词法检索跨会话记忆（中文按二字组切分，英文按词）。terms 用于自行扩展同义词、别名、出处名——这一步决定召回质量。只返回摘要与 id，不返回正文；需要细节再用 memory_read。",
     parameters: {
       query: { type: "string", required: true, description: "用户问题的原始表述" },
-      terms: { type: "array", items: { type: "string" }, description: "扩展检索词：同义词、别名、人物/作品名、可能的原文字眼" },
-      scope: { type: "string", description: "限定作用域，如 global 或 project:文学史；省略则不限定" },
-      area: { type: "array", items: { type: "string" }, description: '要查的专项区（["*"] 不限区）。默认只查公共区与未分区' },
-      limit: { type: "integer", description: `返回条数：默认 ${DEFAULT_LIMIT}，上限 ${MAX_LIMIT}` },
+      terms: { type: "array", items: { type: "string" }, description: "扩展检索词：同义词、别名、人物/作品名、可能的原文字眼。空数组表示无额外检索词。可选；不想用就整个省略，不要传 null" },
+      scope: { type: "string", description: "限定作用域，如 global 或 project:文学史；省略则不限定。可选；不想用就整个省略，不要传 null" },
+      area: { type: "array", items: { type: "string" }, description: '要查的专项区（["*"] 不限区）。默认只查公共区与未分区；空数组表示不限定区。可选；不想用就整个省略，不要传 null' },
+      limit: { type: "integer", description: `返回条数：默认 ${DEFAULT_LIMIT}，上限 ${MAX_LIMIT}。可选；不想用就整个省略，不要传 null` },
     },
     output: {
       schema: { type: "object" },
@@ -34,11 +34,11 @@ export function createSearchTool({ defineTool, formatResults, ledger, recall, us
         // 2026-12-07：与 expand/suggest 同口径——非整数硬拒。原先 2.5 被静默取整，调用方以为参数生效了。
         const requested = args.limit === undefined ? DEFAULT_LIMIT : args.limit;
         if (!Number.isInteger(requested) || requested < 1) {
-          throw new Error(`memory_search 的 limit 必须是不小于 1 的整数；收到 ${JSON.stringify(args.limit)}。`);
+          throw new Error(`memory_search 的 limit 必须是不小于 1 的整数；收到 ${JSON.stringify(args.limit)}。可选；不想用就整个省略，不要传 null。`);
         }
         const limit = requested;
         if (limit > MAX_LIMIT) {
-          throw new Error(`memory_search 的 limit 不能超过 ${MAX_LIMIT}；收到 ${JSON.stringify(args.limit)}。`);
+          throw new Error(`memory_search 的 limit 不能超过 ${MAX_LIMIT}；收到 ${JSON.stringify(args.limit)}。可选；不想用就整个省略，不要传 null。`);
         }
         // area 传成字符串会被静默丢弃 → 只查公共区，「库里没有」是假象。宁可报错。
         if (
@@ -46,7 +46,7 @@ export function createSearchTool({ defineTool, formatResults, ledger, recall, us
           (!Array.isArray(args.area) || args.area.some((id) => typeof id !== "string"))
         ) {
           throw new Error(
-            `memory_search 的 area 必须是字符串数组（如 ["文学史"] 或 ["*"]）；收到 ${JSON.stringify(args.area)}。`,
+            `memory_search 的 area 必须是字符串数组（如 ["文学史"] 或 ["*"]）；收到 ${JSON.stringify(args.area)}。可选；不想用就整个省略，不要传 null。`,
           );
         }
         // terms 同属「传错类型就悄悄换语义」：字符串会被丢成 []，召回变差却没有任何信号。
@@ -54,13 +54,20 @@ export function createSearchTool({ defineTool, formatResults, ledger, recall, us
           args.terms !== undefined &&
           (!Array.isArray(args.terms) || args.terms.some((x) => typeof x !== "string"))
         ) {
-          throw new Error(`memory_search 的 terms 必须是字符串数组；收到 ${JSON.stringify(args.terms)}。`);
+          throw new Error(`memory_search 的 terms 必须是字符串数组；收到 ${JSON.stringify(args.terms)}。可选；不想用就整个省略，不要传 null。`);
         }
-        // scope 同属「传错类型就悄悄换语义」：数字/对象会让过滤结果直接为空，
-        // 空串又会被当成一个不存在的 scope。空串按“省略”处理，非字符串报错。
+        // scope 同属「传错类型就悄悄换语义」：数字/对象会让过滤结果直接为空。
+        // 非字符串报错；空串也不再有「省略」含义（见下一条闸）。
         if (args.scope !== undefined && typeof args.scope !== "string") {
           throw new Error(
-            `memory_search 的 scope 必须是字符串（如 global 或 project:名）；收到 ${JSON.stringify(args.scope)}。`,
+            `memory_search 的 scope 必须是字符串（如 global 或 project:名）；收到 ${JSON.stringify(args.scope)}。可选；不想用就整个省略，不要传 null。`,
+          );
+        }
+        // 2026-12-12（空值闸对齐）：空串曾被 scopeKeyOf 折成「不限定」，与身份卡的 empty=illegal
+        // 相反，也让「传错了」与「不想限定」分不开。可选参数不想用就整个省略该字段。
+        if (typeof args.scope === "string" && args.scope.trim().length === 0) {
+          throw new Error(
+            'memory_search 的 scope 不能为空字符串；收到 ""。scope 是可选参数：不想限定就整个省略该字段（省略 = 不限定）。',
           );
         }
         // query 必填：空串原本会静默走完——返回"有 N 条可见候选，但相关度都低于 0.15"，

@@ -20,6 +20,9 @@
 // 契约：createPsTool({defineTool,shell,jobs,...}) → 注册用工具定义；
 //       execute(args,exec) → 前台结果 { cwd, exitCode, stdout, stderr, channel, ... }
 //       或作业指针 { jobId, running: true }。
+// 宿主契约（2026-12-12）：`JobRegistry.start` 同步跑完 starter 才返回——见
+// `immunity/tables/host-contracts.mjs#HC-2`（所以 start 返回时 hooks.current 已就位）。
+// 取消路径仍按惰性取用兜底：宿主若改成异步调度，要落到「命令未启动」，不能 TypeError。
 import {
   PsChannelError,
   PsEscalationError,
@@ -31,6 +34,7 @@ import {
   resolvePsSpec,
   validateEscalationArgs,
 } from "../lib/ps-shell.mjs";
+import { flat } from "../lib/format.mjs";
 import { resolveWorkdir } from "../lib/shell-workdir.mjs";
 import { formatTruncated } from "../lib/post-execute.mjs";
 
@@ -93,7 +97,7 @@ export function renderPsResult(value) {
   // sandboxDenialMarker / escalationHintMarker，本工具已 advertise 那两个参数）。
   // 只在结构化 denied 为真时出现——命令的非零退出不是沙箱拒绝，别误报。
   if (value?.sandbox?.denied === true) {
-    markers.push(`[sandbox: file access denied under ${value.sandbox.mode} mode]`);
+    markers.push(`[sandbox: file access denied under ${flat(value.sandbox.mode)} mode]`);
     markers.push(
       "[sandbox: escalation available — retry this exact command once with sandbox_permissions " +
         "(the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
@@ -113,13 +117,20 @@ export function renderPsResult(value) {
     throw new Error("ps 需要非空 command：要执行的 PowerShell 命令。");
   }
   if (args.workdir !== undefined && typeof args.workdir !== "string") {
-    throw new Error(`ps 的 workdir 必须是字符串；收到 ${JSON.stringify(args.workdir)}。`);
+    throw new Error(`ps 的 workdir 必须是字符串；收到 ${JSON.stringify(args.workdir)}。可选；不想用就整个省略，不要传 null。`);
+  }
+  // 2026-12-12（空值闸对齐）：空串曾被 resolveWorkdir 落到 session cwd，与身份卡的 empty=illegal
+  // 相反。workdir 是可选参数：不想指定就整个省略该字段（省略 = session 目录）。
+  if (args.workdir !== undefined && args.workdir.trim().length === 0) {
+    throw new Error(
+      'ps 的 workdir 不能为空字符串；收到 ""。workdir 是可选参数：不想指定就整个省略该字段（省略 = 用 session 目录）。',
+    );
   }
   if (args.timeoutMs !== undefined && (!Number.isInteger(args.timeoutMs) || args.timeoutMs <= 0)) {
-    throw new Error(`ps 的 timeoutMs 必须是正整数；收到 ${JSON.stringify(args.timeoutMs)}。`);
+    throw new Error(`ps 的 timeoutMs 必须是正整数；收到 ${JSON.stringify(args.timeoutMs)}。可选；不想用就整个省略，不要传 null。`);
   }
   if (args.run_in_background !== undefined && typeof args.run_in_background !== "boolean") {
-    throw new Error(`ps 的 run_in_background 必须是布尔；收到 ${JSON.stringify(args.run_in_background)}。`);
+    throw new Error(`ps 的 run_in_background 必须是布尔；收到 ${JSON.stringify(args.run_in_background)}。可选；不想用就整个省略，不要传 null。`);
   }
   // 配对校验（成对、非空）：schema 表达不了，执行前就拒，绝不静默按窄 mode 跑。
   validateEscalationArgs(args.sandbox_permissions, args.justification);
@@ -200,7 +211,7 @@ export function createPsTool({
     description:
       "Execute a PowerShell command (`pwsh -Command`) and return its stdout/stderr. " +
       "Every call runs as a background job (`job_list` shows it, `job_kill` stops it); the call waits up to " +
-      `${WAIT_WINDOW_MS}ms for the command to finish and returns its result, otherwise it returns ` +
+      flat(`${WAIT_WINDOW_MS}ms for the command to finish and returns its result, otherwise it returns `) +
       "`{ jobId, running: true }` — follow it with `job_output` and stop it with `job_kill`. " +
       "Pass `run_in_background: true` to return the job id immediately without waiting. " +
       "Each call runs in a fresh pwsh process; pass `workdir` instead of using `cd`. Paths use native Windows form (`C:\\...`); " +
@@ -216,24 +227,24 @@ export function createPsTool({
       },
       workdir: {
         type: "string",
-        description: "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it.",
+        description: "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it. Optional; omit the field entirely instead of passing null.",
       },
       timeoutMs: {
         type: "integer",
-        description: "Timeout in milliseconds. The executor applies its configured default and cap, and kills the command on expiry.",
+        description: "Timeout in milliseconds. The executor applies its configured default and cap, and kills the command on expiry. Optional; omit the field entirely instead of passing null.",
       },
       run_in_background: {
         type: "boolean",
-        description: `Return the job id immediately instead of waiting up to ${WAIT_WINDOW_MS}ms for the result. The command still registers as a job in both modes; this only skips the wait (collect with job_output, stop with job_kill).`,
+        description: `Return the job id immediately instead of waiting up to ${WAIT_WINDOW_MS}ms for the result. The command still registers as a job in both modes; this only skips the wait (collect with job_output, stop with job_kill). Optional; omit the field entirely instead of passing null.`,
       },
       sandbox_permissions: {
         type: "string",
         enum: escalationTargets(),
-        description: "The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval.",
+        description: "The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval. Optional; omit the field entirely instead of passing null.",
       },
       justification: {
         type: "string",
-        description: "Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access. Use the language of the user's current request.",
+        description: "Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access. Use the language of the user's current request. Optional; omit the field entirely instead of passing null.",
       },
     },
     output: {
@@ -362,11 +373,14 @@ export function createPsTool({
           // 作业没建起来 = 进程也没起（进程只在 starter 里起）。controller 缺失按「服务不可用」报，
           // 不退回裸前台：那会让命令绕开作业表，用户看不到、也杀不掉。
           if (error?.code === "JOB_CONTROLLER_UNAVAILABLE") {
-            throw new Error(`ps：jobs 服务不可用，未执行命令（${messageOf(error)}）。`);
+            throw new Error(`ps：jobs 服务不可用，未执行命令（${flat(messageOf(error))}）。`);
           }
           throw error;
         }
-        const job = hooks.current;
+        // 取用做成惰性 getter：宿主契约（文件头）保证 start 返回时 starter 已跑完，
+        // 正常路径下每次调用都有值；宿主若改成异步调度，取消路径也只是「命令未启动」，
+        // 不会在读 job.done 时抛 TypeError。
+        const job = () => hooks.current;
 
         if (background) return { jobId, running: true };
 
@@ -381,10 +395,10 @@ export function createPsTool({
           } catch {
             // 已经结束：没什么可停的。
           }
-          await job.done;
+          await job()?.done;
           // 取消也是窗口内终局：模型拿到结果，记录随这次调用移除。
           dropJob(jobsNow, jobId, owner);
-          const stopped = job.execution();
+          const stopped = job()?.execution();
           if (stopped === undefined) throw new Error("ps：调用已取消，命令未启动。");
           return valueOf(await foregroundPsResult(stopped, spec));
         }
@@ -394,13 +408,13 @@ export function createPsTool({
           return { jobId, running: true };
         }
 
-        const execution = job.execution();
+        const execution = job()?.execution();
         if (execution === undefined) {
           // 窗口内就失败（起进程失败）：模型没拿到 id，按旧版抛同一类通道错误；记录同样移除。
-          const failure = job.failure();
+          const failure = job()?.failure();
           dropJob(jobsNow, jobId, owner);
           if (failure !== undefined) throw failure.error;
-          throw new PsChannelError("spawn", `ps：起进程失败：${view?.detail ?? "没有拿到进程"}。`);
+          throw new PsChannelError("spawn", `ps：起进程失败：${flat(view?.detail ?? "没有拿到进程")}。`);
         }
         const value = valueOf(await foregroundPsResult(execution, spec));
         // 窗口内完成：模型已经拿到完整结果，记录随即移除（2026-12-10 用户定）。

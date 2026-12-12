@@ -10,7 +10,8 @@
 // 2026-12-09 结构改造：删掉「areas.json 种子 ∪ areaDef − areaUndef」与降级窗口。
 // 区表读不到已经不可能——它就是同一张图里的一批节点，图读不到时所有记忆工具都会 fail-closed。
 
-import { checkAreaName, pickScoredAreas, projectAreaTable } from "../lib/area-table.mjs";
+import { checkAreaName, isAreaNode, pickScoredAreas, projectAreaTable } from "../lib/area-table.mjs";
+import { ACTIVE } from "../lib/node-tables.mjs";
 import { FILE_CACHE_MS } from "../lib/limits.mjs";
 
 export function createAreas({ ledger, now = () => Date.now() }) {
@@ -94,7 +95,7 @@ export function createAreas({ ledger, now = () => Date.now() }) {
     const current = table();
     let dangling = 0;
     for (const node of nodes) {
-      if (node.status !== "active" || node.kind === "area") continue;
+      if (node.status !== ACTIVE || isAreaNode(node)) continue;
       const held = of(node);
       if (held.some((id) => !current.byId.has(id))) dangling += 1;
     }

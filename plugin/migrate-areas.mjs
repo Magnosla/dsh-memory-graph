@@ -24,6 +24,7 @@ import { replaceText } from "./lib/atomic.mjs";
 import { serializeGraph } from "./lib/graph-file.mjs";
 import { validateGraph } from "./lib/graph-check.mjs";
 import { areaNodeOf, isAreaNode, normalizeAreaName } from "./lib/area-table.mjs";
+import { ACTIVE, ARCHIVED } from "./lib/node-tables.mjs";
 import { MEMORY_DIR, graphFilePath } from "./lib/paths.mjs";
 import { readJson } from "./lib/text-io.mjs";
 
@@ -31,7 +32,7 @@ import { readJson } from "./lib/text-io.mjs";
 export function memberCounts(nodes) {
   const counts = {};
   for (const node of nodes) {
-    if (isAreaNode(node) || node.status !== "active") continue;
+    if (isAreaNode(node) || node.status !== ACTIVE) continue;
     for (const id of Array.isArray(node.area) ? node.area : []) {
       const name = normalizeAreaName(id);
       if (name !== "") counts[name] = (counts[name] ?? 0) + 1;
@@ -55,7 +56,7 @@ export function planAreaMigration({ nodes, areas, manifest, now = () => new Date
   const added = [];
   const updated = [];
   const archived = [];
-  const upsert = ({ key, desc = "", recallable = false, keywords = [], status = "active" }) => {
+  const upsert = ({ key, desc = "", recallable = false, keywords = [], status = ACTIVE }) => {
     const name = normalizeAreaName(key);
     if (name === "") return;
     const next = {
@@ -82,7 +83,7 @@ export function planAreaMigration({ nodes, areas, manifest, now = () => new Date
     existing.recallable = next.recallable;
     existing.keywords = next.keywords;
     existing.status = next.status;
-    if (status === "archived") archived.push(name);
+    if (status === ARCHIVED) archived.push(name);
     else updated.push(name);
   };
 
@@ -114,8 +115,8 @@ export function planAreaMigration({ nodes, areas, manifest, now = () => new Date
     const name = normalizeAreaName(id);
     if (name === "") continue;
     const existing = areaByKey.get(name);
-    if (existing !== undefined && existing.status === "archived") continue;
-    upsert({ key: name, desc: "", recallable: false, keywords: [], status: "archived" });
+    if (existing !== undefined && existing.status === ARCHIVED) continue;
+    upsert({ key: name, desc: "", recallable: false, keywords: [], status: ARCHIVED });
   }
 
   return { nodes: list, added, updated, archived };
@@ -179,9 +180,9 @@ if (process.argv[1] !== undefined && resolve(fileURLToPath(import.meta.url)) ===
   const problems = validateGraph({ version: 1, nodes: plan.nodes });
   const before = memberCounts(graph.nodes);
   const after = memberCounts(plan.nodes);
-  const areaCount = plan.nodes.filter((node) => isAreaNode(node) && node.status === "active").length;
-  const archivedCount = plan.nodes.filter((node) => isAreaNode(node) && node.status === "archived").length;
-  const unfiled = (nodes) => nodes.filter((node) => !isAreaNode(node) && node.status === "active" && (node.area ?? []).length === 0).length;
+  const areaCount = plan.nodes.filter((node) => isAreaNode(node) && node.status === ACTIVE).length;
+  const archivedCount = plan.nodes.filter((node) => isAreaNode(node) && node.status === ARCHIVED).length;
+  const unfiled = (nodes) => nodes.filter((node) => !isAreaNode(node) && node.status === ACTIVE && (node.area ?? []).length === 0).length;
 
   const summary = {
     root,
