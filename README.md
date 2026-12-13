@@ -132,7 +132,7 @@ config:
 
 ```powershell
 node --check plugin/index.js          # 语法
-node plugin/tests/selftest.mjs        # 全量：35 个套件、2400 余条断言
+node plugin/tests/selftest.mjs        # 全量：35 个套件、2600 余条断言
 npm test                              # 同上（在 plugin/ 下）
 node plugin/code-overview.mjs         # 代码全览
 ```
