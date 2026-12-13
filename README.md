@@ -22,7 +22,7 @@
 这张图换一种存法：
 
 - **节点**是一条可复用的结论（`decision` 选了什么、`lesson` 错在哪、`fact` 断言加出处、`thread` 待验证的猜想）。
-- **纤维**是节点之间的有向边：`supports` / `contradicts` / `derived_from` / `related_to`，每条边必须写
+- **关系边**是节点之间的有向连接：`supports` / `contradicts` / `derived_from` / `related_to`，每条边必须写
   `note`——凭什么连。
 - **取代链**：判断被推翻时不覆写，用 `supersedes` 连到旧节点，旧节点降为 `superseded`，
   默认不再召回，但还在图上可追溯。
@@ -132,7 +132,7 @@ config:
 
 ```powershell
 node --check plugin/index.js          # 语法
-node plugin/tests/selftest.mjs        # 全量：35 个套件、2200 余条断言
+node plugin/tests/selftest.mjs        # 全量：35 个套件、2400 余条断言
 npm test                              # 同上（在 plugin/ 下）
 node plugin/code-overview.mjs         # 代码全览
 ```
