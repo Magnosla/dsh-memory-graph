@@ -185,7 +185,7 @@
       "semantic": "rejected",
       "check": "text-template"
     },
-    "lib/layers.mjs::allowedImport#return-false:if (layer === undefined) return false;~74399ebb": {
+    "immunity/layer-rules.mjs::allowedImport#return-false:if (layer === undefined) return false;~74399ebb": {
       "why": "from 层不在 LAYERS（拼错/外来目录）→ 返回 false，拒未知层",
       "assertion": "return false；该 import 判违规，调用方报「不许 import」。",
       "semantic": "rejected",

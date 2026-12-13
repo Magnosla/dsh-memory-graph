@@ -17,18 +17,13 @@ import { CORRECTION_PREFIX, commandUpdate, correctableKinds } from "../lib/confi
 import { kindLabel } from "../lib/turn-kind.mjs";
 import { contentText, isInternalSource, latestUserTextFromSession } from "../lib/host-text.mjs";
 import { flat } from "../lib/format.mjs";
+import { HOST_SERVICES, serviceOf } from "./host.mjs";
 
 export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review = null }) {
-  // 2026-12-10（接线端口）：宿主服务一律**使用时现取**。apply 期这些服务可能还没 ACTIVE
+  // 2026-12-10（接线端口）：宿主服务一律**使用时现取**——apply 期这些服务可能还没 ACTIVE
   // （宿主把同一棵树的条目放在一个 Promise.all 里并发挂载，m_387e5d74）；锁成值会让投影 /
-  // 命令 / 路由整场缺失，而迟到窗口在测试里也红不了。取不到返回 undefined，调用方照旧降级。
-  function serviceOf(name) {
-    try {
-      return typeof ctx.get === "function" ? ctx.get(name) : undefined;
-    } catch {
-      return undefined;
-    }
-  }
+  // 命令 / 路由整场缺失，而迟到窗口在测试里也红不了。取不到返回 undefined，调用方照旧降级；
+  // 取法本身在 wire/host.mjs 的 serviceOf（门是唯一实现）。
   let projectionWired = false;
   // 每个目标最多注册一次；服务晚到时由 index 的 statusText() 再调 register()——生产里每回合
   // 第一步都会组装状态行，所以迟到窗口会在第一次组装时补上，而不是整场缺失。
@@ -39,7 +34,7 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
   /** 给客户端徽标用：有内存判定就用，没有就从 session 的最后一条 user 消息补算。 */
   function turnKindFor(sessionId) {
     const id = String(sessionId ?? "").trim();
-    const agent = id.length > 0 ? ctx.agents?.get?.(id) : undefined;
+    const agent = id.length > 0 ? serviceOf(ctx, HOST_SERVICES.agents)?.get?.(id) : undefined;
     return turnkind.view({ sessionId: id, text: agent === undefined ? "" : latestUserTextFromSession(agent) });
   }
 
@@ -54,9 +49,9 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
       return { ...diag, view: null };
     }
     try {
-      const service = typeof ctx.get === "function" ? ctx.get("sessions") : undefined;
+      const service = serviceOf(ctx, HOST_SERVICES.sessions);
       // 投影也现取：徽标与修复后的注册读的是同一个服务实例。
-      const projections = serviceOf("sessionProjections");
+      const projections = serviceOf(ctx, HOST_SERVICES.sessionProjections);
       const session = service?.get?.(sessionId);
       diag.sessions = session !== undefined;
       diag.projections = projections !== undefined && typeof projections.snapshot === "function";
@@ -141,7 +136,7 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
 
   function registerProjection() {
     if (projectionTried) return;
-    const projections = serviceOf("sessionProjections");
+    const projections = serviceOf(ctx, HOST_SERVICES.sessionProjections);
     if (projections === undefined) return; // 晚到：留着下次再试
     projectionTried = true;
     // 只有**注册真的成功**才算挂上（2026-12-02）：原先先置 true，同步抛错或异步 reject 之后
@@ -236,7 +231,7 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
 
   function registerCommands() {
     if (commandsTried) return;
-    const commandsService = serviceOf("commands");
+    const commandsService = serviceOf(ctx, HOST_SERVICES.commands);
     if (commandsService === undefined) return; // 晚到：留着下次再试
     commandsTried = true;
     // 判错按钮：五条无参命令（方案 1），走已确认的 client → host 命令通道。
@@ -282,7 +277,7 @@ export function createHostEdgeWire({ ctx, turnkind, sessionIdOf, utcIso, review 
   function registerRoute() {
     if (routeTried) return;
     // 客户端徽标的数据口：只回类型，不回正文；同源 GET、只读、无鉴权数据。
-    const webServer = serviceOf("webServer");
+    const webServer = serviceOf(ctx, HOST_SERVICES.webServer);
     if (webServer === undefined) return; // 晚到：留着下次再试
     routeTried = true;
     if (typeof webServer.register === "function") {

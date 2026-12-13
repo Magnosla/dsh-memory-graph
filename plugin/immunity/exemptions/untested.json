@@ -1,0 +1,70 @@
+{
+  "$howTo": "untested 登记（2026-12-12，§L 前置 3；2026-12-13 批6a 加 kind）：三源判据的第三源——确实没有套件 covers、也没有 spawn/read 收据的生产文件，逐条写 kind 与 why。kind 三档：product = 生产代码，why 写「为什么可以没有套件」；immunity = 免疫/验证工作台的 CLI 胶水，why 写「由哪条免疫检查间接覆盖」；data = 数据/词表，why 写「由谁消费」。空/缺/表外 kind → covers-gap --strict 红。双向：文件必须存在；被 covers 或 spawn/read 收走后必须删除。仅接受风险，不阻止新增。extern 子表已于批4b 删除（对任何判定面都没有效果，不是豁免）。",
+  "entries": [
+    {
+      "file": "graph-report.mjs",
+      "kind": "product",
+      "why": "人工分析报告工具（根 CLI）：只输出给人看，无契约断言；靠输出通读，可以没有套件"
+    },
+    {
+      "file": "graph-stats.mjs",
+      "kind": "product",
+      "why": "人工分析统计工具（根 CLI）：只输出统计，无契约断言；靠输出通读，可以没有套件"
+    },
+    {
+      "file": "immunity/snapshot.mjs",
+      "kind": "immunity",
+      "why": "快照 CLI 胶水；由 backup-selftest 的端到端行为（真实快照目录的拍/恢复）间接覆盖"
+    },
+    {
+      "file": "lib/fs-kernel.mjs",
+      "kind": "product",
+      "why": "node:fs 唯一进口层，不承载决定；由 text-io / atomic 的使用方（write、ledger 套件）间接覆盖"
+    },
+    {
+      "file": "lib/turn-kind-features.mjs",
+      "kind": "product",
+      "why": "训练特征表；由 train-turn-kind 消费，无契约断言（特征变化由训练脚本自己校验），可以没有套件"
+    },
+    {
+      "file": "tables.mjs",
+      "kind": "immunity",
+      "why": "金丝雀清单写盘 CLI；由 tests/self-check.json 的哈希核验（mutate-check 读它）间接覆盖"
+    },
+    {
+      "file": "lib/arch-projection.mjs",
+      "kind": "product",
+      "why": "架构投影；由 arch-report CLI 消费，guards 未跑该 CLI，无契约断言，不补直测"
+    },
+    {
+      "file": "arch-report.mjs",
+      "kind": "product",
+      "why": "根 CLI 架构报告；无套件 spawn，无契约断言；靠输出通读，可以没有套件"
+    },
+    {
+      "file": "organs/diary-write.mjs",
+      "kind": "product",
+      "why": "日记写器官：diary-write 套件走工具入口，organ 只做落盘编排；行为由 write/diary 套件的端到端路径覆盖"
+    },
+    {
+      "file": "organs/reload-monitor.mjs",
+      "kind": "product",
+      "why": "重载监视器官：只被 index/gate 组装；gate 套件不在套件面直测它，重载行为由 gate-selftest 的装配断言覆盖"
+    },
+    {
+      "file": "tools/area.mjs",
+      "kind": "product",
+      "why": "工具薄壳：测试走 organs/areas + ledger；工具只转发，无需单测"
+    },
+    {
+      "file": "tools/test.mjs",
+      "kind": "product",
+      "why": "工具薄壳：测试走 domains/intake.test；工具只转发，无需单测"
+    },
+    {
+      "file": "tools/write.mjs",
+      "kind": "product",
+      "why": "工具薄壳：测试走 domains/intake.apply；工具只转发，无需单测"
+    }
+  ]
+}

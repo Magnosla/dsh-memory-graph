@@ -7,7 +7,27 @@ import { captureEntrySurface, hashSurface } from "../../lib/entry-surface.mjs";
 
 export const covers = ["lib/entry-surface.mjs", "*"];
 
-export async function run() {
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "同样的组装 → 同样的基",
+      "事件顺序变了 → 基变",
+      "多一个事件 → 基变",
+      "工具参数变了 → 基变",
+      "context 文本变了 → 基变",
+      "多节提示：第一节变了 → 基变",
+      "多节提示：第二节变了 → 基变",
+      "工具说明变了 → 基变",
+      "真实 index.js 的基非空",
+      "入口基不随 root 变化（C-7）",
+    ],
+    run: async () => {
+      await prologue();
   const root = mkdtempSync(join(tmpdir(), "memory-entry-"));
   mkdirSync(root, { recursive: true });
   try {
@@ -86,6 +106,14 @@ export async function run() {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+    },
+  },
+];
+
+export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
 }
 
 import { check } from "../harness.mjs";
+

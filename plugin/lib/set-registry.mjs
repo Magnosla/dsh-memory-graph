@@ -12,7 +12,7 @@
 import { readdirSync } from "./fs-kernel.mjs";
 import { join, posix } from "node:path";
 import { readText } from "./text-io.mjs";
-import { RUNTIME_DIRS } from "./layers.mjs";
+import { RUNTIME_DIRS } from "./tree.mjs";
 
 /** 闭集定义文件：它们存在的意义就是被别处读。 */
 export const SET_FILES = ["lib/node-tables.mjs", "lib/links.mjs"];

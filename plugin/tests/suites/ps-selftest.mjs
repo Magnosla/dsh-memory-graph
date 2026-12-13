@@ -611,8 +611,8 @@ async function testRestrictionExisting() {
     JSON.stringify(calls),
   );
   check(
-    "ps：本会话看不到宿主 pwsh",
-    activation.stateOf(first) === "restricted" && activation.line().includes("本会话看不到宿主 pwsh"),
+    "ps：宿主 pwsh 已按设计限制",
+    activation.stateOf(first) === "restricted" && activation.line().includes("宿主 pwsh 已按设计限制"),
     activation.line(),
   );
 }
@@ -647,7 +647,7 @@ async function testRestrictionCreated() {
     calls.length === 1 && active.has("new") && activation.stateOf(agent) === "restricted",
     JSON.stringify({ calls, active: [...active], state: activation.stateOf(agent) }),
   );
-  check("ps：新 agent 状态行说看不到宿主 pwsh", activation.line().includes("本会话看不到宿主 pwsh"), activation.line());
+  check("ps：新 agent 状态行说宿主 pwsh 已限制", activation.line().includes("宿主 pwsh 已按设计限制"), activation.line());
 
   events.fire("agent/disposed", { agent });
   check(
@@ -655,7 +655,7 @@ async function testRestrictionCreated() {
     !active.has("new") && activation.stateOf(agent) === "none",
     JSON.stringify({ active: [...active], state: activation.stateOf(agent) }),
   );
-  check("ps：释放后状态行不再说看不到宿主 pwsh", activation.line().includes("宿主 pwsh 未限制"), activation.line());
+  check("ps：释放后状态行说未限制", activation.line().includes("宿主 pwsh 未限制"), activation.line());
 }
 
 async function testRestrictionIdempotent() {
@@ -1620,48 +1620,476 @@ async function testLateWiringPorts() {
   }
 }
 
-export const covers = ["tools/ps.mjs", "lib/ps-shell.mjs", "lib/ps-activate.mjs", "lib/pwsh-guard.mjs", "lib/shell-workdir.mjs", "index.js"];
+export const covers = [
+  "tools/ps.mjs",
+  "lib/ps-shell.mjs",
+  "lib/ps-activate.mjs",
+  "lib/pwsh-guard.mjs",
+  "lib/shell-workdir.mjs",
+  "index.js",
+  "lib/define-tool.mjs",
+  "lib/post-execute.mjs",
+];
+
+
+// ps 的共享前置都在模块级（注入假实现、helpers、covers）；这里的 prologue 只保持契约形状。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "testPrefix",
+    asserts: [
+      "ps：命令串带编码前缀与文本 IO 默认值",
+    ],
+    run: async () => {
+      await prologue();
+      await testPrefix();
+    },
+  },
+  {
+    name: "testGuardSeesPs",
+    asserts: [
+      "ps：调用会被 pwsh 守卫看到",
+      "ps：嵌套 shell 走同一条守卫",
+      "shell-workdir：相对路径按 session cwd 解析",
+      "shell-workdir：绝对路径原样",
+    ],
+    run: async () => {
+      await prologue();
+      await testGuardSeesPs();
+    },
+  },
+  {
+    name: "testGuardResolveDirService",
+    asserts: [
+      "守卫：模型 workdir 相对路径按 session 目录合成",
+      "守卫：模型 workdir 绝对路径原样进文案",
+      "守卫：同一命令不同 workdir 得到不同票",
+    ],
+    run: async () => {
+      await prologue();
+      await testGuardResolveDirService();
+    },
+  },
+  {
+    name: "testFailureClass",
+    asserts: [
+      "ps：非零退出不算通道坏（分类）",
+      "ps：超时按命令失败（不算通道坏）",
+      "ps：截断首字节伪影被剥掉且不算通道坏",
+      "ps：未截断的中段 FFFD 原样保留、不算通道坏",
+      "ps：未截断的首字节 FFFD 也不剥（是内容）",
+      "ps：截断只剥第一位，中段 FFFD 保留",
+      "ps：非零退出 + FFFD 不算通道坏、仍按退出码失败",
+      "ps：stderr 截断首字节也剥掉且不算通道坏",
+      "ps：拿不到结果按起进程失败",
+    ],
+    run: async () => {
+      await prologue();
+      await testFailureClass();
+    },
+  },
+  {
+    name: "testSpawnFailure",
+    asserts: [
+      "ps：起进程失败是通道坏（spawn）",
+    ],
+    run: async () => {
+      await prologue();
+      await testSpawnFailure();
+    },
+  },
+  {
+    name: "testRestrictionExisting",
+    asserts: [
+      "ps：已存在的 agent 都挂上限制",
+      "ps：限制 filter 是 deny:['pwsh']",
+      "ps：宿主 pwsh 已按设计限制",
+    ],
+    run: async () => {
+      await prologue();
+      await testRestrictionExisting();
+    },
+  },
+  {
+    name: "testRestrictionCreated",
+    asserts: [
+      "ps：agent/created 与 agent/disposed 已订阅",
+      "ps：新 agent 在 agent/created 后挂上限制",
+      "ps：新 agent 状态行说宿主 pwsh 已限制",
+      "ps：agent/disposed 释放限制",
+      "ps：释放后状态行说未限制",
+    ],
+    run: async () => {
+      await prologue();
+      await testRestrictionCreated();
+    },
+  },
+  {
+    name: "testRestrictionIdempotent",
+    asserts: [
+      "ps：重复 attach 不抛且只留一条",
+      "ps：插件重载后撤旧再挂，不留双重",
+    ],
+    run: async () => {
+      await prologue();
+      await testRestrictionIdempotent();
+    },
+  },
+  {
+    name: "testRestrictionFailure",
+    asserts: [
+      "ps：restrict 抛错时状态行如实",
+      "ps：agents 服务不可用时状态行说明",
+      "ps：tools.restrict 不可用时状态行说明",
+      "ps：agent/created 订阅不可用时状态行说明",
+    ],
+    run: async () => {
+      await prologue();
+      await testRestrictionFailure();
+    },
+  },
+  {
+    name: "testChannelHealth",
+    asserts: [
+      "ps：shell 不可用时状态行说通道不可用",
+      "ps：shell 未就绪时通道不可用",
+      "ps：shell 就绪后补检测，通道转可用",
+      "ps：通道检测通过后说可用",
+      "ps：检测解码失败时如实说不可用",
+      "ps：超时不改通道健康",
+      "ps：spawn 失败后状态行说起进程失败",
+      "ps：一次成功恢复通道可用",
+    ],
+    run: async () => {
+      await prologue();
+      await testChannelHealth();
+    },
+  },
+  {
+    name: "testStatusCombined",
+    asserts: [
+      "ps：状态行同时表达通道与限制",
+      "ps：状态行不出现隐藏/回退字样",
+    ],
+    run: async () => {
+      await prologue();
+      await testStatusCombined();
+    },
+  },
+  {
+    name: "testWorkingDirectoryLate",
+    asserts: [
+      "ps：workingDirectory 晚就绪后下一次执行用 session 目录",
+    ],
+    run: async () => {
+      await prologue();
+      await testWorkingDirectoryLate();
+    },
+  },
+  {
+    name: "testToolDefinition",
+    asserts: [
+      "ps：工具名是 ps（不占用宿主 pwsh）",
+      "ps：output.schema 是 {type:'object'}",
+      "ps：参数面是 command / workdir / timeoutMs / run_in_background / sandbox_permissions / justification",
+      "ps：后台卡带命令原文与 workdir",
+      "ps：渲染保留非零退出 [exit code: N]",
+      "ps：渲染超时标记",
+      "ps：渲染截断与 spill 路径",
+    ],
+    run: async () => {
+      await prologue();
+      await testToolDefinition();
+    },
+  },
+  {
+    name: "testEmptyWorkdirGate",
+    asserts: [
+      "ps：workdir 空串被拒（不落 session cwd）",
+      "ps：workdir 纯空白被拒（与空串同口径）",
+    ],
+    run: async () => {
+      await prologue();
+      await testEmptyWorkdirGate();
+    },
+  },
+  {
+    name: "testJobDefaultPath",
+    asserts: [
+      "ps：默认路径先注册作业（kind/label/两条输出流）",
+      "ps：窗口内完成返回完整结果（前台格式不变）",
+      "ps：等待窗是 8000ms",
+      "ps：窗口内完成的作业从作业表移除（不占表）",
+      "ps：前台等待那条路不给执行器期限（默认 kill）",
+      "ps：窗口内渲染仍是前台格式",
+    ],
+    run: async () => {
+      await prologue();
+      await testJobDefaultPath();
+    },
+  },
+  {
+    name: "testJobOverWindow",
+    asserts: [
+      "ps：超窗返回 jobId 且不阻塞",
+      "ps：超窗渲染带 jobId（可被 job_output 追）",
+    ],
+    run: async () => {
+      await prologue();
+      await testJobOverWindow();
+    },
+  },
+  {
+    name: "testJobLateFailure",
+    asserts: [
+      "ps：超窗后起进程失败如实进作业终局",
+    ],
+    run: async () => {
+      await prologue();
+      await testJobLateFailure();
+    },
+  },
+  {
+    name: "testJobNoWait",
+    asserts: [
+      "ps：run_in_background 仍注册作业、只是不等",
+      "ps：不等那条路不设执行器期限",
+    ],
+    run: async () => {
+      await prologue();
+      await testJobNoWait();
+    },
+  },
+  {
+    name: "testJobUnavailable",
+    asserts: [
+      "ps：jobs 服务不可用时不执行命令",
+      "ps：controller 缺失也报 jobs 服务不可用",
+    ],
+    run: async () => {
+      await prologue();
+      await testJobUnavailable();
+    },
+  },
+  {
+    name: "testJobCancel",
+    asserts: [
+      "ps：调用方取消时停作业并给出 aborted 结果",
+    ],
+    run: async () => {
+      await prologue();
+      await testJobCancel();
+    },
+  },
+  {
+    name: "testJobArgs",
+    asserts: [
+      "ps：run_in_background 非布尔被拒",
+      "ps：已取消的调用不开后台作业",
+    ],
+    run: async () => {
+      await prologue();
+      await testJobArgs();
+    },
+  },
+  {
+    name: "testEscalateSameMode",
+    asserts: [
+      "ps：同 mode 不提权、不调审批、直接执行",
+    ],
+    run: async () => {
+      await prologue();
+      await testEscalateSameMode();
+    },
+  },
+  {
+    name: "testEscalateWider",
+    asserts: [
+      "ps：更宽 mode 调一次审批并用批准 mode 执行",
+    ],
+    run: async () => {
+      await prologue();
+      await testEscalateWider();
+    },
+  },
+  {
+    name: "testEscalateRejected",
+    asserts: [
+      "ps：审批被拒抛 REJECTED 且未执行",
+    ],
+    run: async () => {
+      await prologue();
+      await testEscalateRejected();
+    },
+  },
+  {
+    name: "testEscalateUnavailable",
+    asserts: [
+      "ps：无 approval 服务时报 UNAVAILABLE 且未执行",
+    ],
+    run: async () => {
+      await prologue();
+      await testEscalateUnavailable();
+    },
+  },
+  {
+    name: "testEscalateNotWider",
+    asserts: [
+      "ps：不严格更宽的 mode 被拒且未执行",
+    ],
+    run: async () => {
+      await prologue();
+      await testEscalateNotWider();
+    },
+  },
+  {
+    name: "testEscalatePairing",
+    asserts: [
+      "NULL-1：justification: null 被类型闸拒绝（不是当成空串）",
+      "ps：提权参数必须成对（只给一个就拒）",
+    ],
+    run: async () => {
+      await prologue();
+      await testEscalatePairing();
+    },
+  },
+  {
+    name: "testSandboxDeniedRender",
+    asserts: [
+      "ps：沙箱拒绝渲染拒绝标记与提权提示",
+      "ps：非零退出但未被沙箱拒绝时不冒提权提示",
+    ],
+    run: async () => {
+      await prologue();
+      await testSandboxDeniedRender();
+    },
+  },
+  {
+    name: "testSandboxPolicyLate",
+    asserts: [
+      "ps：sandboxPolicy 晚就绪后提权可用（直接注入）",
+    ],
+    run: async () => {
+      await prologue();
+      await testSandboxPolicyLate();
+    },
+  },
+  {
+    name: "testPsTruncationSource",
+    asserts: [
+      "E-06 ps.mjs 不再手拼截断标记",
+      "E-06 渲染 = formatTruncated",
+      "E-06 spill 缺失同形（(unavailable) 兜底）",
+    ],
+    run: async () => {
+      await prologue();
+      await testPsTruncationSource();
+    },
+  },
+  {
+    name: "testSandboxPolicyWiring",
+    asserts: [
+      "ps：sandboxPolicy 晚就绪后提权可用",
+    ],
+    run: async () => {
+      await prologue();
+      await testSandboxPolicyWiring();
+    },
+  },
+  {
+    name: "testShellEnvPassthrough",
+    asserts: [
+      "ps：shellEnv 的 collect 结果进执行请求",
+    ],
+    run: async () => {
+      await prologue();
+      await testShellEnvPassthrough();
+    },
+  },
+  {
+    name: "testShellEnvWiring",
+    asserts: [
+      "ps：shellEnv 晚就绪后执行时透传 DSH 环境",
+    ],
+    run: async () => {
+      await prologue();
+      await testShellEnvWiring();
+    },
+  },
+  {
+    name: "testLateWiringPorts",
+    asserts: [
+      "ps：shell 晚就绪后仍能执行",
+      "ps：jobs 晚就绪后仍能执行",
+      "ps：workingDirectory 晚就绪后相对 workdir 用会话目录",
+      "ps：approval 晚就绪后提权可用",
+    ],
+    run: async () => {
+      await prologue();
+      await testLateWiringPorts();
+    },
+  },
+  {
+    name: "testModeLadder",
+    asserts: [
+      "ps：三档宽度判定正确（同 mode 不问、更宽问一次）",
+      "ps：不更宽的 mode 一律拒绝（零审批）",
+    ],
+    run: async () => {
+      await prologue();
+      await testModeLadder();
+    },
+  },
+  {
+    name: "testUnknownSandboxMode",
+    asserts: [
+      "ps：未知沙箱模式报错且不猜宽窄",
+    ],
+    run: async () => {
+      await prologue();
+      await testUnknownSandboxMode();
+    },
+  },
+  {
+    name: "testCapabilityExports",
+    asserts: [
+      "ps：isWider 只在严格更宽时为真",
+      "ps：modeRank 遇未知模式抛错",
+      "ps：提权目标值域现取且返回副本",
+    ],
+    run: async () => {
+      await prologue();
+      await testCapabilityExports();
+    },
+  },
+  {
+    name: "testProcess",
+    asserts: [
+      "ps：进程能起（冒烟拿到 PSVersion）",
+      "ps：中文/emoji 不乱",
+      "ps：非零退出不是通道坏",
+      "ps：真实非零退出渲染 [exit code: 7]",
+      "ps：超时不算通道坏",
+    ],
+    run: async () => {
+      await prologue();
+      await testProcess();
+    },
+  },
+  {
+    name: "testToolExecute",
+    asserts: [
+      "ps：工具执行返回 exitCode 与 stdout",
+    ],
+    run: async () => {
+      await prologue();
+      await testToolExecute();
+    },
+  },
+];
 
 export async function run() {
-  await runEach([
-    ["testPrefix", testPrefix],
-    ["testGuardSeesPs", testGuardSeesPs],
-    ["testGuardResolveDirService", testGuardResolveDirService],
-    ["testFailureClass", testFailureClass],
-    ["testSpawnFailure", testSpawnFailure],
-    ["testRestrictionExisting", testRestrictionExisting],
-    ["testRestrictionCreated", testRestrictionCreated],
-    ["testRestrictionIdempotent", testRestrictionIdempotent],
-    ["testRestrictionFailure", testRestrictionFailure],
-    ["testChannelHealth", testChannelHealth],
-    ["testStatusCombined", testStatusCombined],
-    ["testWorkingDirectoryLate", testWorkingDirectoryLate],
-    ["testToolDefinition", testToolDefinition],
-    ["testEmptyWorkdirGate", testEmptyWorkdirGate],
-    ["testJobDefaultPath", testJobDefaultPath],
-    ["testJobOverWindow", testJobOverWindow],
-    ["testJobLateFailure", testJobLateFailure],
-    ["testJobNoWait", testJobNoWait],
-    ["testJobUnavailable", testJobUnavailable],
-    ["testJobCancel", testJobCancel],
-    ["testJobArgs", testJobArgs],
-    ["testEscalateSameMode", testEscalateSameMode],
-    ["testEscalateWider", testEscalateWider],
-    ["testEscalateRejected", testEscalateRejected],
-    ["testEscalateUnavailable", testEscalateUnavailable],
-    ["testEscalateNotWider", testEscalateNotWider],
-    ["testEscalatePairing", testEscalatePairing],
-    ["testSandboxDeniedRender", testSandboxDeniedRender],
-    ["testSandboxPolicyLate", testSandboxPolicyLate],
-    ["testPsTruncationSource", testPsTruncationSource],
-    ["testSandboxPolicyWiring", testSandboxPolicyWiring],
-    ["testShellEnvPassthrough", testShellEnvPassthrough],
-    ["testShellEnvWiring", testShellEnvWiring],
-    ["testLateWiringPorts", testLateWiringPorts],
-    ["testModeLadder", testModeLadder],
-    ["testUnknownSandboxMode", testUnknownSandboxMode],
-    ["testCapabilityExports", testCapabilityExports],
-    ["testProcess", testProcess],
-    ["testToolExecute", testToolExecute],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

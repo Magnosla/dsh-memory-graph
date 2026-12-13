@@ -12,9 +12,72 @@ import { createWriteGuard } from "../../lib/write-guard.mjs";
 const WS = "C:\\ws";
 const GRAPH = join(MEMORY_DIR, "graph.json");
 
-export const covers = ["lib/write-guard.mjs"];
+export const covers = [
+  "lib/write-guard.mjs",
+  "lib/guard-path.mjs",
+  "lib/mutation-lock.mjs",
+  "lib/paths.mjs",
+];
+
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "write 新建放行",
+      "没读过的覆写被拒",
+      "read 自身放行",
+      "读全文后覆写放行",
+      "只读部分不算读过",
+      "读过后文件变了仍拒",
+      "新建 write 放行",
+      "写后立即覆写放行",
+      "写后文件变了仍拒",
+      "edit 后覆写仍要读",
+      "非 write 工具放行",
+      "缺路径放行",
+      "记忆图保护用注入的 graphPath",
+      "记忆图不许用 edit 手改",
+      "记忆图的 write 也拒（含 .bak）",
+      "相对路径的新建放行",
+      "相对读 → 相对写放行",
+      "相对读 → 绝对写放行",
+      "相对读半段 → 拒",
+      "大小写不同的写法认成同一份",
+      "工作区根惰性取：两次调用各按当时的服务值解析",
+      "服务缺失：相对写被拒，文案含原因/修法/未执行",
+      "服务缺失：不退回三层推断",
+      "服务缺失：相对 edit 同样被拒（三要素）",
+      "服务缺失：绝对路径不需要基准，不误报工作区根",
+      "B 级文件 edit 被拒",
+      "B 级文件 write 也被拒（读过后仍然拒）",
+      "包管理器状态 write 也拒",
+      "尾点变体的 B 级文件 edit 也被拒",
+      "尾点变体的 patch write 也被拒",
+      "非 profile 的同名 patch 不被当成 profile 组合文件",
+      "变异在跑时拒改插件树",
+      "变异在跑时插件树外不被锁挡（落回普通规则）",
+      "锁清掉后回到普通规则（不再提变异）",
+      "坏锁：返回话术而不是抛异常",
+      "失败 read 撤回窗口后覆写被拒",
+      "撤回只撤失败那次，成功读的窗口保留",
+      "没登记过的 dropRead 不动上一次成功读",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
 
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   const files = new Map([
     ["C:\\x\\a.md", { text: "第一行\n第二行\n第三行\n", mtimeMs: 100, size: 30 }],
     ["C:\\x\\b.md", { text: "x\n第二行\n", mtimeMs: 100, size: 10 }],

@@ -336,6 +336,11 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
     }
   }
 
+  // 图不可用时的唯一出路：不是在本会话里硬修（write-guard 禁手改记忆文件、召回门又拦着工具），
+  // 而是让用户从 GUI 停用插件。给模型一句可直接转告的话，别让它在会话里反复撞门。
+  const DISABLE_PLUGIN_HINT =
+    "（请转告用户：到 GUI 的插件页停用「记忆系统」插件，会话重载后其余工具即可恢复；数据修好后再启用。）";
+
   function requireLoaded() {
     load();
     if (!loaded) {
@@ -346,19 +351,21 @@ export function createLedger({ graphPath, now = () => new Date().toISOString(), 
             (dirExists
               ? "数据目录在、图不在——先找回被移走/改名的 graph.json（或它的 .bak），不要让它分成两份。"
               : "数据目录也不存在——若是全新安装，先建目录与空图（手册 §0）。") +
-            "本次操作已停止；文件恢复后自动重试。",
+            `本次操作已停止；文件恢复后自动重试。${DISABLE_PLUGIN_HINT}`,
         );
       }
       // 2026-12-11（C8）：版本不认识与文件损坏必须分开说——前者的动作是升级/回退，后者是修文件。
       if (loadError === "GRAPH_VERSION_UNSUPPORTED") {
         throw new Error(
           "记忆图不可用（graph.json 的版本比本版新：GRAPH_VERSION_UNSUPPORTED）。本次操作已停止：" +
-            "这是较新格式的数据，旧插件按旧结构读写会丢数据——请升级插件，或回退数据；不要用 .bak 覆盖主图。",
+            "这是较新格式的数据，旧插件按旧结构读写会丢数据——请升级插件，或回退数据；不要用 .bak 覆盖主图。" +
+            DISABLE_PLUGIN_HINT,
         );
       }
       throw new Error(
         `记忆图不可用（graph.json 读取失败：${loadError || "未知错误"}）。本次操作已停止：` +
-          "读不到时内存图是空的，继续写会把旧图整个盖掉。稍后重试即可；持续出现按手册 §5 查文件占用或权限。",
+          "读不到时内存图是空的，继续写会把旧图整个盖掉。稍后重试即可；持续出现按手册 §5 查文件占用或权限。" +
+          DISABLE_PLUGIN_HINT,
       );
     }
   }

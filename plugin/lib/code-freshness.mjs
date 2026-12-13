@@ -10,7 +10,7 @@
 
 import { readdirSync, statSync } from "./fs-kernel.mjs";
 import { join } from "node:path";
-import { RUNTIME_DIRS } from "./layers.mjs";
+import { RUNTIME_DIRS } from "./tree.mjs";
 import { runtimeFiles } from "./change-set.mjs";
 import { readText } from "./text-io.mjs";
 import { entryName, packageJsonPath } from "./paths.mjs";

@@ -710,9 +710,96 @@ async function testOneLineGates() {
   }
 }
 
-export const covers = ["domains/intake.mjs", "lib/model.mjs", "organs/ledger.mjs", "lib/limits.mjs", "domains/recall.mjs", "tools/write.mjs"];
+export const covers = [
+  "domains/intake.mjs",
+  "lib/model.mjs",
+  "organs/ledger.mjs",
+  "lib/limits.mjs",
+  "domains/recall.mjs",
+  "lib/node-tables.mjs",
+];
+
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "intake：分拣警告进入返回值",
+      "intake：警告不阻止落盘",
+      "美化过的单个 JSON 被拒（C-2）",
+      "对象 body 被拒（不再折成 [object Object]）",
+      "supersedes 写入成功",
+      "旧节点标为 superseded",
+      "被取代的不再参与召回",
+      "取代它的那条在结果里",
+      "旧条目仍可按 id 取到（只增不改）",
+      "悬空 supersedes 被拒（fail-closed）",
+      "拒绝时说明是坏指针",
+      "被拒的写入没有落成节点",
+      "不能反复替换已被取代的旧版本",
+      "supersedes 指向已归档的块被拒",
+      "归档后的同 key 可以直接重写",
+      "重写没有把归档块改写成被取代",
+      "重写产生的是新的活节点",
+      "lesson 写入时 tested=false（默认未经检验）",
+      "memory_test held 成功",
+      "held 之后 tested=true",
+      "同等相关时，已检验的教训排在未经检验的前面",
+      "broken 直接把教训归档",
+      "broken 之后 tested=true（检验过，只是结论被推翻）",
+      "被推翻的教训退出召回",
+      "merged 归档、不算被推翻",
+      "没有 note 的检验被拒（没有反例不算检验）",
+      "memory_test 缺 id 报「需要 id」而不是「找不到」（E-2 口径）",
+      "memory_test 只作用于 lesson",
+      "supersedes 的 key 不同被拒",
+      "跨 scope 的 supersedes 被拒",
+      "被误指的旧节点仍是 active",
+      "写完一条会给出相近候选",
+      "不相近的写入不给候选（不刷屏）",
+      "候选里有未检验的 lesson 时，提示去 memory_test",
+      "revision compact 落盘",
+      "压实旧版默认折叠正文",
+      "includeBody 展开原文",
+      "keep 旧版正文默认可见",
+      "revision 不带 supersedes 被拒",
+      "非数字/越界 weight 一律拒绝（不静默夹取）",
+      "key 超过 40 字被拒",
+      "key 含控制字符被拒",
+      "summary 超过 120 字被拒",
+      "scope 超过 40 字被拒（带上限与实收）",
+      "body 超过 2048 字被拒（带上限与实收）",
+      "body 正好到上限可写（上限不是「小于」）",
+      "纯标点 key 被拒",
+      "缺 key 的坏节点不占 byKey 槽",
+      "写进不可召回区的结果标记默认不可见",
+      "不可召回区写入的渲染带提示",
+      "写公共区不带默认不可见标记",
+      "空值：body 空串 被拒并给出省略出路",
+      "空值：scope 空串 被拒并给出省略出路",
+      "空值：tags 空数组 被拒并给出省略出路",
+      "空值：supersedes 数字 被拒并给出省略出路",
+      "空值：supersedes 空串 被拒并给出省略出路",
+      "省略 provenance 的写入成功",
+      "省略 provenance 时落盘为默认来源（且默认是「推断」）",
+      "tags 第 2 个元素含换行被拒（点名第几个 + 省略出路）",
+      "test.note 含控制字符被拒（走 assertOneLine）",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
 
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   await runEach([
     ["testIntakeWarnings", testIntakeWarnings],
     ["testJsonBodyHidden", testJsonBodyHidden],

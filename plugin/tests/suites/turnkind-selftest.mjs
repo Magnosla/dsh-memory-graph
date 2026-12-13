@@ -364,7 +364,85 @@ async function testTrainAtomicWrites() {
 
 export const covers = ["organs/turn-kind.mjs", "lib/turn-kind.mjs", "lib/confirm.mjs", "train-turn-kind.mjs"];
 
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "分类：审查→验证型",
+      "分类：找 bug→验证型",
+      "分类：选→决策型",
+      "分类：写→产出型",
+      "复合词不再判继续型",
+      "行李到了不判继续型",
+      "短句继续仍认",
+      "分类：继续→继续",
+      "分类：闲聊→发散型",
+      "分类：审查优先于产出",
+      "分类：评估→验证型",
+      "分类：空→未判定",
+      "分类：不行不是继续",
+      "分类：不可以不是继续",
+      "分类：行不行是问句",
+      "分类：这不叫继续",
+      "分类：也许可以再想想不算继续",
+      "分类：那就继续仍是继续",
+      "分类：不想写不是产出",
+      "分类：别忘检查仍是验证型",
+      "分类：别忘了检查仍是验证型",
+      "分类：继续不继续是问句",
+      "分类：priority 是主序（决策不被产出吃掉）",
+      "分类：验证+决策同时成立→混合弃权",
+      "标签：不确定/混合 与 接着上一回合 可映射",
+      "英文关键词按词边界：preview 不算审查",
+      "英文关键词按词边界：interview 不算审查",
+      "英文关键词按词边界：review 仍认",
+      "标签与协议 id 双向都认",
+      "DEFAULT_RULES 每项 label 来自 kindLabel（单源）",
+      "DEFAULT_RULES label 单源判据能红（自检）",
+      "规则缺协议类型：回退内置规则并点明",
+      "分类：kinds 含 null 回退默认规则",
+      "分类：keywords 非数组不抛",
+      "命令折叠：run 记下待完成命令",
+      "命令折叠：done 成功落到本回合",
+      "命令折叠：失败不落确认",
+      "命令折叠：别的命令不认",
+      "命令折叠：done 对不上 id 不认",
+      "命令折叠：无关事件返回 null",
+      "命令折叠：mixed 命令也被接受",
+      "命令折叠：continuation 命令也被接受",
+      "turnkind：observe 不抛错",
+      "turnkind：分类进入内存",
+      "turnkind：日志落盘",
+      "turnkind：发散型纠正写入 divergence",
+      "turnkind：继续型不进入纠正日志",
+      "turnkind：纠正日志不留空 corrected",
+      "turnkind：坏规则不拖垮系统提示",
+      "turnkind：坏规则回退内置规则",
+      "turnkind：缺协议 id 时状态行点明回退",
+      "turnkind：缺协议 id 仍按内置规则分类",
+      "train-turn-kind：seed JSONL 中途 IO 失败不留半截",
+      "train-turn-kind：seed JSONL 失败走 atomic 失败话术",
+      "train-turn-kind：candidate 中途 IO 失败不留半截",
+      "train-turn-kind：candidate 失败走 atomic 失败话术",
+      "train-turn-kind：model 中途 IO 失败不留半截",
+      "train-turn-kind：model 失败走 atomic 失败话术",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
+
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   await runEach([
     ["testTurnKind", testTurnKind],
     ["testConfirmFold", testConfirmFold],

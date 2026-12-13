@@ -1,15 +1,15 @@
-// 孔链扫描器（2026-12-12，报告模式）：纯函数判五类问题；输入注入（链/孔/FACTS/符号/文件边）。
+// 事实链扫描器（2026-12-12，报告模式）：纯函数判五类问题；输入注入（链/边界点/FACTS/符号/文件边）。
 //
 // 五类（都只产条目、不判红；判红在 policy 断言）：
-//   no-owner         owner 不是「恰一个且在 points 里」；owner 是孔时 duties 必须含 chain.requires
+//   no-owner         owner 不是「恰一个且在 points 里」；owner 是边界点时 duties 必须含 chain.requires
 //   broken-link      points 相邻两点既不同文件、也没有调用边（L1 import 或 L2 callSite，任一方向）
 //   multi-owner      同一 fact 出现两个不同 owner（一个事实两个主人）
-//   no-such-point    链上的点不是真实存在的符号（也不是登记过的孔）
+//   no-such-point    链上的点不是真实存在的符号（也不是登记过的边界点）
 //   unknown-fact     fact id 是 FACTS 风格的 id（全大写）却不在 FACTS 里
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { dirname } from "node:path";
-import { RUNTIME_DIRS } from "../lib/layers.mjs";
+import { RUNTIME_DIRS } from "../lib/tree.mjs";
 import { scanCalls } from "./calls-scan.mjs";
 
 /** I/O 装载：运行期层源码（根 *.mjs/*.js + RUNTIME_DIRS 的 *.mjs）。 */
@@ -78,7 +78,7 @@ function splitPoint(at) {
   return { file: file ?? "", symbol: symbol ?? "" };
 }
 
-/** 点的「可调用符号名」：孔 id 的分支/形状后缀剥掉（applyOperation/status#op-branch → applyOperation）。 */
+/** 点的「可调用符号名」：边界点 id 的分支/形状后缀剥掉（applyOperation/status#op-branch → applyOperation）。 */
 function callableSymbol(at) {
   return splitPoint(at).symbol.split("#")[0].split("/")[0];
 }
@@ -121,7 +121,7 @@ export function scanChains({ chains, holes = [], facts = [], chainFacts = [], sy
     for (const point of points) {
       if (!exists(point.at)) problems.push({ chain: chain.id, kind: "no-such-point", hint: `点不存在：${point.at}` });
     }
-    // no-owner：owner 恰一个（字段本身只有一个值）且在 points 里；是孔时 duties 要含 requires。
+    // no-owner：owner 恰一个（字段本身只有一个值）且在 points 里；是边界点时 duties 要含 requires。
     if (typeof chain.owner !== "string" || chain.owner === "") {
       problems.push({ chain: chain.id, kind: "no-owner", hint: "owner 缺失" });
     } else {
@@ -171,4 +171,74 @@ export function scanChains({ chains, holes = [], facts = [], chainFacts = [], sy
 /** 打印前 n 条问题。 */
 export function summarizeProblems(problems, n = 10) {
   return problems.slice(0, n).map((problem) => `${problem.chain}: ${problem.kind} —— ${problem.hint}`);
+}
+
+/**
+ * 事实链窄版反向（2026-12-13 批 3，用户裁定 A）：只对「值域 7 + op 模板 9 实例」判反向。
+ *   no-decl     FACTS 的 kind=值域（或 boundary 扫描器推导的 #op-branch 洞）没有链 / CHAIN_FACTS；
+ *   no-consumer 链的 factId 不在 FACTS；CHAIN_FACTS 的 op.* 没有洞、字段级条目没有对应链。
+ * 不判：词表 / 白名单 / local；字段事实（factId=null）的消费由 scanChains 的 unknown-fact 管。
+ *
+ * @param {object} input
+ * @param {Array} input.chains CHAINS
+ * @param {Array} input.chainFacts CHAIN_FACTS
+ * @param {Array} input.facts FACTS
+ * @param {Array<{id:string}>} input.holes boundary-points 扫描器的 holes（取 #op-branch）
+ * @param {string[]} input.valueFactExclusions 已知「值域标签但按词表处理」的 id（EMPTY_CARD_VALUES）
+ */
+export function chainReverseGaps({ chains = [], chainFacts = [], facts = [], holes = [], valueFactExclusions = [] } = {}) {
+  const noDecl = [];
+  const noConsumer = [];
+  const staleExclusions = [];
+  const factIds = new Set(facts.map((fact) => fact.id));
+  const kindById = new Map(facts.map((fact) => [fact.id, fact.kind]));
+  const excluded = new Set(valueFactExclusions);
+  const chainFactIds = new Set(chains.filter((chain) => typeof chain.factId === "string" && chain.factId !== "").map((chain) => chain.factId));
+  const chainFactsIds = new Set(chainFacts.map((entry) => entry.id));
+  const instanceOps = new Set(
+    chains.flatMap((chain) => (Array.isArray(chain.instances) ? chain.instances : []).map((inst) => inst?.name).filter((name) => typeof name === "string" && name !== "")),
+  );
+  const opNames = [...new Set(
+    holes
+      .map((hole) => String(hole?.id ?? ""))
+      .filter((id) => id.endsWith("#op-branch"))
+      .map((id) => id.split("::")[1]?.split("#")[0]?.split("/") ?? [])
+      .filter((parts) => parts.length === 2 && parts[0] === "applyOperation")
+      .map((parts) => parts[1]),
+  )];
+
+  // no-decl：值域事实必须有链（factId 指向 FACTS id）。
+  for (const fact of facts) {
+    if (fact.kind !== "值域" || excluded.has(fact.id)) continue;
+    if (!chainFactIds.has(fact.id)) noDecl.push(`值域事实 ${fact.id} 没有链（CHAINS.factId）`);
+  }
+  // no-decl：每个 #op-branch 洞必须有 CHAIN_FACTS op.<name> 与 CHAINS 实例。
+  for (const op of opNames) {
+    if (!chainFactsIds.has(`op.${op}`)) noDecl.push(`op.${op} 没有 CHAIN_FACTS 条目（洞 #op-branch）`);
+    if (!instanceOps.has(op)) noDecl.push(`op.${op} 没有链实例（CHAINS.instances）`);
+  }
+
+  // no-consumer：声明指向不存在的事实。
+  for (const chain of chains) {
+    if (typeof chain.factId === "string" && chain.factId !== "" && !factIds.has(chain.factId)) {
+      noConsumer.push(`链 ${chain.id} 的 factId 不在 FACTS：${chain.factId}`);
+    }
+  }
+  for (const entry of chainFacts) {
+    const id = String(entry?.id ?? "");
+    if (id.startsWith("op.")) {
+      if (!opNames.includes(id.slice("op.".length))) noConsumer.push(`CHAIN_FACTS ${id} 指向不存在的 op`);
+      continue;
+    }
+    if (!chains.some((chain) => chain.id === id)) noConsumer.push(`CHAIN_FACTS ${id} 没有对应链`);
+  }
+
+  // 例外表不许腐烂：仍存在、仍是值域、且仍没有链。
+  for (const id of excluded) {
+    if (!factIds.has(id)) staleExclusions.push(`例外 ${id} 已不在 FACTS`);
+    else if (kindById.get(id) !== "值域") staleExclusions.push(`例外 ${id} 的 kind 已不是值域`);
+    else if (chainFactIds.has(id)) staleExclusions.push(`例外 ${id} 已有链，例外应删掉`);
+  }
+
+  return { noDecl: [...noDecl].sort(), noConsumer: [...noConsumer].sort(), staleExclusions: [...staleExclusions].sort(), valueFacts: facts.filter((fact) => fact.kind === "值域").map((fact) => fact.id), opNames };
 }

@@ -15,8 +15,10 @@ import { protocolAuthority, statusStepHealth } from "./lib/inject.mjs";
 import { WORKSPACE_ROOT_FIX, WORKSPACE_ROOT_REASON } from "./lib/guard-path.mjs";
 import { pwshPostExecute } from "./lib/post-execute.mjs";
 import { rewriteDecisionContent } from "./lib/post-execute-rewrite.mjs";
+import { createRewriteSummarizers } from "./lib/rewrite-face.mjs";
 import { createGrepSummary } from "./organs/grep-summary.mjs";
 import { createHostEdgeWire } from "./wire/host-edge.mjs";
+import { createHostWire, HOST_SERVICES, serviceOf } from "./wire/host.mjs";
 import { createPsTool } from "./tools/ps.mjs";
 import { createPsActivation } from "./lib/ps-activate.mjs";
 import { createReadTool } from "./tools/read.mjs";
@@ -38,6 +40,7 @@ import { createUsage } from "./organs/usage.mjs";
 import { createInjection } from "./organs/injection.mjs";
 import { createDiary } from "./organs/diary.mjs";
 import { createDocSync, DOC_MISSING } from "./lib/doc-sync.mjs";
+import { SUITE_NAMES } from "./tests/suite-names.mjs";
 import { createTurnKind } from "./organs/turn-kind.mjs";
 import { createIntake } from "./domains/intake.mjs";
 import { backupBeforeEdit } from "./profile-backup.mjs";
@@ -66,15 +69,6 @@ function runtimeFilesSafely(pluginDir) {
 }
 const RUNTIME_FILES = runtimeFilesSafely(PLUGIN_DIR);
 
-/** 取一个可选宿主服务：服务不在/老版本没有 ctx.get 时返回 undefined，不打断插件加载。 */
-function hostService(ctx, name) {
-  try {
-    return typeof ctx.get === "function" ? ctx.get(name) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * 宿主工作区根（2026-12-09 / HS-6）：**每次需要时现取**，不在 apply 期读一次锁成常量。
  * 为什么：宿主把同一棵树的条目放在一个 Promise.all 里并发挂载，本插件 apply 可能早于
@@ -93,7 +87,7 @@ function hostWorkspaceRootOf(ctx, execution) {
   try {
     const session = execution?.agent?.session ?? currentSessionOf(ctx);
     if (session === undefined) return "";
-    const directory = hostService(ctx, "workingDirectory")?.get?.(session);
+    const directory = serviceOf(ctx, HOST_SERVICES.workingDirectory)?.get?.(session);
     return typeof directory === "string" ? directory.trim() : "";
   } catch {
     return "";
@@ -103,7 +97,7 @@ function hostWorkspaceRootOf(ctx, execution) {
 /** 当前发起者的会话：没有 execution 可拿时用它（状态行 / 健康行），仍是同一会话的目录。 */
 function currentSessionOf(ctx) {
   try {
-    return hostService(ctx, "agents")?.currentInitiator?.()?.session;
+    return serviceOf(ctx, HOST_SERVICES.agents)?.currentInitiator?.()?.session;
   } catch {
     return undefined;
   }
@@ -163,6 +157,9 @@ function applyPlugin(ctx, config) {
   // 本实例的加载时间：在 apply 内取一次（2026-12-05 B-5）。原先放在模块级——模块只 import 一次，
   // 重载后沿用首次导入的时间，staleCodeLine 会把旧实例的年龄一直报下去。
   const LOADED_AT = Date.now();
+  // 宿主门（2026-12-13）：服务名与取法各一处（wire/host.mjs）。这里把本次 apply 的 ctx 绑成门；
+  // 模块级的 hostWorkspaceRootOf / currentSessionOf 只拿得到 ctx，直接用 serviceOf(ctx, name)。
+  const host = createHostWire(ctx);
   // 维护工具默认不注册：memory_restore 只在 config.maintenance=true 时挂上，
   // 平时不占每轮的工具 schema（见 cordis.patch.yml 的注释）。
   const MAINTENANCE = config?.maintenance === true;
@@ -228,6 +225,7 @@ function applyPlugin(ctx, config) {
   const isLiveDoc = resolve(docPath) === resolve(join(PLUGIN_DIR, "..", "手册.md"));
   const DOC_SYNC = config?.docSync !== false;
   const docSync = createDocSync({
+    suites: SUITE_NAMES,
     pluginDir: PLUGIN_DIR,
     docPath,
     fileMapPath: config?.fileMapPath ? String(config.fileMapPath) : undefined,
@@ -242,7 +240,7 @@ function applyPlugin(ctx, config) {
   // 永远写不出来、两来源分叉检测也永远静默。取不到返回空串，调用方按「没有 patch」处理。
   const hostPatchPathOf = () => {
     try {
-      return String(ctx.get?.("profileContext")?.patchPath ?? "");
+      return String(host.serviceOf(HOST_SERVICES.profileContext)?.patchPath ?? "");
     } catch {
       return "";
     }
@@ -257,12 +255,14 @@ function applyPlugin(ctx, config) {
   // 可能早于 pwsh-sandbox 的 shell 服务进入 ACTIVE；而 cordis 的 ctx.get 对提供者 fiber
   // 未 ACTIVE 的实现返回 undefined（cordis/src/reflect.ts:255）。锁一次值 = 整个进程都拿不到。
   // 现在 ps 工具每次执行时再取（tools/ps.mjs），激活器改成 inject(["shell"]) 后再启动。
-  const shellOf = () => hostService(ctx, "shell");
+  const shellOf = () => host.serviceOf(HOST_SERVICES.shell);
   let psActivation = null;
   /** 造一次激活器并启动：先给已存在 agent 挂限制（不等 shell），再异步做通道检测。 */
   function startPsActivation(shell = shellOf) {
     psActivation = createPsActivation({
-      agents: hostService(ctx, "agents"),
+      // agents 在模块顶的 inject 声明里，cordis 保证 apply 时已 ACTIVE——这里锁的是「按声明已就绪」
+      // 的服务，不是 ctx.get 现取；不锁值的理由（HS-6）对它不适用。
+      agents: host.serviceOf(HOST_SERVICES.agents),
       // 宿主动作留在 index：lib 不碰宿主对象。filter 由 lib 给出（{ deny: ["pwsh"] }）。
       restrictOf: (agent, filter) => {
         const tools = agent?.ctx?.tools;
@@ -275,7 +275,7 @@ function applyPlugin(ctx, config) {
       onEvent: (name, handler) => ctx.on(name, handler),
       currentAgent: () => {
         try {
-          return hostService(ctx, "agents")?.currentInitiator?.();
+          return host.serviceOf(HOST_SERVICES.agents)?.currentInitiator?.();
         } catch {
           return undefined;
         }
@@ -578,7 +578,8 @@ function applyPlugin(ctx, config) {
   // 后置处理：pwsh 截断提醒 + write 成功后记「已知全文」（tools/post-execute 是 waterfall）。
   // 先让下游决策落地，再决定要不要改写，避免吞掉别人的 accept/block。
   let guards = null;
-  const grepSummary = createGrepSummary();
+  // 可改写工具 ↔ 摘要器：成员只在 lib/rewrite-face.mjs；这里只把它的摘要器依赖交进去。
+  const rewriteSummarizers = createRewriteSummarizers({ createGrepSummary });
   ctx.on("tools/post-execute", async (exec, result, next) => {
     // 2026-12-04 已核「next 可能是 undefined」不成立：tools/post-execute 是 cordis waterfall，
     // 调度器为每个 listener 当场构造 next（cordis/src/events.ts 的 waterfall），类型侧也是必填；
@@ -589,16 +590,12 @@ function applyPlugin(ctx, config) {
     if (exec?.name === "read" && result?.isError === true && guards !== null) {
       guards.dropRead(exec);
     }
-    // grep 结果过大：全文写临时目录，只回摘要（前 20 条 + 按文件的本地行号范围）。
-    // 内容改写是纯函数（lib/post-execute-rewrite.mjs）：本 handler 不再自己拼 content，只决定调不调。
-    if (exec?.name === "grep" && decision?.kind === "accept" && result?.isError !== true) {
+    // 结果过大时只回摘要（哪些工具要改写、用哪个摘要器：lib/rewrite-face.mjs 的改写面）。
+    // 内容改写是纯函数（lib/post-execute-rewrite.mjs）：本 handler 不写工具名，只按面查表。
+    const summarize = rewriteSummarizers.get(exec?.name);
+    if (summarize !== undefined && decision?.kind === "accept" && result?.isError !== true) {
       try {
-        const rewritten = rewriteDecisionContent({
-          exec,
-          result,
-          decision,
-          summarize: (text) => grepSummary.summarize(text),
-        });
+        const rewritten = rewriteDecisionContent({ result, decision, summarize });
         if (rewritten !== null) decision = rewritten;
       } catch {
         // 摘要失败保留原结果：不能让 grep 整体坏掉。
@@ -801,19 +798,19 @@ function applyPlugin(ctx, config) {
       shell: shellOf,
       // 作业注册表（ctx.jobs）同样惰性取：宿主 tools/jobs 行可能比本插件晚 ACTIVE，
       // 加载期锁下 undefined 会让 ps 整场报「jobs 服务不可用」。取不到时工具明确拒绝执行，不退回裸前台。
-      jobs: () => hostService(ctx, "jobs"),
+      jobs: () => host.serviceOf(HOST_SERVICES.jobs),
       // workingDirectory 也惰性取（HS-6）。它和守卫的 resolveDir 不是同一个字段：
       // ps 要 ensure(agent) 的「相对 workdir 解析基准」；守卫票键要 get(session) 的 committed 会话目录。
-      workingDirectory: () => hostService(ctx, "workingDirectory"),
+      workingDirectory: () => host.serviceOf(HOST_SERVICES.workingDirectory),
       // shellEnv 同样惰性取（2026-12-10）：DSH_* 环境在每次执行时现收集；apply 期服务
       // 可能还没 ACTIVE，锁成值后 `collect` 永远不会被调到，命令侧看不出少了几个变量。
-      shellEnv: () => hostService(ctx, "shellEnv"),
+      shellEnv: () => host.serviceOf(HOST_SERVICES.shellEnv),
       // sandboxPolicy 也惰性取：apply 期可能还没 ACTIVE，锁值会让本场提权永远「无策略」；
       // 取不到时非提权路径照旧用执行器默认 policy，提权则 fail-closed 报不可用。
-      sandboxPolicy: () => hostService(ctx, "sandboxPolicy"),
+      sandboxPolicy: () => host.serviceOf(HOST_SERVICES.sandboxPolicy),
       // 提权审批走 ctx.approval（它不在宿主 inject 名单里）：惰性取，拿不到时工具明确报
       // 「无审批通道、未执行」，不静默按窄 mode 跑。
-      approval: () => hostService(ctx, "approval"),
+      approval: () => host.serviceOf(HOST_SERVICES.approval),
       onChannelFailure: (reason) => psActivation?.noteChannelFailure(reason),
       onChannelOk: () => psActivation?.noteChannelOk(),
     }),

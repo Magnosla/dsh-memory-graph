@@ -15,7 +15,12 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { posixPath, workspaceRootProvider } from "../../lib/guard-path.mjs";
 import { CODE_FILES, snapshot } from "../../lib/backup.mjs";
-import { GATED_DIRS, LAYERS, allowedImport, emptyLayers, factoryMismatch, hostAccessProblem, indexStateProblem, moduleNameProblem } from "../../lib/layers.mjs";
+import { GATED_DIRS, LAYERS } from "../../lib/tree.mjs";
+import { allowedImport, emptyLayers, factoryMismatch, hostAccessProblem, indexStateProblem, moduleNameProblem } from "../../immunity/layer-rules.mjs";
+import { SUITE_NAMES } from "../suite-names.mjs";
+import { layerDirDrift } from "../layers-scan.mjs";
+import { suiteNameDrift } from "../suite-names-scan.mjs";
+import { spawnReadDrift } from "../spawn-read-scan.mjs";
 import { entryFileNames } from "../../lib/paths.mjs";
 import { GUARD_FACE } from "../../lib/guard-face.mjs";
 import { registryProblems } from "../../lib/set-registry.mjs";
@@ -30,6 +35,7 @@ import { isInstanceFresh, newestCodeMtime, staleCodeLine } from "../../lib/code-
 import { packGaps, runtimeFiles } from "../../lib/change-set.mjs";
 import { latestLoggedDate, latestLoggedVersion } from "../../lib/version-log.mjs";
 import { createDocSync, toolNamesInSource } from "../../lib/doc-sync.mjs";
+const createDocSyncWithSuites = (options) => createDocSync({ suites: SUITE_NAMES, ...options });
 import { decodeUtf8, encodeUtf8, appendText } from "../../lib/text-io.mjs";
 import { areaNodeOf, pickScoredAreas, projectAreaTable } from "../../lib/area-table.mjs";
 import { createDocsBackupGuard } from "../../lib/docs-backup.mjs";
@@ -76,8 +82,8 @@ async function testSingleImplementations() {
   // 2026-12-05（B 批）：同一决定两份的静态收口。
   const docSyncSource = readFileSync(join(PLUGIN, "lib", "doc-sync.mjs"), "utf8");
   check(
-    "套件名单只从 lib/suite-names.mjs 取",
-    docSyncSource.includes('from "./suite-names.mjs"') && !docSyncSource.includes("suiteListPath"),
+    "套件名单只从 tests/suite-names.mjs 取",
+    docSyncSource.includes("suites: suitesInput") && !docSyncSource.includes('from "./suite-names.mjs"'),
     "",
   );
   const injectionSources = ["organs/injection.mjs", "check-injection.mjs"].map((rel) =>
@@ -366,7 +372,7 @@ function block_G_arch_layers() {
     const abs = join(PLUGIN, layer.dir);
     if (!existsSync(abs)) continue;
     for (const name of readdirSync(abs).filter((n) => n.endsWith(".mjs"))) {
-      if (`${layer.dir}/${name}` === "lib/layers.mjs") continue;
+      if (`${layer.dir}/${name}` === "lib/tree.mjs") continue;
       if (/\[\s*"lib"\s*,\s*"organs"\s*,\s*"tools"\s*,\s*"wire"\s*\]/.test(readFileSync(join(abs, name), "utf8"))) {
         hardcoded.push(`${layer.dir}/${name}`);
       }
@@ -593,6 +599,152 @@ function block_G_arch_layers() {
     "空层或缺目录会被点出",
     JSON.stringify(emptyLayers([{ dir: "有文件", count: 3 }, { dir: "目录没了", count: 0 }])) === '["目录没了"]',
     "",
+  );
+}
+
+// 2026-12-13（双向缺口批 2）：三张声明表 ↔ 实况的双向对账。旧断言都只查一侧：
+//   layers 只查「声明层非空」；suite-names 只查「名单有、模块无」；spawn-read 只查「目标在不在盘上」。
+// 缺的那一侧（盘上有、声明无 / 声明有、实况无）正是新增目录/套件静默不跑、白名单腐烂的地方。
+const NON_LAYER_DIRS = new Set(["tests", "backups", "tmp_reports", "locale", "data", "node_modules"]);
+
+/** 插件根下「直接含 .mjs」的代码目录（不含 tests/backups 等工作目录）。 */
+function codeDirNames() {
+  return readdirSync(PLUGIN, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && !NON_LAYER_DIRS.has(entry.name))
+    .filter((entry) => readdirSync(join(PLUGIN, entry.name)).some((name) => name.endsWith(".mjs")))
+    .map((entry) => entry.name);
+}
+
+function block_G_bidi() {
+  // ① layers ↔ 盘上根代码目录。
+  const layerDrift = layerDirDrift({ layers: LAYERS, dirs: codeDirNames() });
+  check(
+    "层目录双射：盘上代码目录都登记在 LAYERS（no-decl）",
+    layerDrift.noDecl.length === 0,
+    `${layerDrift.noDecl.join("、") || "无"}——下一步：新目录要加进 lib/layers.mjs，否则 gate 的 treeHash/变更分级判不到它`,
+  );
+  check(
+    "层目录双射：LAYERS 的目录都在盘上（no-live）",
+    layerDrift.noLive.length === 0,
+    `${layerDrift.noLive.join("、") || "无"}——下一步：补目录或删登记（空层由「各层目录都有文件」兜底）`,
+  );
+  const syntheticLayers = [{ dir: "lib" }, { dir: "organs" }];
+  const redLayerNoDecl = layerDirDrift({ layers: syntheticLayers, dirs: ["lib", "organs", "newdir"] });
+  check(
+    "层目录双射：新目录未登记 → no-decl（自检）",
+    JSON.stringify(redLayerNoDecl.noDecl) === '["newdir"]' && redLayerNoDecl.noLive.length === 0,
+    JSON.stringify(redLayerNoDecl),
+  );
+  const redLayerNoLive = layerDirDrift({ layers: syntheticLayers, dirs: ["lib"] });
+  check(
+    "层目录双射：登记目录缺失 → no-live（自检）",
+    JSON.stringify(redLayerNoLive.noLive) === '["organs"]' && redLayerNoLive.noDecl.length === 0,
+    JSON.stringify(redLayerNoLive),
+  );
+  const okLayerDrift = layerDirDrift({ layers: syntheticLayers, dirs: ["lib", "organs"] });
+  check(
+    "层目录双射：合法树两侧都 0（自检）",
+    okLayerDrift.noDecl.length === 0 && okLayerDrift.noLive.length === 0,
+    JSON.stringify(okLayerDrift),
+  );
+
+  // ② suite-names ↔ tests/suites/*.mjs。
+  const suiteFiles = readdirSync(join(PLUGIN, "tests", "suites")).filter((name) => name.endsWith(".mjs"));
+  const suiteDrift = suiteNameDrift({ names: SUITE_NAMES, files: suiteFiles });
+  check(
+    "套件名双射：磁盘套件文件都登记在 SUITE_NAMES（no-decl）",
+    suiteDrift.noDecl.length === 0,
+    `${suiteDrift.noDecl.join("、") || "无"}——下一步：新套件要进 lib/suite-names.mjs + tests/suite-list.mjs，否则静默不跑`,
+  );
+  check(
+    "套件名双射：SUITE_NAMES 都有磁盘文件（no-live）",
+    suiteDrift.noLive.length === 0,
+    `${suiteDrift.noLive.join("、") || "无"}——下一步：补 tests/suites/<名>-selftest.mjs 或删名单`,
+  );
+  const redSuiteNoDecl = suiteNameDrift({ names: ["write", "policy"], files: ["write-selftest.mjs", "policy-selftest.mjs", "new-selftest.mjs"] });
+  check(
+    "套件名双射：新文件未登记 → no-decl（自检）",
+    JSON.stringify(redSuiteNoDecl.noDecl) === '["new"]' && redSuiteNoDecl.noLive.length === 0,
+    JSON.stringify(redSuiteNoDecl),
+  );
+  const redSuiteNoLive = suiteNameDrift({ names: ["write", "policy"], files: ["write-selftest.mjs"] });
+  check(
+    "套件名双射：登记名缺失 → no-live（自检）",
+    JSON.stringify(redSuiteNoLive.noLive) === '["policy"]' && redSuiteNoLive.noDecl.length === 0,
+    JSON.stringify(redSuiteNoLive),
+  );
+  const okSuiteDrift = suiteNameDrift({ names: ["write", "policy"], files: ["write-selftest.mjs", "policy-selftest.mjs"] });
+  check(
+    "套件名双射：合法树两侧都 0（自检）",
+    okSuiteDrift.noDecl.length === 0 && okSuiteDrift.noLive.length === 0,
+    JSON.stringify(okSuiteDrift),
+  );
+
+  // ③ spawn-read.json ↔ 实况 spawn/读点。
+  const spawnReadTable = JSON.parse(readFileSync(join(PLUGIN, "immunity", "tables", "spawn-read.json"), "utf8"));
+  const spawnEntries = Array.isArray(spawnReadTable.entries) ? spawnReadTable.entries : [];
+  const spawnByFiles = [...new Set(spawnEntries.flatMap((entry) => (Array.isArray(entry.by) ? entry.by : [])))];
+  const spawnBySources = spawnByFiles
+    .filter((rel) => existsSync(join(PLUGIN, rel)))
+    .map((rel) => ({ file: rel, source: readFileSync(join(PLUGIN, rel), "utf8") }));
+  const spawnDrift = spawnReadDrift({
+    entries: spawnEntries,
+    sources: spawnBySources,
+    exists: (rel) => existsSync(join(PLUGIN, rel)),
+  });
+  check(
+    "spawn-read：没有过期条目（no-consumer）",
+    spawnDrift.stale.length === 0 && spawnDrift.missingBy.length === 0,
+    `过期 [${spawnDrift.stale.map((entry) => entry.file).join("、") || "无"}]；坏 by [${spawnDrift.missingBy.map((entry) => `${entry.file}←${entry.by}`).join("、") || "无"}]——下一步：恢复 spawn/读点或删 immunity/tables/spawn-read.json 条目`,
+  );
+  check(
+    "spawn-read：spawn 目标都在盘上（no-live）",
+    spawnDrift.missingTargets.length === 0,
+    spawnDrift.missingTargets.map((entry) => entry.file).join("、") || "无——下一步：补回脚本或删条目",
+  );
+  const silentBy = [{ file: "tests/by.mjs", source: "export const x = 1;" }];
+  const spawnCallBy = [{ file: "tests/by.mjs", source: 'spawnSync(process.execPath, [join(PLUGIN, "gone.mjs")]);' }];
+  const staleDrift = spawnReadDrift({
+    entries: [{ file: "gone.mjs", by: ["tests/by.mjs"], kind: "spawn" }],
+    sources: silentBy,
+    exists: () => true,
+  });
+  check(
+    "spawn-read：by 不再 spawn → stale（自检）",
+    staleDrift.stale.length === 1 && staleDrift.missingTargets.length === 0,
+    JSON.stringify(staleDrift),
+  );
+  const missingTargetDrift = spawnReadDrift({
+    entries: [{ file: "gone.mjs", by: ["tests/by.mjs"], kind: "spawn" }],
+    sources: spawnCallBy,
+    exists: () => false,
+  });
+  check(
+    "spawn-read：spawn 目标不在盘上 → no-live（自检）",
+    missingTargetDrift.missingTargets.length === 1 && missingTargetDrift.stale.length === 0,
+    JSON.stringify(missingTargetDrift),
+  );
+  const runtimeDataDrift = spawnReadDrift({
+    entries: [{ file: "runtime.json", by: ["tests/by.mjs"], kind: "read" }],
+    sources: [{ file: "tests/by.mjs", source: 'readFileSync(join(DATA, "runtime.json"));' }],
+    exists: () => false,
+  });
+  check(
+    "spawn-read：读目标不在盘上但有读点 → 不算过期（区分）",
+    runtimeDataDrift.stale.length === 0 &&
+      runtimeDataDrift.missingTargets.length === 0 &&
+      runtimeDataDrift.runtimeData.length === 1,
+    JSON.stringify(runtimeDataDrift),
+  );
+  const okSpawnDrift = spawnReadDrift({
+    entries: [{ file: "gone.mjs", by: ["tests/by.mjs"], kind: "spawn" }],
+    sources: spawnCallBy,
+    exists: () => true,
+  });
+  check(
+    "spawn-read：合法条目放行（自检）",
+    okSpawnDrift.stale.length === 0 && okSpawnDrift.missingTargets.length === 0 && okSpawnDrift.runtimeData.length === 0,
+    JSON.stringify(okSpawnDrift),
   );
 }
 
@@ -852,7 +1004,7 @@ async function testDocSyncReadFaults() {
     writeFileSync(fakeDoc, "# 假手册\n", "utf8");
     let toolsResult = null;
     try {
-      toolsResult = createDocSync({ pluginDir: fakePlugin, docPath: fakeDoc }).plan();
+      toolsResult = createDocSyncWithSuites({ pluginDir: fakePlugin, docPath: fakeDoc }).plan();
     } catch (error) {
       toolsResult = { threw: String(error?.message ?? error) };
     }
@@ -869,7 +1021,7 @@ async function testDocSyncReadFaults() {
     writeFileSync(badDoc, bad);
     let docResult = null;
     try {
-      docResult = createDocSync({ pluginDir: PLUGIN, docPath: badDoc }).plan();
+      docResult = createDocSyncWithSuites({ pluginDir: PLUGIN, docPath: badDoc }).plan();
     } catch (error) {
       docResult = { threw: String(error?.message ?? error) };
     }
@@ -971,7 +1123,7 @@ async function testDocMapWarn() {
     check("加载不补 file-map", readFileSync(map, "utf8") === beforeMap, "");
 
     // 地图补全是纯函数：计划里能看到缺口，但不写盘（先断言，后面 CLI 会真的写这份副本地图）。
-    const auto = createDocSync({ pluginDir: PLUGIN, docPath: doc, fileMapPath: map }).autofillPlan();
+    const auto = createDocSyncWithSuites({ pluginDir: PLUGIN, docPath: doc, fileMapPath: map }).autofillPlan();
     check(
       "autofillPlan 算出补全而不写盘",
       auto.filled.includes("lib/doc-sync.mjs") && readFileSync(map, "utf8") === beforeMap,
@@ -985,14 +1137,14 @@ async function testDocMapWarn() {
     writeFileSync(badMap, "{ not json", "utf8");
     const planBad = (() => {
       try {
-        return createDocSync({ pluginDir: PLUGIN, docPath: doc, fileMapPath: badMap }).plan();
+        return createDocSyncWithSuites({ pluginDir: PLUGIN, docPath: doc, fileMapPath: badMap }).plan();
       } catch (error) {
         return { threw: String(error?.message ?? error) };
       }
     })();
     const autoBad = (() => {
       try {
-        return createDocSync({ pluginDir: PLUGIN, docPath: doc, fileMapPath: badMap }).autofillPlan();
+        return createDocSyncWithSuites({ pluginDir: PLUGIN, docPath: doc, fileMapPath: badMap }).autofillPlan();
       } catch (error) {
         return { threw: String(error?.message ?? error) };
       }
@@ -1020,7 +1172,7 @@ async function testDocMapWarn() {
     // 判据顺序也在这里：缺区检查要排在「缺 version 就 missing」之前。
     const noVersion = join(root, "手册-无版本.md");
     writeFileSync(noVersion, readFileSync(doc, "utf8").replace(/<!-- auto:version -->[\s\S]*?<!-- \/auto:version -->/g, ""), "utf8");
-    const planned = createDocSync({ pluginDir: PLUGIN, docPath: noVersion, fileMapPath: map }).plan();
+    const planned = createDocSyncWithSuites({ pluginDir: PLUGIN, docPath: noVersion, fileMapPath: map }).plan();
     check(
       "版本标记丢失报缺自动区（不静默跳过）",
       planned.ok === false && String(planned.reason).includes("缺自动区"),
@@ -1048,14 +1200,14 @@ async function testDocMapWarn() {
       }),
       "utf8",
     );
-    const withDataRoot = createDocSync({ pluginDir: PLUGIN, docPath: doc, fileMapPath: map, dataRoot }).plan();
+    const withDataRoot = createDocSyncWithSuites({ pluginDir: PLUGIN, docPath: doc, fileMapPath: map, dataRoot }).plan();
     check(
       "dataRoot 决定区表数据根（不再从 docPath 推）",
       withDataRoot.ok === true && withDataRoot.drift.some((row) => row.includes("auto:areas")),
       JSON.stringify({ ok: withDataRoot.ok, drift: withDataRoot.drift }),
     );
     // C-11（2026-12-05）：显式数据根却读不到区表 → 报「算不出」，不静默跳过 auto:areas。
-    const missingAreas = createDocSync({
+    const missingAreas = createDocSyncWithSuites({
       pluginDir: PLUGIN,
       docPath: doc,
       fileMapPath: map,
@@ -1538,7 +1690,7 @@ async function testMutationPreflight() {
   try {
     missingStatus = spawnSync(
       process.execPath,
-      [join(PLUGIN, "tests", "mutate-check.mjs"), "--changed=tests/mutate-check.mjs", `--since=${empty}`],
+      [join(PLUGIN, "tests", "mutate-check.mjs"), "--changed=immunity/tables/mutations.mjs", `--since=${empty}`],
       { stdio: ["ignore", fd, fd], cwd: PLUGIN, timeout: MUTATION_TIMEOUT_MS },
     ).status;
   } finally {
@@ -1645,7 +1797,50 @@ async function testPackCoverage() {
   check("包清单覆盖声明过的资源文件", absent.length === 0, absent.join("、"));
 }
 
-export const covers = ["*", "lib/guard-face.mjs", "lib/guard-path.mjs", "organs/guards.mjs", "lib/code-freshness.mjs", "lib/text-io.mjs", "lib/area-table.mjs", "lib/version-log.mjs", "lib/docs-backup.mjs", "lib/layers.mjs", "lib/limits.mjs", "lib/changelog.mjs", "lib/changelog-guard.mjs", "lib/dup-call-guard.mjs", "lib/doc-sync.mjs", "code-overview.mjs", "organs/ledger.mjs", "sync-docs.mjs", "lib/policy-scan.mjs", "lib/backup.mjs", "lib/change-set.mjs", "domains/intake.mjs", "tools/cite.mjs", "wire/host-edge.mjs", "diary.mjs", "migrate.mjs", "lib/inject.mjs", "lib/node-tables.mjs", "index.js", "lib/mutation-guard.mjs"];
+export const covers = [
+  "*",
+  "lib/guard-face.mjs",
+  "lib/guard-path.mjs",
+  "organs/guards.mjs",
+  "lib/code-freshness.mjs",
+  "lib/text-io.mjs",
+  "lib/area-table.mjs",
+  "lib/version-log.mjs",
+  "lib/docs-backup.mjs",
+  "lib/tree.mjs",
+  "immunity/layer-rules.mjs",
+  "lib/limits.mjs",
+  "lib/changelog.mjs",
+  "lib/changelog-guard.mjs",
+  "lib/dup-call-guard.mjs",
+  "lib/doc-sync.mjs",
+  "code-overview.mjs",
+  "organs/ledger.mjs",
+  "sync-docs.mjs",
+  "lib/policy-scan.mjs",
+  "lib/backup.mjs",
+  "lib/change-set.mjs",
+  "domains/intake.mjs",
+  "tools/cite.mjs",
+  "wire/host-edge.mjs",
+  "diary.mjs",
+  "migrate.mjs",
+  "lib/inject.mjs",
+  "lib/node-tables.mjs",
+  "index.js",
+  "lib/mutation-guard.mjs",
+  "lib/glob-guard.mjs",
+  "immunity/tables/spawn-read.json",
+  "immunity/exemptions/untested.json",
+  "lib/doc-guard.mjs",
+  "lib/guard-args.mjs",
+  "lib/paths.mjs",
+  "lib/reload-guard.mjs",
+  "lib/set-registry.mjs",
+  "lib/stamp.mjs",
+  "lib/tool-face.mjs",
+  "lib/verify/timeouts.mjs",
+];
 
 // 工具面：lib/tool-face.mjs 与 tools/*.mjs 必须双向一致。
 // 这是"工具名"的静态断言：漏登记一行，工具的注册/文档/门名单会在三处各错一次（2026-11-30 之前）。
@@ -1763,7 +1958,7 @@ async function testGuardFace() {
   check(
     "盘上的守卫文件都进了清单",
     onDisk.every((rel) => inFace.has(rel)),
-    onDisk.filter((rel) => !inFace.has(rel)).join("、"),
+    `${onDisk.filter((rel) => !inFace.has(rel)).join("、")}。新守卫 → 同时进 GUARD_FACE（清单/工厂/依赖）与创建集合；三处缺一不可`,
   );
   const made = createGuards({
     pluginDir: PLUGIN,
@@ -2433,6 +2628,58 @@ async function testDupCallGuard() {
   check("dup-call：旧内容已有同调用不拦", existing === undefined, existing ?? "");
 }
 
+// 层一 pattern 守卫（2026-12-13）：pattern 里没有任何字面量、又没给显式 path——那就是「列全树」，
+// 必然超宿主 100 条上限被截断，模型只拿到一份截断列表。判据：去掉 `*` `\` `/` 后没有 [A-Za-z0-9]。
+async function testGlobGuard() {
+  const made = createGuards({
+    pluginDir: PLUGIN,
+    workspaceRoot: PLUGIN,
+    graphPath: join(PLUGIN, "..", "data", "memory", "graph.json"),
+    usage: { stats: () => ({ hasTurn: false }) },
+    review: null,
+  });
+  const guard = made.byName("glob-guard");
+  const call = (args) => (typeof guard === "function" ? guard({ name: "glob", arguments: args }) : "（守卫未接线）");
+  const blocked = (args) => typeof call(args) === "string" && call(args).includes("只有通配符");
+  const passed = (args) => call(args) === undefined;
+  check("glob 守卫：清单里有这一条", typeof guard === "function", typeof guard);
+  check(
+    "glob 守卫：拦 `**/*`（pattern 只有通配符且没给 path）",
+    blocked({ pattern: "**/*" }),
+    String(call({ pattern: "**/*" })),
+  );
+  check("glob 守卫：放行 **/*.test.md（有字面）", passed({ pattern: "**/*.test.md" }), String(call({ pattern: "**/*.test.md" })));
+  check("glob 守卫：放行带 path 的 *（看这个目录）", passed({ pattern: "*", path: "src" }), String(call({ pattern: "*", path: "src" })));
+  // 空串 path 等于没指定目录：不能拿它绕过判据（2026-12-13 收尾）。
+  check(
+    "glob 守卫：空串 path 不算显式（pattern 有通配符、path 为空串 → 仍拦）",
+    blocked({ pattern: "*", path: "" }),
+    String(call({ pattern: "*", path: "" })),
+  );
+  // 拦的完整集合与放行的完整集合：边界例子留在报告里，断言按表钉。
+  const wildOnly = ["*", "**/*", "**/**", "*.*", "**/*.*", "**/**/*"];
+  check(
+    "glob 守卫：六种纯通配写法全拦（聚合）",
+    wildOnly.every((pattern) => blocked({ pattern })),
+    wildOnly.filter((pattern) => !blocked({ pattern })).join("、"),
+  );
+  const withLiteral = ["*.md", "**/*.md", "**/*.test.md", "src/**", "**/.env*", "**/test*", "**/*.{js,ts}", "**/记忆*", "**/*.文档"];
+  check(
+    "glob 守卫：九种带字面写法全放行（聚合）",
+    withLiteral.every((pattern) => passed({ pattern })),
+    withLiteral.filter((pattern) => !passed({ pattern })).join("、"),
+  );
+  check(
+    "glob 守卫：arguments 是字符串也认得出",
+    typeof guard === "function" && typeof guard({ name: "glob", arguments: JSON.stringify({ pattern: "**/*" }) }) === "string",
+    String(typeof guard === "function" ? guard({ name: "glob", arguments: JSON.stringify({ pattern: "**/*" }) }) : "（守卫未接线）"),
+  );
+  check(
+    "glob 守卫：别的工具不碰",
+    typeof guard === "function" && guard({ name: "grep", arguments: { pattern: "**/*" } }) === undefined,
+  );
+}
+
 async function testReloadGuardSettle() {
   // 2026-12-10：reload-guard 的票「只进不出」回归钉。policy 套件只断言「首拒 / 同键重发放行」，
   // 那时没有 settle——armed 之后没人再看一眼，所以「窗口内重发永远被拒、告警却教人重发」能全绿存活。
@@ -2683,7 +2930,7 @@ export const blocks = [
       "localStamp 只有一份实现",
       "diary.mjs 使用共享 localStamp",
       "lib/backup.mjs 使用共享 localStamp",
-      "套件名单只从 lib/suite-names.mjs 取",
+      "套件名单只从 tests/suite-names.mjs 取",
       "总预算别名只在 lib/inject-read.mjs 解析",
       "守卫状态文件名不写字面量",
       "LOADED_AT 在 apply 内取",
@@ -2807,6 +3054,24 @@ export const blocks = [
     run: async () => {
       await prologue();
       await testDupCallGuard();
+    },
+  },
+  {
+    name: "G-GlobGuard",
+    asserts: [
+      "glob 守卫：清单里有这一条",
+      "glob 守卫：拦 `**/*`（pattern 只有通配符且没给 path）",
+      "glob 守卫：放行 **/*.test.md（有字面）",
+      "glob 守卫：放行带 path 的 *（看这个目录）",
+      "glob 守卫：空串 path 不算显式（pattern 有通配符、path 为空串 → 仍拦）",
+      "glob 守卫：六种纯通配写法全拦（聚合）",
+      "glob 守卫：九种带字面写法全放行（聚合）",
+      "glob 守卫：arguments 是字符串也认得出",
+      "glob 守卫：别的工具不碰",
+    ],
+    run: async () => {
+      await prologue();
+      await testGlobGuard();
     },
   },
   {
@@ -2976,6 +3241,31 @@ export const blocks = [
     run: async () => {
       await prologue();
       await block_G_arch_layers();
+    },
+  },
+  {
+    name: "G-bidi",
+    asserts: [
+      "层目录双射：盘上代码目录都登记在 LAYERS（no-decl）",
+      "层目录双射：LAYERS 的目录都在盘上（no-live）",
+      "层目录双射：新目录未登记 → no-decl（自检）",
+      "层目录双射：登记目录缺失 → no-live（自检）",
+      "层目录双射：合法树两侧都 0（自检）",
+      "套件名双射：磁盘套件文件都登记在 SUITE_NAMES（no-decl）",
+      "套件名双射：SUITE_NAMES 都有磁盘文件（no-live）",
+      "套件名双射：新文件未登记 → no-decl（自检）",
+      "套件名双射：登记名缺失 → no-live（自检）",
+      "套件名双射：合法树两侧都 0（自检）",
+      "spawn-read：没有过期条目（no-consumer）",
+      "spawn-read：spawn 目标都在盘上（no-live）",
+      "spawn-read：by 不再 spawn → stale（自检）",
+      "spawn-read：spawn 目标不在盘上 → no-live（自检）",
+      "spawn-read：读目标不在盘上但有读点 → 不算过期（区分）",
+      "spawn-read：合法条目放行（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      block_G_bidi();
     },
   },
   {

@@ -1,9 +1,9 @@
-// 孔卡声明表（#5，报告模式·2026-12-12）：8 类边界形状的孔 × 每孔允许的 duties。
-// 孔 = 一个可静态识别的入口函数/分支点；id = <file>::<symbol>#<shape>。
+// 职责声明声明表（#5，报告模式·2026-12-12）：8 类边界形状的边界点 × 每边界点允许的 duties。
+// 边界点 = 一个可静态识别的入口函数/分支点；id = <file>::<symbol>#<shape>。
 // duties 是闭合集合，词表固定 7 值：read/write/render/host/env/config/event（share 已删，2026-12-12）。
 // read 只算读自有存储；render 只算输出面（tool-execute 不声明 render）。
-// 关系：tests/holes-scan.mjs 从实现推导孔与 duties；tests/decl/holes.mjs 对拍（报告模式）。
-// 数据表不铺散：按 family（机制）成族；why 一句话写该孔为什么只做这些。
+// 关系：tests/boundary-points-scan.mjs 从实现推导边界点与 duties；tests/decl/boundary-points.mjs 对拍（报告模式）。
+// 数据表不铺散：按 family（机制）成族；why 一句话写该边界点为什么只做这些。
 export const HOLES = [
   // —— arch-report ——
   {
@@ -70,7 +70,7 @@ export const HOLES = [
     id: "diary.mjs::<module>#cli-params",
     family: "diary",
     duties: ["read", "write", "env", "render"],
-    why: "日记 12 子命令的共同入口：解析参数，读写日记目录/索引；trash 的行渲染也在这个文件级孔里",
+    why: "日记 12 子命令的共同入口：解析参数，读写日记目录/索引；trash 的行渲染也在这个文件级边界点里",
   },
   {
     id: "diary.mjs::<module>#env-read",
@@ -244,7 +244,7 @@ export const HOLES = [
     id: "lib/post-execute-rewrite.mjs::rewriteDecisionContent#render-exit",
     family: "lib/post-execute-rewrite",
     duties: ["render"],
-    why: "唯一职责是把 grep 摘要折成模型可见 content；不读写存储、不调宿主",
+    why: "唯一职责是把 grep/glob 摘要折成模型可见 content；不读写存储、不调宿主",
   },
   // —— lib/status-text ——
   {

@@ -706,9 +706,94 @@ async function testViewMixedPassthrough() {
   );
 }
 
-export const covers = ["organs/injection.mjs", "client.js", "lib/inject.mjs", "lib/inject-read.mjs", "wire/host-edge.mjs", "organs/turn-kind.mjs"];
+export const covers = [
+  "organs/injection.mjs",
+  "client.js",
+  "lib/inject.mjs",
+  "lib/inject-read.mjs",
+  "wire/host-edge.mjs",
+  "organs/turn-kind.mjs",
+  "lib/confirm.mjs",
+  "lib/turn-kind.mjs",
+];
 
-export async function run() {
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "client.js 能注册模块",
+      "client.js factory 能执行",
+      "client.js apply 不抛",
+      "client 纯函数暴露给测试",
+      "确认参数是 (sessionId, line, [])",
+      "E-07：换下发前缀 → 命令跟着换",
+      "E-07：缺 correctionPrefix → 空串（fail-closed）",
+      "回顾按钮发的命令是 /memory-review",
+      "命令失败：result.kind=error 视为失败",
+      "命令成功：result.kind=success 视为成功",
+      "命令未到达：undefined 视为失败",
+      "未知形状（只有 commandId）不判失败",
+      "未知形状（result 不是对象）不判失败",
+      "命令结果被解包到顶层也认成功",
+      "解包后的 error 也能取出话术",
+      "徽标：无 manual 显示本轮",
+      "徽标：有 manual 显示已确认",
+      "徽标：标签取自宿主下发的 info.kinds（换名会跟着变）",
+      "徽标：缺 kinds 时显示 kind id（不回退硬编码）",
+      "M-06 kind 词表七项：五个协议 + mixed + unknown",
+      "M-06 词表每项都带非空 label",
+      "client 不再有 KIND_META 表（标签只在宿主）",
+      "client 的调色板覆盖七类 id（五协议 + mixed + unknown）",
+      "E-07：client 不得出现 memory-correct- 字面量（前缀只由宿主下发）",
+      "HS-N2：fake ctx 能拿到徽标组件（sessions 晚就绪）",
+      "HS-N2：fake ctx 能渲染出徽标按钮",
+      "HS-N2：apply 时 sessions 未就绪，用时仍刷新投影（不锁值）",
+      "注入含协议",
+      "注入含经验层",
+      "注入含状态行",
+      "日记不注入：无首回合清单",
+      "日记不注入：无每回合一行",
+      "状态行含机器类型",
+      "机器类型带依据",
+      "工具步不覆盖回合类型",
+      "session 回退取到 user 文本",
+      "重载后从 session 补出类型",
+      "空 pre-step 不写 unknown",
+      "超总预算被截断",
+      "注入清单 null 项不抛，降级为缺失",
+      "协议缺失有提示",
+      "协议缺失不缓存（修好立即生效）",
+      "capOf 照收有限数字",
+      "capOf 拒绝布尔（旧实现 Number(true)=1）",
+      "capOf 拒绝数组（旧实现 Number([500])=500）",
+      "capOf 空串按配置非法抛（不是未设置）",
+      "budgetOf 空串按配置非法抛（不是未设置）",
+      "budgetOf 非空非数字（布尔）抛错",
+      "budgetOf 非空非数字（字符串）抛错",
+      "budgetOf 0/负数抛错（与 capOf 同口径）",
+      "布尔 maxChars 报配置非法，不冒充超单文件预算",
+      "布尔 budgetChars 抛配置错误，不冒充超总预算",
+      "空串预算/上限按配置非法报错（不是未设置）",
+      "两个 cwd 下读到同一份注入文件",
+      "体检用的条目路径是绝对路径（基准=注入配置所在目录）",
+      "H1 view() 透传 mixed",
+      "H1 非混合回合不下发 mixed",
+      "H1 lossless 校验：undefined 字段 → 1 条",
+      "H1 lossless 校验：函数字段 → 1 条",
+      "H1 lossless 校验：NaN → 1 条",
+      "H1 lossless 校验：循环对象 → 1 条",
+      "H1 lossless 校验：Symbol 值 → 1 条",
+      "H1 lossless 校验：BigInt → 1 条",
+      "H1 lossless 校验：Infinity → 1 条",
+      "H1 lossless 校验：合法 JSON → 0",
+      "H1 view() 返回是 lossless JSON",
+    ],
+    run: async () => {
+      await prologue();
   await runEach([
     ["testClientModule", testClientModule],
     ["testClientLazyServices", testClientLazyServices],
@@ -719,4 +804,11 @@ export async function run() {
     ["testViewMixedPassthrough", testViewMixedPassthrough],
     ["testViewLossless", testViewLossless],
   ]);
+    },
+  },
+];
+
+export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
 }

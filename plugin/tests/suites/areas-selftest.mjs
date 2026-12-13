@@ -928,25 +928,255 @@ async function testAreaInputGates() {
   }
 }
 
-export const covers = ["organs/areas.mjs", "lib/area-table.mjs", "migrate-areas.mjs", "organs/ledger.mjs", "tools/area.mjs", "domains/recall.mjs", "tools/write.mjs", "tools/search.mjs"];
+export const covers = ["organs/areas.mjs", "lib/area-table.mjs", "migrate-areas.mjs", "organs/ledger.mjs", "domains/recall.mjs"];
+
+
+// areas 的共享前置都在模块级（helpers、夹具）；这里的 prologue 只保持契约形状。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "testAreas",
+    asserts: [
+      "area 落盘",
+      "未知的区被拒",
+      "recallable 传错给明确错误",
+      "省略 area 时按关键词分拣",
+      "自动分拣不落不可召回区",
+      "scope 指向不可召回区时不自组织",
+      "scope 的项目名自动变成区（可召回区）",
+      "memory_area 能自建区",
+      "create 写的是 kind=area 节点（不是独立表）",
+      "缺 action 时报错，不默认建区",
+      "缺 action 的调用没有留下区",
+      "旧的 remove:true 被拒，不静默改建区",
+      "自建区可以立即写节点",
+      "近名区被拦下",
+      "force:true 可以强建",
+      "可以建 recallable 区",
+      "自建区经重放后仍在",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreas();
+    },
+  },
+  {
+    name: "testAreaInputGates",
+    asserts: [
+      "区名传数字被拒（不再静默折成 \"123\"）",
+      "memory_area 非字符串区名报「区名必须是字符串」",
+      "区 desc 超长被拒（上限 40）",
+      "区 desc 含控制字符被拒",
+      "区 desc 的闸同样作用于 update",
+      "memory_restore 成功文案折叠存量坏 key（不伪造结果行）",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaInputGates();
+    },
+  },
+  {
+    name: "testAreaGuards",
+    asserts: [
+      "write 的 area 传字符串给明确错误",
+      "search 的 area 传字符串给明确错误",
+      "显式 area:[] 表示不分区（不退回关键词分拣）",
+      "默认模式没有补区工具",
+      "维护工具能改区",
+      "补区也拒绝未知的区",
+      "补区拒空白区名",
+      "全角同名建区回已存在（force 也不行）",
+      "写入时区名被归一",
+      "超长区名被拒且不回显整串",
+      "区名含控制字符被拒",
+      "空数组＝摘成未分区",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaGuards();
+    },
+  },
+  {
+    name: "testAreaRecallableProjection",
+    asserts: [
+      "areaDef 可以是可召回",
+      "可召回区默认可见",
+      "areaDef update 改 recallable",
+      "改不可召回后不再默认可见",
+      "点名仍能查到不可召回区",
+      "转成不可召回后不再算生长区",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaRecallableProjection();
+    },
+  },
+  {
+    name: "testAreaProjectionVisibility",
+    asserts: [
+      "区定义归档后成员按未分区可见",
+      "区定义归档后状态行报悬空区",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaProjectionVisibility();
+    },
+  },
+  {
+    name: "testRestoreKeepsIndex",
+    asserts: [
+      "还原后同 key 再写被拒（byKey 跟着 status 走）",
+    ],
+    run: async () => {
+      await prologue();
+      await testRestoreKeepsIndex();
+    },
+  },
+  {
+    name: "testRestoreTwin",
+    asserts: [
+      "归档的最新版不被 superseded 替身拦住",
+      "同 key 有 active 块时还原仍被拒",
+    ],
+    run: async () => {
+      await prologue();
+      await testRestoreTwin();
+    },
+  },
+  {
+    name: "testRestoreWarning",
+    asserts: [
+      "区移除归档的 lesson 不说被推翻",
+      "test broken 归档的 lesson 才说被推翻",
+    ],
+    run: async () => {
+      await prologue();
+      await testRestoreWarning();
+    },
+  },
+  {
+    name: "testCompactAreas",
+    asserts: [
+      "移除区只归档定义节点",
+      "重载后不可召回区仍隐藏",
+      "重载后区定义仍在",
+      "重载后不报悬空区",
+      "被移除的区可以重新 create（复活归档定义）",
+    ],
+    run: async () => {
+      await prologue();
+      await testCompactAreas();
+    },
+  },
+  {
+    name: "testAreaRemovalCascade",
+    asserts: [
+      "建区成功",
+      "移除区：残留块随区归档",
+      "随区归档的块确实变成 archived",
+      "随区归档的块同时摘区（restore 后不会悬空）",
+      "归档摘区后 restore 不产生悬空区",
+      "restore 后状态行不报悬空区",
+      "还属于别的区的块只被摘区、不归档",
+      "移除的区不能再写进去",
+      "公共区也能被工具移除（种子概念已删）",
+      "悬空区的块不会隐身",
+      "悬空区会在状态行报警",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaRemovalCascade();
+    },
+  },
+  {
+    name: "testRemoveWriteFailure",
+    asserts: [
+      "写盘失败时 remove 报整批回滚",
+      "失败那轮没有留下半截状态（块仍 active）",
+      "恢复后重试整批成功",
+      "重试成功后才归档",
+    ],
+    run: async () => {
+      await prologue();
+      await testRemoveWriteFailure();
+    },
+  },
+  {
+    name: "testAreasSubscription",
+    asserts: [
+      "区表：夹具的 areaDef 节点进投影",
+      "区表：append areaDef 后自动可见（无需手动作废）",
+      "区表：areaUndef 后不再在表里",
+      "区表：同名 areaDef 复活归档定义",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreasSubscription();
+    },
+  },
+  {
+    name: "testAreaTableNotCachedWhenGraphMissing",
+    asserts: [
+      "图缺失时区表为空（不按种子降级）",
+      "图缺失时 ledger 未加载",
+      "图恢复后区表立即重算（失败态不缓存）",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaTableNotCachedWhenGraphMissing();
+    },
+  },
+  {
+    name: "testAreaUpdate",
+    asserts: [
+      "建区默认不可召回",
+      "不可召回区默认不可见",
+      "memory_area update 改 recallable",
+      "改可召回后默认可见",
+      "没有的区 update 被拒",
+      "create 对已存在区给忽略告警",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaUpdate();
+    },
+  },
+  {
+    name: "testAreaMigration",
+    asserts: [
+      "迁移：种子 + 生长区 + removed 各成 areaDef",
+      "迁移：removed 里的是归档区，不进表",
+      "迁移：成员数前后一致",
+      "迁移：普通节点的 area 不被改动",
+      "迁移幂等：重跑不新增区节点",
+      "迁移幂等：区节点数不变",
+      "迁移幂等：成员数仍一致",
+      "迁移：removed 归档在重跑后仍归档",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaMigration();
+    },
+  },
+  {
+    name: "testRetitle",
+    asserts: [
+      "memory_retitle 默认不注册",
+      "memory_retitle 维护模式注册",
+      "retitle 改 key",
+      "retitle 后旧 key 释放",
+      "retitle 同 scope 冲突被拒",
+      "retitle 非 active 被拒",
+    ],
+    run: async () => {
+      await prologue();
+      await testRetitle();
+    },
+  },
+];
 
 export async function run() {
-  await runEach([
-    ["testAreas", testAreas],
-    ["testAreaInputGates", testAreaInputGates],
-    ["testAreaGuards", testAreaGuards],
-    ["testAreaRecallableProjection", testAreaRecallableProjection],
-    ["testAreaProjectionVisibility", testAreaProjectionVisibility],
-    ["testRestoreKeepsIndex", testRestoreKeepsIndex],
-    ["testRestoreTwin", testRestoreTwin],
-    ["testRestoreWarning", testRestoreWarning],
-    ["testCompactAreas", testCompactAreas],
-    ["testAreaRemovalCascade", testAreaRemovalCascade],
-    ["testRemoveWriteFailure", testRemoveWriteFailure],
-    ["testAreasSubscription", testAreasSubscription],
-    ["testAreaTableNotCachedWhenGraphMissing", testAreaTableNotCachedWhenGraphMissing],
-    ["testAreaUpdate", testAreaUpdate],
-    ["testAreaMigration", testAreaMigration],
-    ["testRetitle", testRetitle],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

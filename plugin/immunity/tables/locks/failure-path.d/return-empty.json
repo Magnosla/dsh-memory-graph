@@ -17,33 +17,9 @@
       "semantic": "control",
       "check": "none"
     },
-    "gate.mjs::declErrorLines#return-empty:return [];~c7221e11": {
-      "why": "decl 引擎输出读不到 → 没有错误摘要可给，返回 []；调用方随后打印「没有错误摘要」并判红（有信号）。",
-      "assertion": "返回 []；declReportStep 打印「引擎输出读不到：没有错误摘要」，按仪器坏处理。",
-      "semantic": "control",
-      "check": "none"
-    },
-    "gate.mjs::surfaceHash#return-empty:return null;~4ad2292c": {
-      "why": "入口表面采样失败（import/capture 抛错）→ null，按「表面变了」保守处理。",
-      "assertion": "返回 null；execute 把 surface 当作变化，不静默当没变。",
-      "semantic": "control",
-      "check": "none"
-    },
-    "gate.mjs::writeFailureDigest#return-empty:return null;~4ad2292c": {
-      "why": "失败摘要写不出去 → 先把失败详情回显到控制台，再返回 null（不影响判定）。",
-      "assertion": "返回 null；控制台已打印失败详情，判定照常走。",
-      "semantic": "control",
-      "check": "none"
-    },
     "index.js::currentSessionOf#return-empty:return undefined;~4fb378f2": {
       "why": "取当前发起者会话抛错 → undefined；上层 fail-closed（工作区根返回空串）。",
       "assertion": "返回 undefined；hostWorkspaceRootOf 返回空串、状态行按无会话处理。",
-      "semantic": "control",
-      "check": "none"
-    },
-    "index.js::hostService#return-empty:return undefined;~4fb378f2": {
-      "why": "可选宿主服务取不到/抛错 → undefined，不打断插件加载。",
-      "assertion": "返回 undefined；调用方按服务缺席降级。",
       "semantic": "control",
       "check": "none"
     },
@@ -191,9 +167,27 @@
       "semantic": "broken",
       "check": "none"
     },
-    "wire/host-edge.mjs::serviceOf#return-empty:return undefined;~4fb378f2": {
-      "why": "ctx.get 抛错（服务未 ACTIVE/被守卫）→ undefined，调用方按服务缺席降级。",
+    "wire/host.mjs::serviceOf#return-empty:return undefined;~4fb378f2": {
+      "why": "宿主门取服务时 ctx.get 抛错（服务未 ACTIVE/被守卫）→ undefined，调用方按服务缺席降级。",
       "assertion": "返回 undefined；投影/命令/路由晚到时补注册，不整场缺失。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::writeFailureDigest#return-empty:return null;~4ad2292c": {
+      "why": "失败摘要写不出去 → 先把失败详情回显到控制台，再返回 null（不影响判定）。",
+      "assertion": "返回 null；控制台已打印失败详情，判定照常走。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::declErrorLines#return-empty:return [];~c7221e11": {
+      "why": "decl 引擎输出读不到 → 没有错误摘要可给，返回 []；调用方随后打印「没有错误摘要」并判红（有信号）。",
+      "assertion": "返回 []；declReportStep 打印「引擎输出读不到：没有错误摘要」，按仪器坏处理。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::surfaceHash#return-empty:return null;~4ad2292c": {
+      "why": "入口表面采样失败（import/capture 抛错）→ null，按「表面变了」保守处理。",
+      "assertion": "返回 null；execute 把 surface 当作变化，不静默当没变。",
       "semantic": "control",
       "check": "none"
     }

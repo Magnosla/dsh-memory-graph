@@ -735,36 +735,6 @@
         "lib/atomic.mjs::writeTextAtomic#throw:throw new Error(~5233f2aa~2"
       ]
     },
-    "gate.mjs::autoReloadNote#throw:if (checked.missing) throw new Error(`pa~09aeb66f": {
-      "why": "patch 在读前消失 → 抛错，重试一次后记 failed",
-      "assertion": "抛 Error「patch 不存在：…」被本函数 catch；重试后返回 failed:true，不向调用方抛。",
-      "semantic": "rejected",
-      "check": "text-template"
-    },
-    "gate.mjs::autoReloadNote#throw:if (!plan.ok) throw new Error(plan.error~1241282b": {
-      "why": "marker 缺失/重复 → planReload 拒绝，重试后 failed",
-      "assertion": "抛 Error(plan.error) 被 catch；重试后返回 failed:true，patch 未写。",
-      "semantic": "rejected",
-      "check": "text-template"
-    },
-    "gate.mjs::<module>#exit:process.exit(0);~17323d72": {
-      "why": "CLI --help：打印可用参数后 exit 0（2026-12-12 统一参数解析 lib/cli-args.mjs）",
-      "assertion": "stdout「可用参数：」；不跑 gate、不写 baseline；退出码 0。",
-      "semantic": "control",
-      "check": "none"
-    },
-    "gate.mjs::<module>#exit:process.exit(2);~08c22dba": {
-      "why": "未知参数（含拼错）→ exit 2，不静默跳过变异检查",
-      "assertion": "exit 2，stderr「未知参数：…。gate 只认 …」；不跑 gate。",
-      "semantic": "rejected",
-      "check": "text-template"
-    },
-    "gate.mjs::<module>#exit:process.exit(2);~08c22dba~2": {
-      "why": "gate 自身崩（文件锁/读不出）→ exit 2，标工具坏",
-      "assertion": "exit 2，stderr「!! gate 崩了…」+ stdout「VERDICT=red（工具坏，exit 2…）」；不写 baseline。",
-      "semantic": "rejected",
-      "check": "text-template"
-    },
     "index.js::apply#throw:throw error;~8c468a57": {
       "why": "applyPlugin 抛错 → 先写 load-state=failed 再重抛",
       "assertion": "load-state 落盘 phase=failed（含 error/stack）；异常重抛，插件加载失败；若 load-state 写失败，新错误会代替原错误上抛。",
@@ -819,24 +789,6 @@
       "semantic": "rejected",
       "check": "text-template"
     },
-    "gate.mjs::declReportStep#return-false:return false;~dabbdf16": {
-      "why": "decl 引擎 exit≠0 → 报告不可信，按仪器坏返回 false",
-      "assertion": "返回 false；日志「!! decl 报告失败（exit N）：…」+≤5 行错误摘要；gate 判红；本轮报告未写出（旧报告已先删）。",
-      "semantic": "rejected",
-      "check": "text-template"
-    },
-    "gate.mjs::declReportStep#return-false:return false;~dabbdf16~2": {
-      "why": "引擎 exit 0 却没写出报告 → 按仪器坏返回 false",
-      "assertion": "返回 false；日志「!! decl 报告读不到（<name>.json）…」；该报告不存在/读不出（旧报告已先删）；gate 判红。",
-      "semantic": "rejected",
-      "check": "text-template"
-    },
-    "gate.mjs::declReportStep#return-false:return false;~dabbdf16~3": {
-      "why": "报告不是条目数组 → 形状坏，按仪器坏返回 false",
-      "assertion": "返回 false；日志「!! decl 报告形状不对（<name>.json）…」；报告不被当条目数组使用，gate 判红。",
-      "semantic": "rejected",
-      "check": "text-template"
-    },
     "index.js::apply#throw:if (configProblems.length > 0) throw new~fabc63e6": {
       "why": "config.maintenance/loadState/docSync 不是严格布尔（字符串/数字）→ 配置错误，加载失败",
       "assertion": "抛「配置错误：config.X 必须是布尔…整个省略该字段才取默认」；不进入运行期。测试：host-boundary 的布尔拒载用例。",
@@ -861,11 +813,65 @@
       "semantic": "control",
       "check": "none"
     },
-    "gate.mjs::execute#swallowed-catch:} catch (error) {~7a9b78c9~5": {
+    "gate.mjs::declReportStep#return-false:return false;~dabbdf16": {
+      "why": "decl 引擎 exit≠0 → 报告不可信，按仪器坏返回 false",
+      "assertion": "返回 false；日志「!! decl 报告失败（exit N）：…」+≤5 行错误摘要；gate 判红；本轮报告未写出（旧报告已先删）。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::declReportStep#return-false:return false;~dabbdf16~2": {
+      "why": "引擎 exit 0 却没写出报告 → 按仪器坏返回 false",
+      "assertion": "返回 false；日志「!! decl 报告读不到（<name>.json）…」；该报告不存在/读不出（旧报告已先删）；gate 判红。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::declReportStep#return-false:return false;~dabbdf16~3": {
+      "why": "报告不是条目数组 → 形状坏，按仪器坏返回 false",
+      "assertion": "返回 false；日志「!! decl 报告形状不对（<name>.json）…」；报告不被当条目数组使用，gate 判红。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::declReportStep#return-false:return false;~dabbdf16~4": {
+      "why": "decl 有差异（entries 非空）→ gate 直接红（2026-12-13 拍板：不建未来差异白名单）",
+      "assertion": "返回 false；日志「!! decl 有差异（gate 硬拦）…」；gate 判红；不再依赖 covers 选中对应套件。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::createExecuteSteps#swallowed-catch:} catch (error) {~7a9b78c9~5": {
       "why": "DI 扫描失败被吞：套件选择退回 import 闭包（DI 边仅补强，不是唯一来源）",
       "assertion": "catch 不退出：选择继续、violation 仍照常产；不影响 gate 判定。",
       "semantic": "control",
       "check": "none"
+    },
+    "gate.mjs::autoReloadNote#throw:if (checked.missing) throw new Error(`pa~09aeb66f": {
+      "why": "patch 在读前消失 → 抛错，重试一次后记 failed",
+      "assertion": "抛 Error「patch 不存在：…」被本函数 catch；重试后返回 failed:true，不向调用方抛。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::autoReloadNote#throw:if (!plan.ok) throw new Error(plan.error~1241282b": {
+      "why": "marker 缺失/重复 → planReload 拒绝，重试后 failed",
+      "assertion": "抛 Error(plan.error) 被 catch；重试后返回 failed:true，patch 未写。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::<module>#exit:process.exit(0);~17323d72": {
+      "why": "CLI --help：打印可用参数后 exit 0（2026-12-12 统一参数解析 lib/cli-args.mjs）",
+      "assertion": "stdout「可用参数：」；不跑 gate、不写 baseline；退出码 0。",
+      "semantic": "control",
+      "check": "none"
+    },
+    "gate.mjs::<module>#exit:process.exit(2);~08c22dba": {
+      "why": "未知参数（含拼错）→ exit 2，不静默跳过变异检查",
+      "assertion": "exit 2，stderr「未知参数：…。gate 只认 …」；不跑 gate。",
+      "semantic": "rejected",
+      "check": "text-template"
+    },
+    "gate.mjs::<module>#exit:process.exit(2);~08c22dba~2": {
+      "why": "gate 自身崩（文件锁/读不出）→ exit 2，标工具坏",
+      "assertion": "exit 2，stderr「!! gate 崩了…」+ stdout「VERDICT=red（工具坏，exit 2…）」；不写 baseline。",
+      "semantic": "rejected",
+      "check": "text-template"
     }
   }
 }

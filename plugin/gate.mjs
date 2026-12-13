@@ -61,10 +61,27 @@ import { UPGRADE_TIMEOUT_MS } from "./lib/verify/timeouts.mjs";
 import { coverageLine, defaultRun, expectNameProblems, failureLines, mutationFailureLines, runSelftestStep, unrunCount } from "./lib/gate-report.mjs";
 import { SUITES } from "./tests/suite-list.mjs";
 import { selectSuites } from "./lib/select-suites.mjs";
+import { fileGrades } from "./tests/covers-evidence-scan.mjs";
+import { readFileSync } from "./lib/fs-kernel.mjs";
 import { parseMutationTable } from "./lib/mutation-table.mjs";
 import { loadComposerSources, scanDiEdges } from "./tests/di-edges-scan.mjs";
 import { selectionInputs } from "./lib/selection-graph.mjs";
 export { coverageLine, expectNameProblems, failureLines, runSelftestStep };
+// 2026-12-13：execute 的声明式步骤名（与 createExecuteSteps 里的 STEPS 一一对应）。
+
+/** 批9：文件级档位（direct/indirect/loaded/none），给选择器双模式用；读不到就退回旧模式。 */
+function selectionGrades(pluginDir) {
+  const suites = SUITES.map((suite) => ({
+    name: suite.name,
+    covers: Array.isArray(suite.module.covers) ? suite.module.covers : [],
+    source: readFileSync(join(pluginDir, "tests", "suites", `${suite.name}-selftest.mjs`), "utf8"),
+  }));
+  return fileGrades({ suites, sources: [] });
+}
+
+export function gateStepNames() {
+  return ["doc-check", "select", "params", "version-log", "changelog", "verify", "decl", "mutation:check", "mutation:changed", "mutation:resume", "finalize"];
+}
 
 /**
  * 失败摘要：stdout 可能被截断或被管道过滤，摘要必须自己留在盘上（2026-11-22 被吞过一次）。
@@ -153,6 +170,7 @@ function declErrorLines(outPath) {
  */
 export function declReportStep({ run, pluginDir, outDir, outPath, log = console.log }) {
   // 先删上一轮的报告：引擎没写出文件时读到旧报告，会把「没跑」读成「0 条」或上一轮的差异。
+  let failed = false;
   for (const name of DECL_POINTS) {
     try {
       rmSync(join(outDir, `${name}.json`), { force: true });
@@ -186,6 +204,7 @@ export function declReportStep({ run, pluginDir, outDir, outPath, log = console.
       return false;
     }
     if (entries.length === 0) continue; // 0 条：不打印任何内容。
+    failed = true;
     const counts = {};
     for (const entry of entries) counts[entry.kind] = (counts[entry.kind] ?? 0) + 1;
     const detail = Object.entries(counts)
@@ -195,6 +214,12 @@ export function declReportStep({ run, pluginDir, outDir, outPath, log = console.
     const keys = entries.slice(0, 5).map((entry) => entry.key);
     const more = entries.length > keys.length ? `…（共 ${entries.length} 条，只列前 5）` : "";
     log(`  ${name} 前 ${keys.length} 条 key：${keys.join("、")}${more}`);
+  }
+  // 2026-12-13（用户拍板）：decl 有差异 = gate 直接红，不再只打印；不建"未来差异"白名单
+  // （真实树 0 条；要容忍就当场讨论判据，别再挂空豁免）。
+  if (failed) {
+    log("!! decl 有差异（gate 硬拦）：去修声明表或实况；不再依赖套件被选中。");
+    return false;
   }
   return true;
 }
@@ -216,6 +241,7 @@ export function createGate({
   allowFull = null,
   full = false,
   drySelect = false,
+  explain = false,
   log = console.log,
 }) {
 
@@ -234,6 +260,288 @@ export function createGate({
     }
   }
 
+function createExecuteSteps(context) {
+  const { pluginDir, full, drySelect, mutation, allowFull, explain, baseline, baselinePath, current, changed, level, ran, runStep, realTree, pkgVersion, versionLogPath, touchesLogic, selftestOutPath, mutationReportPath, mutationOutPath, declOutDir, declOutPath, log, state } = context;
+    const step = (name, when, body, label = true) => ({ name, when, run: body, label });
+    const STEPS = [
+      step("doc-check", () => true, async () => {
+        state.ok = runStep("doc-check", [join(pluginDir, "sync-docs.mjs"), "--check"]) === 0;
+        // doc-check 的「一致：…」默认只留漂移时；--explain 连一致行一起展开（捕获在 runStep 里）。
+        if (state.docCheckText && (!state.ok || explain)) log(state.docCheckText.trimEnd());
+        if (!state.ok) return undefined;
+        if (level === "A") {
+          const badInputs = jsonInputProblems(pluginDir, changed);
+          if (badInputs.length > 0) {
+            console.log(`!! 输入 JSON 解析失败：\n- ${badInputs.join("\n- ")}`);
+            writeFailureDigest({ ok: false, level, changed, ran, selftestOutPath, mutationReportPath, mutationOutPath, log });
+            return {
+              ok: false,
+              level,
+              changed,
+              ran,
+              reload: false,
+              refreshPage: false,
+              reloadReason: "",
+              mutation: null,
+              note: "输入 JSON 坏了（A 级改动）",
+            };
+          }
+        }
+        if (!full && changed.length === 0 && baseline !== null) {
+          let snapshotOk = true;
+          if (hasMarker(pluginDir)) {
+            try {
+              snapshot({ pluginDir, backupsDir: join(pluginDir, "backups") });
+            } catch (error) {
+              const message = String(error?.message ?? error);
+              if (!message.includes("批次已存在且同树")) {
+                snapshotOk = false;
+                console.error(`!! 无改动补拍接受态快照失败（marker 保留，下次重跑 gate 会再试）：${message}`);
+              }
+            }
+            if (snapshotOk) clearMarker(pluginDir);
+          }
+          return {
+            ok: state.ok && snapshotOk,
+            level: "A",
+            changed,
+            ran,
+            reload: false,
+            refreshPage: false,
+            reloadReason: "自上次 gate 无改动",
+            mutation: null,
+            note: "自上次 gate 无改动",
+          };
+        }
+        return undefined;
+      }),
+      step("select", () => !full && realTree && changed.length > 0, async () => {
+        try {
+          state.selection = selectForGate(pluginDir, changed);
+        if (state.selection?.warnings?.length > 0) log(`影子：${state.selection.warnings.length} 条旧有新无（under-claim 0 / harness 过选 ${state.selection.warnings.length}）`);
+        } catch (error) {
+          state.ok = false;
+          log(`!! 套件选择器坏了（kind: broken）：${String(error?.message ?? error)}`);
+        }
+        if (state.selection !== null && state.selection.violations.length > 0) {
+          state.ok = false;
+          log(
+            `!! 套件选择：${state.selection.violations.length} 个改动文件没有登记（kind: violation）：\n- ${state.selection.violations
+              .map((item) => `${item.file}：${item.why}`)
+              .join("\n- ")}\n   修法：把它登记进 covers / spawn-read / untested / extern，或改回被覆盖的路径；不要用 --allow-full 绕过。`,
+          );
+        }
+        if (state.selection !== null) {
+          const normalInputs = { ...selectionInputs(pluginDir, { suites: SUITES, scanDiEdges, loadComposerSources }), grades: selectionGrades(pluginDir) };
+          const comparison = selectSuites({ changed, ...normalInputs });
+          if (explain) log(shadowSelectionLine(state.selection, comparison, SUITES.length, "对照（全闭包）"));
+        }
+        if (drySelect) {
+          log(
+            `套件选择（dry）：${state.selection === null ? "选择器坏了" : `${state.selection.suites.length} 个套件${state.selection.suites.length > 0 ? `：${state.selection.suites.join("、")}` : ""}`}${
+              state.selection?.reason ? `；原因：${state.selection.reason}` : ""
+            }`,
+          );
+          return {
+            ok: state.ok,
+            level,
+            changed,
+            ran: ["select"],
+            reload: false,
+            refreshPage: false,
+            reloadReason: "",
+            mutation: null,
+            note: "",
+          };
+        }
+        return undefined;
+      }),
+      step("params", () => state.ok && existsSync(join(pluginDir, "params.json")), async () => {
+        ran.push("params");
+        let missing;
+        try {
+          missing = [...checkParams(pluginDir), ...checkSwitches(pluginDir)];
+        } catch (error) {
+          missing = [`清单读不了：${String(error?.message ?? error)}`];
+        }
+        if (missing.length > 0) {
+          console.log(`!! params.json / switches.json 与代码对不上：\n- ${missing.join("\n- ")}`);
+          state.ok = false;
+        }
+      }),
+      step("version-log", () => state.ok && pkgVersion && existsSync(versionLogPath), async () => {
+        ran.push("version-log");
+        const logged = latestLoggedVersion(readText(versionLogPath));
+        if (logged !== pkgVersion) {
+          console.log(
+            `!! 版本号不一致：变更记录最新 v${logged ?? "(无)"}，package.json ${pkgVersion}。给最新一行补版本列，或同步 package.json/locale。`,
+          );
+          state.ok = false;
+        }
+      }),
+      step("changelog", () => state.ok && touchesLogic && existsSync(versionLogPath), async () => {
+        ran.push("changelog");
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+        const loggedDate = latestLoggedDate(readText(versionLogPath));
+        if (loggedDate !== today) {
+          console.log(
+            `!! 改了逻辑文件，但变更记录没有今天的行（最新 ${loggedDate ?? "(无)"}，今天 ${today}）。先补一行再 gate。`,
+          );
+          state.ok = false;
+        }
+      }),
+      step("verify", () => state.ok && (level !== "A" || full), async () => {
+        if (state.selection !== null) {
+          const total = SUITES.length;
+          if (state.selection.suites.length === total) {
+            log(`套件选择：${total}/${total}（${representativeReason(state.selection)}）`);
+          } else if (state.selection.suites.length === 0) {
+            log(`套件选择：0/${total}${state.selection.reason ? `（${state.selection.reason}）` : ""}——本批不跑 selftest/verify。`);
+          } else {
+            log(`套件选择：${state.selection.suites.length}/${total}`);
+            for (const line of suiteReasonLines(state.selection, explain)) log(line);
+          }
+        }
+        const suiteArgs = full || state.selection === null ? [] : state.selection.suites.length > 0 ? [`--only=${state.selection.suites.join(",")}`] : null;
+        if (suiteArgs === null) {
+          // 0 个套件：上面的选择输出已带 reason。
+        } else if (
+          !runSelftestStep({
+            run: runStep,
+            selftestPath: join(pluginDir, "tests", "verify.mjs"),
+            outPath: selftestOutPath,
+            extraArgs: ["--verbose", "--parallel", ...suiteArgs],
+          })
+        ) {
+          state.ok = false;
+        } else {
+          const problems = expectNameProblems(pluginDir, selftestOutPath);
+          if (problems.length > 0) {
+            state.ok = false;
+            const problemLines = problems.map((p) => (typeof p === "string" ? p : `${p.name} → 「${p.expect}」`));
+            log(`!! 变异 expect 名核对失败（默认链路不跑变异，但名字必须核得上）：\n- ${problemLines.join("\n- ")}`);
+          }
+        }
+      }),
+      step("decl", () => state.ok && level !== "A" && existsSync(join(pluginDir, "tests", "decl-engine.mjs")), async () => {
+        if (!declReportStep({ run: runStep, pluginDir, outDir: declOutDir, outPath: declOutPath, log })) {
+          state.ok = false;
+        }
+      }),
+      // 2026-12-13（批6a/b）：变异静态检查（--check：锚点/编号/判定器/解析计数/expect 名）默认总跑；
+      // 它不跑变异本身（秒级），mutation 关闭时也跑；失败照常红。
+      step("mutation:check", () => state.ok && existsSync(join(pluginDir, "tests", "mutate-check.mjs")), async () => {
+        const status = runStep("mutation:check", [join(pluginDir, "tests", "mutate-check.mjs"), "--check"]);
+        if (status !== 0) {
+          state.ok = false;
+          log("!! 变异静态检查失败（--check：锚点/编号/判定器/解析计数/expect 名）：修好再 gate。");
+        }
+      }),
+      step("mutation:changed", () => (full && changed.length === 0) || (mutation && state.ok && level !== "A"), async () => {
+        if (full && changed.length === 0) {
+          log("变异：--full 且无改动，未自动跑全表；需要时显式 node tests/mutate-check.mjs --all。");
+        }
+        if (!(mutation && state.ok && level !== "A")) return undefined;
+        const args = mutationArgs({ pluginDir, changed, allowFull, baselinePath: full || state.selection === null ? selftestOutPath : null, mutationReportPath });
+        log(`变异：输出写到 ${mutationOutPath}（失败时只回显 - M / !! 行）`);
+        const mutationStatus = runStep("mutation:changed", args, mutationOutPath);
+        if (mutationStatus !== 0 && unrunCount(mutationReportPath) > 0) {
+          state.resumeArgs = [...args.filter((arg) => arg !== "--fail-fast"), `--resume=${mutationReportPath}`];
+        }
+        if (mutationStatus !== 0) {
+          state.ok = false;
+          if (mutationStatus === 2) {
+            log("!! 变异检查判不了（exit 2）：参数、基线、报表或工具坏了——不是断言红。");
+          } else if (mutationStatus === 1) {
+            log("!! 变异检查红（exit 1）：有变异没命中指定断言——改断言。");
+          }
+          const lines = mutationFailureLines(mutationOutPath);
+          log(`!! 变异失败要点（完整输出 ${mutationOutPath}）：`);
+          if (lines.length === 0) log("   （输出里没有 - M / !! 行）");
+          for (const line of lines) log(line);
+        }
+        try {
+          state.mutationReport = JSON.parse(readText(mutationReportPath));
+        } catch {
+          state.mutationReport = null;
+        }
+        if (state.mutationReport !== null && Number(state.mutationReport.selected) === 0) {
+          const ack = readText(mutationOutPath)
+            .split(/\r?\n/)
+            .find((line) => line.includes("没有变异条目") || line.includes("空选中已承认"));
+          log(`变异：0 选中${ack === undefined ? "" : `——${ack}`}`);
+        }
+        if (state.mutationReport !== null) {
+          let expectedCanaries = null;
+          try {
+            expectedCanaries = Number(JSON.parse(readText(join(pluginDir, "tests", "self-check.json"))).canaries);
+          } catch {
+            expectedCanaries = null;
+          }
+          const canariesRan = Number(state.mutationReport.canaries);
+          const warning = canaryMismatch(expectedCanaries, canariesRan);
+          if (warning !== null) log(warning);
+        }
+        return undefined;
+      }),
+      step("mutation:resume", () => state.resumeArgs !== null, async () => {
+        const resumeStatus = runStep("mutation:resume", state.resumeArgs, mutationOutPath);
+        if (resumeStatus === 2) {
+          log("!! 续跑判不了（exit 2）：树/名单/选择集与报表不一致，或工具坏了——报表保持半截，tables 会拒收。");
+        } else if (resumeStatus !== 0) {
+          log("!! 续跑也是红（完整冲突集已写进报表，红还是红）。");
+        }
+        state.resumeArgs = null;
+      }),
+      step("finalize", () => state.ok, async () => {
+        let pkgText = null;
+        try {
+          pkgText = readText(packageJsonPath(pluginDir));
+        } catch {
+          pkgText = null;
+        }
+        state.pkgNow = pkgText === null ? null : pkgFingerprintOf(pkgText);
+        let tableReadFailure = "";
+        try {
+          mkdirSync(dirname(baselinePath), { recursive: true });
+          let tableText = null;
+          try {
+            tableText = readText(join(pluginDir, "immunity", "tables", "mutations.mjs"));
+          } catch (error) {
+            tableReadFailure = `读变异表失败：${String(error?.message ?? error)}（baseline 已写，这次没有可留的旧表）`;
+            console.error(`!! ${tableReadFailure}`);
+          }
+          let savedMutation = null;
+          if (state.mutationReport !== null) {
+            savedMutation = tableText === null ? { ...state.mutationReport } : { ...state.mutationReport, table: tableText };
+          }
+          writeBaseline(baselinePath, { files: current, entrySurface: await surfaceHash(), mutation: savedMutation, pkgRuntime: state.pkgNow });
+          let snapshotOk = true;
+          try {
+            snapshot({ pluginDir, backupsDir: join(pluginDir, "backups") });
+          } catch (error) {
+            const message = String(error?.message ?? error);
+            if (message.includes("批次已存在且同树")) {
+              // 同秒重复且内容一致：备份已在，按成功处理。
+            } else {
+              snapshotOk = false;
+              state.ok = false;
+              state.snapshotFailure = message;
+              console.error(`!! 接受态快照失败（marker 保留；下次 gate 即使无改动也会补拍；本轮判失败，不重载）：${message}`);
+            }
+          }
+          if (snapshotOk) clearMarker(pluginDir);
+          state.tableReadFailure = tableReadFailure;
+        } catch (error) {
+          return { ok: false, level, changed, ran, reload: false, refreshPage: false, mutation: null, note: `baseline 写不进去：${String(error?.message ?? error)}` };
+        }
+        return undefined;
+      }, false),
+    ];
+  return STEPS;
+}
+
   async function execute() {
     const baseline = readBaseline(baselinePath);
     const current = treeHash(pluginDir);
@@ -242,336 +550,54 @@ export function createGate({
     const ran = [];
     const runStep = (label, args, capture) => {
       ran.push(label);
-      return run(label, args, capture);
-    };
-    // 文档不在代码树里：纯文档批次 changed=0，但 doc-check 必须照跑。
-    const docOk = runStep("doc-check", [join(pluginDir, "sync-docs.mjs"), "--check"]) === 0;
-    // 2026-12-08（A2）：A 级改动只碰输入文件（locale/params/switches/图标）时，其余步骤都不读它们——
-    // 坏 JSON 能直接绿进 baseline，等到重启才炸。先做一次可解析性检查。
-    if (docOk && level === "A") {
-      const badInputs = jsonInputProblems(pluginDir, changed);
-      if (badInputs.length > 0) {
-        console.log(`!! 输入 JSON 解析失败：\n- ${badInputs.join("\n- ")}`);
-        // GA-N5（2026-12-11）：早退也是失败——与同函数其他失败路径一样留摘要。
-        // 否则 stdout 被截断/过滤时，「为什么红」只剩上面一行 console，细节无处可查。
-        writeFailureDigest({ ok: false, level, changed, ran, selftestOutPath, mutationReportPath, mutationOutPath, log });
-        return {
-          ok: false,
-          level,
-          changed,
-          ran,
-          reload: false,
-          refreshPage: false,
-          reloadReason: "",
-          mutation: null,
-          note: "输入 JSON 坏了（A 级改动）",
-        };
-      }
-    }
-    // 2026-12-12（P1）：默认无改动早退（只查文档）；显式 --full 跳过这条早退，强制跑全量验证。
-    if (!full && changed.length === 0 && baseline !== null) {
-      // 2026-12-09（GA-2）：接受态快照失败会保留 marker，并让人「重跑 gate」；但 baseline 在那条
-      // 失败路径之前就写好了，重跑走的就是这里——原先直接早退，永远不补拍，marker 也留着，
-      // 下一次改前的守卫同样因为 marker 跳过快照。组合起来：窗口期的接受态没有任何回滚点。
-      // 「有 marker」＝改前已备份、接受态还没备份；缺的那份在这里补，拿到回滚点才清 marker。
-      let snapshotOk = true;
-      if (hasMarker(pluginDir)) {
+      const actualCapture = capture ?? (label === "doc-check" ? docCheckOutPath : undefined);
+      const status = run(label, args, actualCapture);
+      if (label === "doc-check") {
         try {
-          snapshot({ pluginDir, backupsDir: join(pluginDir, "backups") });
-        } catch (error) {
-          const message = String(error?.message ?? error);
-          // 同一秒撞上同名同树＝这一份已经备份过，按成功；树不同仍算失败（marker 保留，下次再补）。
-          if (!message.includes("批次已存在且同树")) {
-            snapshotOk = false;
-            console.error(`!! 无改动补拍接受态快照失败（marker 保留，下次重跑 gate 会再试）：${message}`);
-          }
+          state.docCheckText = readText(docCheckOutPath);
+        } catch {
+          state.docCheckText = "";
         }
-        if (snapshotOk) clearMarker(pluginDir);
       }
-      return {
-        ok: docOk && snapshotOk,
-        level: "A",
-        changed,
-        ran,
-        reload: false,
-        refreshPage: false,
-        reloadReason: "自上次 gate 无改动",
-        mutation: null,
-        note: "自上次 gate 无改动",
-      };
-    }
-
-    let ok = docOk;
-    // 套件选择（2026-12-12，§L）：默认按改动选；--full 保持今天的全量行为；--dry-select 只打印。
-    // 夹具/副本树不选：它们没有真实 covers/图（合成文件不在套件声明里），照旧全量——真实树才默认选择。
+      return status;
+    };
     const realTree = resolve(pluginDir) === resolve(dirname(fileURLToPath(import.meta.url)));
-    let selection = null;
-    if (!full && realTree && changed.length > 0) {
-      try {
-        selection = selectForGate(pluginDir, changed);
-      } catch (error) {
-        ok = false;
-        log(`!! 套件选择器坏了（kind: broken）：${String(error?.message ?? error)}`);
-      }
-      if (selection !== null && selection.violations.length > 0) {
-        ok = false;
-        log(
-          `!! 套件选择：${selection.violations.length} 个改动文件没有登记（kind: violation）：\n- ${selection.violations
-            .map((item) => `${item.file}：${item.why}`)
-            .join("\n- ")}\n   修法：把它登记进 covers / spawn-read / untested / extern，或改回被覆盖的路径；不要用 --allow-full 绕过。`,
-        );
-      }
-      if (selection !== null) {
-        const normalInputs = selectionInputs(pluginDir, { suites: SUITES, scanDiEdges, loadComposerSources });
-        const comparison = selectSuites({ changed, ...normalInputs });
-        log(shadowSelectionLine(selection, comparison, SUITES.length, "对照（全闭包）"));
-      }
-      if (drySelect) {
-        log(
-          `套件选择（dry）：${selection === null ? "选择器坏了" : `${selection.suites.length} 个套件${selection.suites.length > 0 ? `：${selection.suites.join("、")}` : ""}`}${
-            selection?.reason ? `；原因：${selection.reason}` : ""
-          }`,
-        );
-        return {
-          ok,
-          level,
-          changed,
-          ran: ["select"],
-          reload: false,
-          refreshPage: false,
-          reloadReason: "",
-          mutation: null,
-          note: "",
-        };
-      }
-    }
-    let mutationReport = null;
-    // 参数清单与开关登记也必须对得上：params.json 说参数在哪个文件，switches.json 说
-    // 开关的读者在哪。副本/夹具里没有清单时跳过——只有真实仓库才要求它们在。
-    if (ok && existsSync(join(pluginDir, "params.json"))) {
-      ran.push("params");
-      let missing;
-      try {
-        missing = [...checkParams(pluginDir), ...checkSwitches(pluginDir)];
-      } catch (error) {
-        // 2026-12-02（W-4）：清单坏了（readJson 抛）原先是裸抛穿 gate，崩栈绕过全部摘要机制。
-        missing = [`清单读不了：${String(error?.message ?? error)}`];
-      }
-      if (missing.length > 0) {
-        console.log(`!! params.json / switches.json 与代码对不上：\n- ${missing.join("\n- ")}`);
-        ok = false;
-      }
-    }
-    // 版本号只认最新一条带版本的变更记录；与 package.json 对齐（locale 三处由 M65 盯）。
     let pkgVersion = null;
     try {
       pkgVersion = JSON.parse(readText(packageJsonPath(pluginDir))).version ?? null;
     } catch {
-      pkgVersion = null; // 副本里可能没有 package.json
+      pkgVersion = null;
     }
     const versionLogPath = changelogPath(dirname(pluginDir));
-    if (ok && pkgVersion && existsSync(versionLogPath)) {
-      ran.push("version-log");
-      const logged = latestLoggedVersion(readText(versionLogPath));
-      if (logged !== pkgVersion) {
-        console.log(
-          `!! 版本号不一致：变更记录最新 v${logged ?? "(无)"}，package.json ${pkgVersion}。给最新一行补版本列，或同步 package.json/locale。`,
-        );
-        ok = false;
-      }
-    }
-    // 改了逻辑文件就该在变更记录里留一行（总则 §一）。没有今天的行，等于这次改动没有出处。
     const touchesLogic = logicChanged(changed);
-    if (ok && touchesLogic && existsSync(versionLogPath)) {
-      ran.push("changelog");
-      const now = new Date();
-      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-      const loggedDate = latestLoggedDate(readText(versionLogPath));
-      if (loggedDate !== today) {
-        console.log(
-          `!! 改了逻辑文件，但变更记录没有今天的行（最新 ${loggedDate ?? "(无)"}，今天 ${today}）。先补一行再 gate。`,
-        );
-        ok = false;
+    const state = { ok: true, selection: null, mutationReport: null, resumeArgs: null, pkgNow: null };
+    const docCheckOutPath = join(tmpdir(), `memory-gate-doc-check-${process.pid}.txt`);
+    const STEPS = createExecuteSteps({ pluginDir, full, drySelect, mutation, allowFull, explain, baseline, baselinePath, current, changed, level, ran, runStep, realTree, pkgVersion, versionLogPath, touchesLogic, selftestOutPath, mutationReportPath, mutationOutPath, declOutDir, declOutPath, log, state });
+    for (const stepItem of STEPS) {
+      if (stepItem.when !== undefined && !stepItem.when()) {
+        state.skipped = state.skipped === undefined ? [stepItem.name] : [...state.skipped, stepItem.name];
+        continue;
       }
+      const outcome = await stepItem.run();
+      if (outcome !== undefined) return outcome;
     }
-
-    if (ok && (level !== "A" || full)) {
-      // 输出落到 selftestOutPath：变异检查复用它，省第二轮 selftest。
-      // 失败时把这份输出打出来（runSelftestStep）——否则只看到「失败」，细节在临时文件里，等于逼人重跑。
-      // --verbose：变异检查的基线要从这份输出里读全部断言名（2026-12-02：verify 默认不再打印逐条）。
-      if (selection !== null) {
-        const total = SUITES.length;
-        if (selection.suites.length === total) {
-          log(`套件选择：${total}/${total}（${representativeReason(selection)}）`);
-        } else if (selection.suites.length === 0) {
-          log(`套件选择：0/${total}${selection.reason ? `（${selection.reason}）` : ""}——本批不跑 selftest/verify。`);
-        } else {
-          log(`套件选择：${selection.suites.length}/${total}`);
-          for (const suite of selection.suites) {
-            log(`  ${suite} ← ${(selection.reasons?.get(suite) ?? []).join("；")}`);
-          }
-        }
-      }
-      const suiteArgs = full || selection === null ? [] : selection.suites.length > 0 ? [`--only=${selection.suites.join(",")}`] : null;
-      if (suiteArgs === null) {
-        // 0 个套件：上面的选择输出已带 reason。
-      } else if (
-        !runSelftestStep({
-          run: runStep,
-          selftestPath: join(pluginDir, "tests", "verify.mjs"),
-          outPath: selftestOutPath,
-          extraArgs: ["--verbose", ...suiteArgs],
-        })
-      ) {
-        ok = false;
-      } else if (full || selection === null) {
-        // 全量路径：与今天完全一致（输出含全部断言名，expect 核对走全量）。
-        const problems = expectNameProblems(pluginDir, selftestOutPath);
-        if (problems.length > 0) {
-          ok = false;
-          const problemLines = problems.map((p) => (typeof p === "string" ? p : `${p.name} → 「${p.expect}」`));
-          log(`!! 变异 expect 名核对失败（默认链路不跑变异，但名字必须核得上）：\n- ${problemLines.join("\n- ")}`);
-        }
-      }
-    }
-    // 批 C1（2026-12-11，A 口径）：decl 报告——与 verify 同条件（本批有 B/C/D 改动才跑）。
-    // 看见不拦截：有差异只打印、gate 仍绿；引擎/输出坏了才红（仪器坏 ≠ 无漂移）。
-    // 夹具/副本里没有接入点引擎时跳过——那里的「0 条」不代表真实仓库。
-    if (ok && level !== "A" && existsSync(join(pluginDir, "tests", "decl-engine.mjs"))) {
-      if (!declReportStep({ run: runStep, pluginDir, outDir: declOutDir, outPath: declOutPath, log })) {
-        ok = false;
-      }
-    }
-    // 2026-12-12（P1）：--full 且无改动时不静默——变异步仍按既有条件（有 B/C/D 改动）判，不在这里扩跑全表。
-    if (full && changed.length === 0) {
-      log("变异：--full 且无改动，未自动跑全表；需要时显式 node tests/mutate-check.mjs --all。");
-    }
-    if (mutation && ok && level !== "A") {
-      // package.json 不是变异目标：版本/描述改动不该把整张表跑一遍（全表也不测它）。
-      // 只改它时显式承认零选中；有别的代码改动就按那些文件选。规则在 lib/gate-steps.mjs。
-      const args = mutationArgs({ pluginDir, changed, allowFull, baselinePath: full || selection === null ? selftestOutPath : null, mutationReportPath });
-      // 变异输出落文件：终端里的输出会被截断、被管道过滤，失败要点就没了（2026-11-23）。
-      log(`变异：输出写到 ${mutationOutPath}（失败时只回显 - M / !! 行）`);
-      const mutationStatus = runStep("mutation:changed", args, mutationOutPath);
-      // 红之后的续跑（2026-11-23）：--fail-fast 停在第一条红，报表就只有前半截；
-      // 而 audit/prune 现在拒收「有没跑的条目」的报表。gate 自己补跑剩下的（不带 fail-fast），
-      // 让「完整冲突集」只有一个生产者。续跑的身份校验在 mutate-check 里（树/名单/选择集）。
-      if (mutationStatus !== 0 && unrunCount(mutationReportPath) > 0) {
-        const resumeArgs = [
-          ...args.filter((arg) => arg !== "--fail-fast"),
-          `--resume=${mutationReportPath}`,
-        ];
-        log(`变异：早停留下没跑的条目，续跑补齐冲突集（不带 --fail-fast）……`);
-        const resumeStatus = runStep("mutation:resume", resumeArgs, mutationOutPath);
-        if (resumeStatus === 2) {
-          log("!! 续跑判不了（exit 2）：树/名单/选择集与报表不一致，或工具坏了——报表保持半截，tables 会拒收。");
-        } else if (resumeStatus !== 0) {
-          log("!! 续跑也是红（完整冲突集已写进报表，红还是红）。");
-        }
-      }
-      if (mutationStatus !== 0) {
-        ok = false;
-        // exit 2 = 判不了（参数/基线/报表/工具坏），不是断言红、也不是名单该改。
-        if (mutationStatus === 2) {
-          log("!! 变异检查判不了（exit 2）：参数、基线、报表或工具坏了——不是断言红。");
-        } else if (mutationStatus === 1) {
-          log("!! 变异检查红（exit 1）：有变异没命中指定断言——改断言。");
-        }
-        // 真因都在 stdout 里：失败变异名（- M）、错误块（!!）、预检失败。
-        const lines = mutationFailureLines(mutationOutPath);
-        log(`!! 变异失败要点（完整输出 ${mutationOutPath}）：`);
-        if (lines.length === 0) log("   （输出里没有 - M / !! 行）");
-        for (const line of lines) log(line);
-      }
-      try {
-        mutationReport = JSON.parse(readText(mutationReportPath));
-      } catch {
-        mutationReport = null; // 报表写不出来不改变判定，只是没有覆盖数。
-      }
-      // 0 选中不该只藏在日志里：把 mutate-check 的承认行提到控制台（2026-12-02）。
-      // 典型场景：本轮只新增/删除文件，它们还没有变异条目。
-      if (mutationReport !== null && Number(mutationReport.selected) === 0) {
-        const ack = readText(mutationOutPath)
-          .split(/\r?\n/)
-          .find((line) => line.includes("没有变异条目") || line.includes("空选中已承认"));
-        log(`变异：0 选中${ack === undefined ? "" : `——${ack}`}`);
-      }
-      // extras 的归因明细只由 mutate-check 打印一次；gate 不再重复（2026-11-22 用户指出重复行）。
-      // 自检代码警告（2026-11-22）：报告里没有约定数量的金丝雀记录，说明自检可能被跳过。
-      if (mutationReport !== null) {
-        let expectedCanaries = null;
-        try {
-          expectedCanaries = Number(JSON.parse(readText(join(pluginDir, "tests", "self-check.json"))).canaries);
-        } catch {
-          expectedCanaries = null;
-        }
-        const canariesRan = Number(mutationReport.canaries);
-        const warning = canaryMismatch(expectedCanaries, canariesRan);
-        if (warning !== null) log(warning);
-      }
-    }
-
-    // package.json 是否真的影响运行期：只比运行期字段，files / description 变不算。
-    // 取不到（副本里没有 package.json）返回 null，调用方按「变了」保守处理。
-    let pkgText = null;
-    try {
-      pkgText = readText(packageJsonPath(pluginDir));
-    } catch {
-      pkgText = null;
-    }
-    const pkgNow = pkgText === null ? null : pkgFingerprintOf(pkgText);
-    // GA-N6（2026-12-11）：读变异表与写 baseline 是两件写盘的事。原先同一个 try——读不到表
-    // （副本/坏树/被删）会报成「baseline 写不进去」，把「表差分缺旧表」误诊成「状态没记上」。
-    let tableReadFailure = "";
-    if (ok) {
-      try {
-        mkdirSync(dirname(baselinePath), { recursive: true });
-        // baseline 存一份「这次通过时的变异表」（2026-11-23）：表差分永远拿得到旧表，
-        // 不必赌备份快照早于改动（快照在改动之后拍时，diff 一字不差、判成「算不出」）。
-        let tableText = null;
-        try {
-          tableText = readText(join(pluginDir, "tests", "mutate-check.mjs"));
-        } catch (error) {
-          // 表读不到不拦 baseline：丢掉的只该是 table 字段，不是整次「已 gate 过」的记录。
-          tableReadFailure = `读变异表失败：${String(error?.message ?? error)}（baseline 已写，这次没有可留的旧表）`;
-          console.error(`!! ${tableReadFailure}`);
-        }
-        let savedMutation = null;
-        if (mutationReport !== null) {
-          savedMutation = tableText === null ? { ...mutationReport } : { ...mutationReport, table: tableText };
-        }
-        writeBaseline(baselinePath, { files: current, entrySurface: await surfaceHash(), mutation: savedMutation, pkgRuntime: pkgNow });
-        // 接受的新状态留一份备份：成功后自动快照。
-        // 随后清掉标记：下一轮改前必须重新快照——否则守卫只在首次生效（2026-11-20）。
-        // 失败路径不动标记——改前那份备份仍然适用，修好直接重跑，不必再备份。
-        let snapshotOk = true;
-        try {
-          snapshot({ pluginDir, backupsDir: join(pluginDir, "backups") });
-        } catch (error) {
-          const message = String(error?.message ?? error);
-          // 2026-12-02（C-2）：只吞「同一秒内重复快照且同树」——那表示这一轮的备份已经存在。
-          // 其余失败要报出来，而且**不清 marker**：marker 留着，下一轮改前就不会重新拍，
-          // 「接受态备份缺失」因此成为可见的后果，而不是被一个无范围 catch 吞成绿。
-          // 2026-12-08（A5）：同名批次可能是**改动前**的树——那种情况不算备份成功（消息里没有「同树」）。
-          if (message.includes("批次已存在且同树")) {
-            // 同秒重复且内容一致：备份已在，按成功处理。
-          } else {
-            snapshotOk = false;
-            console.error(`!! 接受态快照失败（marker 保留；下次 gate 即使无改动也会补拍）：${message}`);
-          }
-        }
-        if (snapshotOk) clearMarker(pluginDir);
-      } catch (error) {
-        return { ok: false, level, changed, ran, reload: false, refreshPage: false, mutation: null, note: `baseline 写不进去：${String(error?.message ?? error)}` };
-      }
-    }
-    // 谁真的被插件加载：index.js 的 import 闭包。闭包外（CLI/测试专用 lib 文件）不用重载。
-    // package.json 单独判：只改 files 不必换实例，运行期字段变了才要。没有 baseline 时保守算「变了」。
     const runtime = runtimeFiles(pluginDir);
-    const { reload, refreshPage, reason: reloadReason } = reloadDecision({ changed, baseline, pkgNow, runtime });
-    writeFailureDigest({ ok, level, changed, ran, selftestOutPath, mutationReportPath, mutationOutPath, log });
-    // GA-N6：表读失败不改变判定，但必须说出来（否则只剩一条 console.error，早退对象里看不见）。
-    return { ok, level, changed, ran, reload, refreshPage, reloadReason, mutation: mutationReport, ...(tableReadFailure === "" ? {} : { note: tableReadFailure }) };
+    const { reload, refreshPage, reason: reloadReason } = reloadDecision({ changed, baseline, pkgNow: state.pkgNow, runtime });
+    writeFailureDigest({ ok: state.ok, level, changed, ran, selftestOutPath, mutationReportPath, mutationOutPath, log });
+    const notes = [];
+    if (state.tableReadFailure) notes.push(state.tableReadFailure);
+    if (state.snapshotFailure) notes.push(`接受态快照失败：${state.snapshotFailure}`);
+    return {
+      ok: state.ok,
+      level,
+      changed,
+      ran,
+      reload: state.ok && reload,
+      refreshPage,
+      reloadReason,
+      mutation: state.mutationReport,
+      ...(notes.length === 0 ? {} : { note: notes.join("；") }),
+    };
   }
 
   return { execute };
@@ -753,7 +779,7 @@ export function shadowSelection(args) {
 /** 套件选择 + violation 输出（供 execute）：证据分区逐文件选，再并集。 */
 function selectForGate(pluginDir, changed) {
   const mutationFiles = new Set(
-    parseMutationTable(readText(join(pluginDir, "tests", "mutate-check.mjs"))).map((mutation) => mutation.file ?? entryName()),
+    parseMutationTable(readText(join(pluginDir, "immunity", "tables", "mutations.mjs"))).map((mutation) => mutation.file ?? entryName()),
   );
   const normalInputs = selectionInputs(pluginDir, { suites: SUITES, scanDiEdges, loadComposerSources });
   const opaqueInputs = selectionInputs(pluginDir, { suites: SUITES, scanDiEdges, loadComposerSources, opaqueRoots: [entryName()] });
@@ -763,6 +789,19 @@ function selectForGate(pluginDir, changed) {
     selectNormal: (files) => selectSuites({ changed: files, ...normalInputs }),
     selectOpaque: (files) => selectSuites({ changed: files, ...opaqueInputs }),
   });
+}
+
+/** 逐套件原因行：默认不打印（--explain 才展开）。只读、不改执行。 */
+export function suiteReasonLines(selection, explain) {
+  if (!explain || selection === null) return [];
+  return selection.suites.map((suite) => `  ${suite} ← ${(selection.reasons?.get(suite) ?? []).join("；")}`);
+}
+
+/** 变异覆盖行：跑过变异或 --explain 才打印（默认不再常驻「按需 --mutation」）。 */
+export function shouldPrintCoverage(result, explain) {
+  if (explain) return true;
+  if (result?.mutation != null) return true;
+  return Array.isArray(result?.ran) && result.ran.some((step) => String(step).startsWith("mutation"));
 }
 
 /** 对照/影子行：prefix 缺省「影子选择」；N/35（+a −b：名字）。只打印，不改执行。 */
@@ -812,6 +851,7 @@ export const GATE_SPEC = {
     { name: "allow-full", type: "string", inlineOnly: true },
     { name: "full", type: "boolean" },
     { name: "dry-select", type: "boolean" },
+    { name: "explain", type: "boolean" },
   ],
   positionals: [],
 };
@@ -830,6 +870,7 @@ export function gateCli(argv) {
     init: parsed.values.init === true,
     full: parsed.values.full === true,
     drySelect: parsed.values["dry-select"] === true,
+    explain: parsed.values.explain === true,
     allowFull: allowFullValue === undefined ? null : `--allow-full=${allowFullValue}`,
   };
 }
@@ -907,7 +948,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // → 崩栈收场：没有 verdict、没有失败摘要。这里折成 exit 2（工具坏），与 params 的 W-4 同一口径。
     let result;
     try {
-      result = await createGate({ pluginDir, allowFull, mutation, full: cli.full, drySelect: cli.drySelect }).execute();
+      result = await createGate({ pluginDir, allowFull, mutation, full: cli.full, drySelect: cli.drySelect, explain: cli.explain }).execute();
     } catch (error) {
       console.error(`!! gate 崩了（多半是某个 gated 文件被锁/不可解码）：${String(error?.message ?? error)}`);
       console.log("VERDICT=red（工具坏，exit 2；这不是断言红）");
@@ -931,8 +972,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(
       `gate：level=${result.level} 改动 ${result.changed.length} 个，跑了 ${result.ran.join("、") || "无"}；${
         result.ok ? "通过" : "失败"
-      }${reloadTail}\n构建：v${pkgVersion}+${localStamp()}\n${coverage}`,
+      }${reloadTail}\n构建：v${pkgVersion}+${localStamp()}`,
     );
+    if (shouldPrintCoverage(result, cli.explain)) console.log(coverage);
     // 重载窗口单独一行：它是给下一步的预测，混在「通过」后面会被当成装饰。
     if (reloadInfo !== null && reloadInfo.reloaded) console.log(RELOAD_WINDOW_NOTE);
     // 2026-12-08：客户端文件改动不重载宿主，但必须给出动作——否则「不重载」被读成「不用管」。

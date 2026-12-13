@@ -13,8 +13,8 @@ import { DECL_POINTS } from "../immunity/tables/decl-points.mjs";
 
 export const HERE = dirname(fileURLToPath(import.meta.url)); // plugin/tests
 export const PLUGIN = resolve(HERE, ".."); // plugin 树
-// 2026-12-12（孔卡通电·第 1 级）：unknown-shape 是孔卡接入点的第四类条目（词表外边界形状）。
-// 2026-12-12（孔卡双向对拍）：duty-unsupported 是第五类（声明有、推导无）；只带 key/kind/hint，JSON 可表达。
+// 2026-12-12（职责声明通电·第 1 级）：unknown-shape 是职责声明接入点的第四类条目（词表外边界形状）。
+// 2026-12-12（职责声明双向对拍）：duty-unsupported 是第五类（声明有、推导无）；只带 key/kind/hint，JSON 可表达。
 export const ENTRY_KINDS = Object.freeze(["no-decl", "no-live", "unknown-live", "declared-vs-live", "drifted", "unknown-shape", "duty-unsupported"]);
 
 /** JSON 可表达性检查：可 → null；不可 → 一句问题描述（含路径）。 */

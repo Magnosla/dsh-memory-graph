@@ -57,6 +57,17 @@ async function testGraphStructure() {
       inText.includes(`「${a.key}」`) && inText.includes(`${a.id}→supports`),
       inText,
     );
+    // 2026-12-13（待办 §一·1）：入边反证必须在搜索结果里可见——查询只命中被反证的一侧时，
+    // 不能只显示「关联 0」而把反证藏在 memory_read 里。
+    const refSearch = await h.call("memory_search", { query: c.key, limit: 20 });
+    const cHit = (refSearch.results ?? []).find((r) => r.id === c.id);
+    check(
+      "入边反证：被 ACTIVE 来源 contradicts 的条目带 refutedBy",
+      cHit?.refutedBy === 1,
+      JSON.stringify({ found: cHit !== undefined, refutedBy: cHit?.refutedBy ?? null }),
+    );
+    const refText = h.render("memory_search", { query: c.key, limit: 20 }, refSearch);
+    check("入边反证：结果行显示「被反证1」", refText.includes("被反证1"), refText);
 
     // ② 批量扇出与逐条校验
     const e = await add("扇出终点己", "扇出测试的目标己");
@@ -117,7 +128,7 @@ async function testGraphStructure() {
     const cross = await h.call("memory_link", { from: a.id, targets: [proj.id], type: "supports", note: "甲的结论支持文学史项目的决定" });
     check("跨 scope 建边允许", cross.status === "linked");
 
-    // ③ 纤维活性：归档一端 → 边失效；还原 → 边复活
+    // ③ 边活性：归档一端 → 边失效；还原 → 边复活
     patchNode(root, b.id, { status: "archived" });
     const h2 = makeHarness(root, undefined, { maintenance: true });
     // h2 之后一律走 h2：两个实例各持一份内存图，混用会让后写的节点在另一个实例里"不存在"。
@@ -304,7 +315,7 @@ function testFormatFoldNewlines() {
     !expandedPath.includes("\n伪造") && expandedPath.includes("--related _to-->") && expandedPath.includes("伪造：id 换行"),
     expandedPath.slice(0, 400),
   );
-  // 2026-12-07：死纤维默认完全静默（提示它等于让归档/被取代失去意义）；要看必须显式 includeDead。
+  // 2026-12-07：失效边默认完全静默（提示它等于让归档/被取代失去意义）；要看必须显式 includeDead。
   const expandedWithDead = formatExpand({
     node: { id: testId("m_root"), key: "根" },
     depth: 1,
@@ -328,7 +339,7 @@ function testFormatFoldNewlines() {
     ],
   });
   check(
-    "formatExpand 有活邻居时静默不报死纤维",
+    "formatExpand 有活邻居时静默不报失效边",
     !expandedWithDead.includes("另有") && !expandedWithDead.includes("已归档"),
     expandedWithDead.slice(-200),
   );
@@ -340,7 +351,7 @@ function testFormatFoldNewlines() {
     nodes: [],
   });
   check(
-    "formatExpand 零结果也不报死纤维",
+    "formatExpand 零结果也不报失效边",
     !emptyWithDead.includes("另有") && !emptyWithDead.includes("已归档"),
     emptyWithDead,
   );
@@ -564,9 +575,82 @@ async function testLinkEndpointRejectsArea() {
   check("域层：被拒时没有推任何 op（换回旧代码会 linked）", result.status !== "linked", JSON.stringify(result.status));
 }
 
-export const covers = ["domains/relations.mjs", "lib/format.mjs", "lib/links.mjs", "tools/area.mjs"];
+export const covers = ["domains/relations.mjs", "domains/recall.mjs", "lib/format.mjs", "lib/links.mjs"];
+
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "建边成功",
+      "同一关系重复建立幂等",
+      "边与 note 落盘在 from 上",
+      "没被指的一侧没有入边",
+      "出边渲染带目标标题（不只给 id）",
+      "被连的一端能看到入边",
+      "入边渲染带来源标题（不只给 id）",
+      "一次扇出多条",
+      "批量里坏的 id 只跳过、不中断",
+      "批量重连已存在的边不重复记",
+      "自连被跳过",
+      "指向不存在的 id 被跳过",
+      "未知关系类型被拒",
+      "新建边缺 note 被拒",
+      "note 在 schema 里非必填（重连可省 note）",
+      "跨 scope 建边允许",
+      "memory_read 标出断开的出边",
+      "连到已归档的块被跳过",
+      "已归档的块能还原",
+      "被取代的不能还原",
+      "取代链不进 out（它不是知识关系）",
+      "取代链单独给出 supersedesTo",
+      "旧版本能读出「被谁取代」",
+      "关联计数不含取代链",
+      "入边反证：被 ACTIVE 来源 contradicts 的条目带 refutedBy",
+      "入边反证：结果行显示「被反证1」",
+      "连到被取代的块被跳过",
+      "formatNode 回退路径不显示 supersedes 边",
+      "缺 rel / uses 也能渲染",
+      "formatNode 折叠 key",
+      "formatNode 折叠 summary",
+      "formatNode 折叠边 note",
+      "formatExpand 折叠 key/summary/note",
+      "B12：formatNode 的出/入边 id 折叠换行",
+      "A10：formatExpand 的路径行也折叠换行（id/type/via）",
+      "formatExpand 有活邻居时静默不报失效边",
+      "formatExpand 零结果也不报失效边",
+      "unlink 成功文案折叠 from/to/type 的换行（不伪造第二行）",
+      "unlink 无操作文案折叠 from/to/type 的换行（不伪造第二行）",
+      "link 跳过行折叠 rejected.id/reason 的换行（不伪造候选行）",
+      "A6 已有边给新 note：覆盖并归更新说明（不混进已存在）",
+      "A6 覆盖后读回新说明",
+      "A6 渲染单列「更新说明」，与补上说明/已存在区分",
+      "A6 不传 note 幂等：说明不变",
+      "A6 已有边补空 note：归补上说明（不算已存在）",
+      "A6 补空 note 后读回新说明",
+      "空 note 被拒（不再当作没给）",
+      "note 含控制字符被拒（一行字段）",
+      "note 传非字符串被拒（不折成字面说明）",
+      "unlink 的空 to 被拒（不再静默 removed:false）",
+      "缺省边类型是最虚的一档（不把缺省关系说成证据）",
+      "域层：区定义不能作关系端点（共用 linkEndpointProblem）",
+      "域层：被拒时没有推任何 op（换回旧代码会 linked）",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
 
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   await runEach([
     ["testGraphStructure", testGraphStructure],
     ["testFormatFallback", testFormatFallback],

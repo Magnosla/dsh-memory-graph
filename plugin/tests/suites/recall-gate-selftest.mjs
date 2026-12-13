@@ -197,11 +197,77 @@ async function testReviewGate() {
   }
 }
 
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "召回门",
+    asserts: [
+      "未检索时 write 被拒",
+      "拒绝文案要求自己填 query",
+      "未检索时 edit / pwsh 也被拒",
+      "未检索时 ps 也被拒",
+      "未检索时记忆写工具与 diary_write 也被拒",
+      "未检索时维护工具（restore/set_area/retitle）也被拒",
+      "未检索时 read 放行（纯读不拦）",
+      "未检索时 glob / grep 放行",
+      "memory_cite 放行（记账动作）",
+      "检索本身不被门拦",
+      "检索之后 write 放行",
+    ],
+    run: async () => {
+      await prologue();
+      await testGateBlocksUntilSearch();
+    },
+  },
+  {
+    name: "回合门",
+    asserts: [
+      "没检索的回合不 steer（steer 停用中）",
+      "多回合也不 steer",
+    ],
+    run: async () => {
+      await prologue();
+      await testMissingSearchSteers();
+    },
+  },
+  {
+    name: "合规回合",
+    asserts: [
+      "状态行报召回与引用",
+      "检索过的回合不 steer",
+    ],
+    run: async () => {
+      await prologue();
+      await testCompliantTurnResetsAndDoesNotSteer();
+    },
+  },
+  {
+    name: "审阅门",
+    asserts: [
+      "有待回顾请求时 write 被拒",
+      "同一会话连点两次合并成一条（带次数）",
+      "启动子代理后 write 放行（启动即算完成）",
+      "请求文件在启动子代理后清空",
+      "坏文件时读成空请求",
+      "坏文件会被标记（门放行）",
+      "坏文件时门放行（不锁死）",
+      "坏文件被覆盖前留了副本",
+      "副本内容就是原文",
+      "过期请求读成空",
+      "过期请求不再挡写",
+      "请求文件走原子写（留 .bak）",
+    ],
+    run: async () => {
+      await prologue();
+      await testReviewGate();
+    },
+  },
+];
+
 export async function run() {
-  await runEach([
-    ["召回门", testGateBlocksUntilSearch],
-    ["回合门", testMissingSearchSteers],
-    ["合规回合", testCompliantTurnResetsAndDoesNotSteer],
-    ["审阅门", testReviewGate],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

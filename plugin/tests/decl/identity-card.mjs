@@ -2,7 +2,7 @@
 // 每个已注册工具参数一张卡，一卡一项。
 //
 // 双源：
-//   卡 = tests/decl/identity-card.lock.json（人写；JSON 可表达）。
+//   卡 = immunity/tables/locks/identity-card.lock.json（人写；JSON 可表达）。
 //   实况 = live()：用 **readdir 扫 tools/**（不硬编码文件/参数清单）解析每个 defineTool 的
 //           parameters 表，再用 lib/decl-scan.mjs 的 scanFieldGate / scanAssertShape 从实现里的闸
 //           推导实际接受形状（typeof / Array.isArray / Number.* / trim 判空 / enum /
@@ -28,7 +28,7 @@ export const name = "identity-card";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN = resolve(HERE, "..", "..");
-const LOCK_FILE = join(HERE, "identity-card.lock.json");
+const LOCK_FILE = join(PLUGIN, "immunity", "tables", "locks", "identity-card.lock.json");
 const TOOLS_DIR = join(PLUGIN, "tools");
 const DOMAINS_DIR = join(PLUGIN, "domains");
 

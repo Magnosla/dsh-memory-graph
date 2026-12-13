@@ -16,7 +16,7 @@
 import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join, posix } from "node:path";
 import { readText } from "./text-io.mjs";
-import { GATED_DIRS } from "./layers.mjs";
+import { GATED_DIRS } from "./tree.mjs";
 import { posixPath } from "./guard-path.mjs";
 import { sanitize } from "./policy-scan.mjs";
 import { entryFileNames } from "./paths.mjs";

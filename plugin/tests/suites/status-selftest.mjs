@@ -177,7 +177,53 @@ async function testPatchWarn() {
 
 export const covers = ["lib/status-text.mjs"];
 
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "空库健康：整行省略",
+      "有节点/区数也省略（正常不占位）",
+      "冒烟通过不出现",
+      "上次重载失败进健康行",
+      "冒烟失败才出现",
+      "冒烟失败只看 status，不靠文案",
+      "没跑冒烟就不出现这个词",
+      "图不存在：带节点数与告警",
+      "图其它读错误",
+      "A12：loadError 含换行时健康行仍是一行",
+      "悬空区与日记坏行；未分区不显示",
+      "日记读失败压过坏行",
+      "宿主未注入投影服务时报一句",
+      "未检索；有会话也不报未分区",
+      "有召回",
+      "有召回未引用：句尾提示 n-m",
+      "已申报：不再提示",
+      "续做仍报未检索（与召回门同口径）",
+      "异常 + 会话：两段都在",
+      "非空行都以句号结尾、不以标点开头",
+      "不出现「；。」",
+      "不出现连续标点「，。」",
+      "patch 来源一致不报",
+      "patch 缺一侧不报",
+      "patch 来源不一致要报",
+      "patch 来源写法不同（分隔符/盘符大小写）不算分叉",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
+
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   await runEach([
     ["testHealthyIsSilent", testHealthyIsSilent],
     ["testAnomaliesShowOneLine", testAnomaliesShowOneLine],

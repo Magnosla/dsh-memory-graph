@@ -226,6 +226,13 @@ async function testSearchBelowThreshold() {
       summary: "填充",
       body: `${"填充".repeat(900)}孤词${"填充".repeat(100)}`,
     }, exec);
+    // 2026-12-13：单条候选现在走「只有 1 条候选，无从比较」的逃逸分支（见 testEscapeHints），
+    // 不再落到这条话术；补一条无关候选，让「有 N 条候选但都低于 0.15」仍被钉住。
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "无关第二条",
+      summary: "完全无关",
+    }, exec);
     const result = await h.call("memory_search", { query: "孤词" }, exec);
     check(
       "低 rel 时返回 empty:true + 低于阈值 hint",
@@ -236,6 +243,78 @@ async function testSearchBelowThreshold() {
     check("空结果也算检索过（状态行召回 0 条）", stats.includes("本轮召回 0 条"), stats);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 2026-12-13（recall-escape）：空结果有三种「为什么空」，不能都落成「相关度都低于 0.15」——
+// ① 只有 1 条候选（无从比较，直接给出来）；② 候选里根本没有这些词（换说法/补 terms）；
+// ③ 词在、但可达上限 relMax 也够不到 0.15（门槛不可达，别让人以为是词不够具体）。
+async function testEscapeHints() {
+  const singleRoot = freshRoot("escape-single");
+  try {
+    const h = makeHarness(singleRoot);
+    const only = await h.call("memory_write", {
+      kind: "fact",
+      key: "长节点",
+      summary: "填充",
+      body: `${"填充".repeat(900)}孤词${"填充".repeat(100)}`,
+      provenance: "doc",
+    });
+    const single = await h.call("memory_search", { query: "孤词" });
+    check(
+      "只有 1 条候选：返回该条并说明无从比较",
+      single.empty === false &&
+        Array.isArray(single.results) &&
+        single.results.length === 1 &&
+        single.results[0]?.id === only.id &&
+        String(single.hint ?? "").includes("只有 1 条候选"),
+      JSON.stringify(single),
+    );
+  } finally {
+    rmSync(singleRoot, { recursive: true, force: true });
+  }
+
+  const noWordRoot = freshRoot("escape-no-word");
+  try {
+    const h = makeHarness(noWordRoot);
+    await h.call("memory_write", { kind: "fact", key: "单条", summary: "无关内容", provenance: "doc" });
+    const none = await h.call("memory_search", { query: "完全不相干的词" });
+    check(
+      "候选里没有查询词：空结果并说没有任何候选命中",
+      none.empty === true && String(none.hint ?? "").includes("没有任何候选命中"),
+      JSON.stringify(none),
+    );
+  } finally {
+    rmSync(noWordRoot, { recursive: true, force: true });
+  }
+
+  // total=2、df=2：所有候选都含查询词 → idf=ln(1+0.5/2.5)=ln(1.2)≈0.182，
+  // rawMax=idf*(K1+1)≈0.401，relMax≈0.401/3.401≈0.118 < 0.15——门槛不可达。
+  const cappedRoot = freshRoot("escape-capped");
+  try {
+    const h = makeHarness(cappedRoot);
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "不可达甲",
+      summary: "填充",
+      body: `${"填充".repeat(900)}孤词`,
+      provenance: "doc",
+    });
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "不可达乙",
+      summary: "填充",
+      body: `${"填充".repeat(900)}孤词`,
+      provenance: "doc",
+    });
+    const capped = await h.call("memory_search", { query: "孤词" });
+    check(
+      "可达上限低于 0.15：空结果并报可达上限",
+      capped.empty === true && String(capped.hint ?? "").includes("可达上限"),
+      JSON.stringify(capped),
+    );
+  } finally {
+    rmSync(cappedRoot, { recursive: true, force: true });
   }
 }
 
@@ -805,32 +884,294 @@ async function testNearDistinguishesMissingFromBroken() {
   check("EN-26：near 的 ENOENT 仍按空结果", Array.isArray(empty) && empty.length === 0, JSON.stringify(empty));
 }
 
-export const covers = ["domains/recall.mjs", "lib/text.mjs", "lib/scoring.mjs", "lib/model.mjs", "tools/search.mjs"];
+// 2026-12-13（exact-key 豁免的专用夹具）：两个候选都含查询词（df=total=2 → idf=ln1.2≈0.182），
+// 两条 rel 都 <0.15；查询串恰是 A 的标题 → 只能靠 exact key 豁免把 A 返回。
+// 没有豁免时 scored 为空 → 落进「可达上限 < 0.15」空结果分支（这条断言就是钉那个差别的）。
+async function testExactKeyBypassesThreshold() {
+  const root = freshRoot("exact-key-threshold");
+  try {
+    const h = makeHarness(root);
+    const a = await h.call("memory_write", {
+      kind: "fact",
+      key: "甲乙",
+      summary: "弱命中甲",
+      provenance: "doc",
+    });
+    await h.call("memory_write", {
+      kind: "fact",
+      key: "丙丁",
+      summary: "甲乙 的弱命中乙",
+      provenance: "doc",
+    });
+    const out = await h.call("memory_search", { query: "甲乙" });
+    const hint = String(out.hint ?? "");
+    check(
+      "精确 key 绕过 0.15：返回 A 且不是可达上限空结果",
+      out.empty === false &&
+        Array.isArray(out.results) &&
+        out.results.length === 1 &&
+        out.results[0]?.id === a.id &&
+        !hint.includes("可达上限"),
+      JSON.stringify(out),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export const covers = [
+  "domains/recall.mjs",
+  "lib/text.mjs",
+  "lib/scoring.mjs",
+  "lib/model.mjs",
+  "tools/search.mjs",
+  "lib/format.mjs",
+  "lib/limits.mjs",
+];
+
+// 2026-12-13（P3）：拆成验证块（blocks）。run() = prologue + 顺序块；一个片段一块，块只跑自己那组断言。
+// 本套件没有跨片段的共享前置：每个片段自建 freshRoot，块之间不依赖上一块的状态（--block 可单独跑）。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "R-unicode-folding",
+    asserts: [
+      "全角字母折成半角后进索引",
+      "假名进索引",
+      "ExtB 汉字进索引",
+      "零宽字符不制造第二个 key",
+      "零宽字符不切断二字组（C-1）",
+      "文档侧也剥零宽（C-1）",
+      "全角 key 与半角同槽",
+    ],
+    run: async () => {
+      await prologue();
+      await runEach([["testUnicodeFolding", testUnicodeFolding]]);
+    },
+  },
+  {
+    name: "R-document-side-folding",
+    asserts: ["文档侧折 NFKC：半角查询召回全角标题", "精确 key 也折 NFKC：全角查询命中同一条"],
+    run: async () => {
+      await prologue();
+      await runEach([["testDocumentSideFolding", testDocumentSideFolding]]);
+    },
+  },
+  {
+    name: "R-quota",
+    asserts: ["载入期 scope 被 trim", "载入期空白 scope 回退 global", "无配额：3 条同族全出", "limit 仍然截断"],
+    run: async () => {
+      await prologue();
+      await runEach([["testQuota", testQuota]]);
+    },
+  },
+  {
+    name: "R-weight",
+    asserts: ["同等相关下高权重排前（逆着时间戳偏差）"],
+    run: async () => {
+      await prologue();
+      await runEach([["testWeight", testWeight]]);
+    },
+  },
+  {
+    name: "R-length-bias",
+    asserts: ["短而准的排在长而散的前面"],
+    run: async () => {
+      await prologue();
+      await runEach([["testLengthBias", testLengthBias]]);
+    },
+  },
+  {
+    name: "R-tokenizer",
+    asserts: ["真正的命中在结果里", "只共享单字不应命中"],
+    run: async () => {
+      await prologue();
+      await runEach([["testTokenizer", testTokenizer]]);
+    },
+  },
+  {
+    name: "R-below-threshold",
+    asserts: ["低 rel 时返回 empty:true + 低于阈值 hint", "空结果也算检索过（状态行召回 0 条）"],
+    run: async () => {
+      await prologue();
+      await runEach([["testSearchBelowThreshold", testSearchBelowThreshold]]);
+    },
+  },
+  {
+    name: "R-escape-hint",
+    asserts: [
+      "只有 1 条候选：返回该条并说明无从比较",
+      "候选里没有查询词：空结果并说没有任何候选命中",
+      "可达上限低于 0.15：空结果并报可达上限",
+    ],
+    run: async () => {
+      await prologue();
+      await runEach([["testEscapeHints", testEscapeHints]]);
+    },
+  },
+  {
+    name: "R-exact-key-threshold",
+    asserts: ["精确 key 绕过 0.15：返回 A 且不是可达上限空结果"],
+    run: async () => {
+      await prologue();
+      await runEach([["testExactKeyBypassesThreshold", testExactKeyBypassesThreshold]]);
+    },
+  },
+  {
+    name: "R-word-boundary",
+    asserts: ["英文词边界：api 不命中 rapid", "英文词边界：id 不命中 rapid 内部", "英文整词仍然命中"],
+    run: async () => {
+      await prologue();
+      await runEach([["testWordBoundary", testWordBoundary]]);
+    },
+  },
+  {
+    name: "R-scope-hint",
+    asserts: ["scope 过滤后空结果：hint 说 scope", "空 scope 被拒（工具层不再折成省略）"],
+    run: async () => {
+      await prologue();
+      await runEach([["testScopeHint", testScopeHint]]);
+    },
+  },
+  {
+    name: "R-empty-query",
+    asserts: ["纯标点查询：空结果 + 专门 hint", "纯标点查询算一次检索（召回 0 条）"],
+    run: async () => {
+      await prologue();
+      await runEach([["testEmptyQuery", testEmptyQuery]]);
+    },
+  },
+  {
+    name: "R-empty-graph",
+    asserts: [
+      "空图检索前：状态行报未检索",
+      "空图检索前：门拦 memory_write",
+      "空图检索：空结果 + 空库 hint",
+      "空图检索算一次检索（召回 0 条）",
+      "空图检索后：门放行 memory_write",
+    ],
+    run: async () => {
+      await prologue();
+      await runEach([["testEmptyGraphCountsAsSearch", testEmptyGraphCountsAsSearch]]);
+    },
+  },
+  {
+    name: "R-area-visibility",
+    asserts: [
+      "默认检索看不到不可召回区的条目",
+      "默认检索会报告被挡住的条数",
+      "点名不可召回区后能查到",
+      "无关查询与点名区都不报被挡条数",
+      "点名区查不到时报告被挡命中",
+      "area:[\"*\"] 不限区",
+      "自建不可召回区默认不可见",
+      "被挡命中在结果额度外时不报",
+      "被挡命中在额度内时照报",
+      "混入不可召回区后默认整条不召回",
+      "显式点名任一所属区即可见（含不可召回区）",
+    ],
+    run: async () => {
+      await prologue();
+      await runEach([["testAreaVisibility", testAreaVisibility]]);
+    },
+  },
+  {
+    name: "R-limit-floor",
+    asserts: ["limit 小数被拒（与 expand/suggest 同口径）"],
+    run: async () => {
+      await prologue();
+      await runEach([["testLimitFloor", testLimitFloor]]);
+    },
+  },
+  {
+    name: "R-smoke-line",
+    asserts: ["空库冒烟：不出现", "冒烟通过：不出现"],
+    run: async () => {
+      await prologue();
+      await runEach([["testSmokeLine", testSmokeLine]]);
+    },
+  },
+  {
+    name: "R-smoke-special-only",
+    asserts: ["专项区首节点：冒烟不假失败"],
+    run: async () => {
+      await prologue();
+      await runEach([["testSmokeSpecialOnlyFirstNode", testSmokeSpecialOnlyFirstNode]]);
+    },
+  },
+  {
+    name: "R-exact-key-beats-penalty",
+    asserts: ["精确 key 命中置顶"],
+    run: async () => {
+      await prologue();
+      await runEach([["testExactKeyBeatsPenalty", testExactKeyBeatsPenalty]]);
+    },
+  },
+  {
+    name: "R-single-node-exact-key",
+    asserts: ["单条库的冒烟通过（状态行不出现冒烟）", "单条库按 key 查得到自己"],
+    run: async () => {
+      await prologue();
+      await runEach([["testSingleNodeExactKey", testSingleNodeExactKey]]);
+    },
+  },
+  {
+    name: "R-exact-key-not-borrowed",
+    asserts: ["精确 key 不借 normKey 的口径（api-v1 不是 api v1）", "精确 key 命中置顶（字面相等时）"],
+    run: async () => {
+      await prologue();
+      await runEach([["testExactKeyNotBorrowed", testExactKeyNotBorrowed]]);
+    },
+  },
+  {
+    name: "R-scope-limit",
+    asserts: ["检索端 scope 超长也报错（带上限与实收）"],
+    run: async () => {
+      await prologue();
+      await runEach([["testScopeLimit", testScopeLimit]]);
+    },
+  },
+  {
+    name: "R-field-fold-cache",
+    asserts: ["第二次检索不再重折正文（折叠缓存生效）"],
+    run: async () => {
+      await prologue();
+      await runEach([["testFieldFoldCache", testFieldFoldCache]]);
+    },
+  },
+  {
+    name: "R-area-flat",
+    asserts: [
+      "area 渲染折叠换行（不伪造结果行）",
+      "载入期丢弃含控制字符的 area id",
+      "空结果 hint（默认检索）折叠区名换行",
+      "空结果 hint（点名区）折叠区名换行",
+    ],
+    run: async () => {
+      await prologue();
+      await runEach([["testAreaFlat", testAreaFlat]]);
+    },
+  },
+  {
+    name: "R-near-missing-vs-broken",
+    asserts: ["EN-26：near 的读失败（EACCES）必须抛出，不伪装成空结果", "EN-26：near 的 ENOENT 仍按空结果"],
+    run: async () => {
+      await prologue();
+      await runEach([["testNearDistinguishesMissingFromBroken", testNearDistinguishesMissingFromBroken]]);
+    },
+  },
+  {
+    name: "R-archived-only-hint",
+    asserts: ["A4④：只有归档/被取代节点时，hint 不叫人先写新的"],
+    run: async () => {
+      await prologue();
+      await runEach([["testArchivedOnlyGraphHint", testArchivedOnlyGraphHint]]);
+    },
+  },
+];
 
 export async function run() {
-  await runEach([
-    ["testUnicodeFolding", testUnicodeFolding],
-    ["testDocumentSideFolding", testDocumentSideFolding],
-    ["testQuota", testQuota],
-    ["testWeight", testWeight],
-    ["testLengthBias", testLengthBias],
-    ["testTokenizer", testTokenizer],
-    ["testSearchBelowThreshold", testSearchBelowThreshold],
-    ["testWordBoundary", testWordBoundary],
-    ["testScopeHint", testScopeHint],
-    ["testEmptyQuery", testEmptyQuery],
-    ["testEmptyGraphCountsAsSearch", testEmptyGraphCountsAsSearch],
-    ["testAreaVisibility", testAreaVisibility],
-    ["testLimitFloor", testLimitFloor],
-    ["testSmokeLine", testSmokeLine],
-    ["testSmokeSpecialOnlyFirstNode", testSmokeSpecialOnlyFirstNode],
-    ["testExactKeyBeatsPenalty", testExactKeyBeatsPenalty],
-    ["testSingleNodeExactKey", testSingleNodeExactKey],
-    ["testExactKeyNotBorrowed", testExactKeyNotBorrowed],
-    ["testScopeLimit", testScopeLimit],
-    ["testFieldFoldCache", testFieldFoldCache],
-    ["testAreaFlat", testAreaFlat],
-    ["testNearDistinguishesMissingFromBroken", testNearDistinguishesMissingFromBroken],
-    ["testArchivedOnlyGraphHint", testArchivedOnlyGraphHint],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

@@ -32,7 +32,47 @@ function tmpDir() {
 
 export const covers = ["organs/grep-summary.mjs"];
 
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "解析总数",
+      "解析文件数",
+      "本地行号按文本计",
+      "小结果不摘要",
+      "解析宿主截断",
+      "摘要报全量与已返回部分，不把已见文件数当总数",
+      "截断时按文件表注明仅已返回部分",
+      "摘要说明本地不是全部",
+      "命中超阈值摘要",
+      "摘要含全文路径",
+      "摘要含本地行号说明",
+      "摘要保留前 20 条",
+      "全文完整落盘",
+      "按文件给范围",
+      "字符超阈值也摘要",
+      "按文件分组有上限",
+      "分组不超过 20 条",
+      "恰好 100 条仍不摘要",
+      "阈值是或的关系",
+      "保留前 20 条是常量",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
+
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   const dir = tmpDir();
   const summary = createGrepSummary({ dir, now: () => Date.parse("2026-12-01T12:00:00Z") });
   try {

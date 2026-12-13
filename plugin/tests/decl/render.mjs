@@ -1,11 +1,11 @@
-// 渲染通道接入点（报告模式，C23 真对拍）：声明面（render-table 的 visible/excluded 全量归类）↔
+// 渲染通道接入点（报告模式，C23 真对拍；2026-12-13 批6b 表搬到 lib/render-face.mjs 并合并分类）：声明面（RENDER_FILES 的 visible/excluded 全量归类）↔
 // 实况面（运行期目录 + 根 *.mjs/*.js 动态枚举）。三条对拍：unknown-file / no-live / 证据闭合。
 //
 // 报告模式：不拦截、不改行为；`node tests/decl-engine.mjs --only=render --out=tmp/decl-report` 产清单、恒 exit 0。
 // 不进 decl-points、不进 gate（渲染进 gate 的执法逻辑保持现状：只跑 compare 的证据条目）。
 //
 // 口径（C23）：
-//   声明面：immunity/tables/render-table.mjs 的 RENDER_VISIBLE / RENDER_EXCLUDED——每个运行期文件必须
+//   声明面：lib/render-face.mjs 的 RENDER_FILES（class: visible|excluded）——每个运行期文件必须
 //     显式归为 visible（会向模型输出文本，要证据闭合）或 excluded（写一句 why），二者其一。
 //   实况面：runtimeFiles() 动态枚举 RUNTIME_DIRS + 根 *.mjs/*.js，不再用手写列表当扫描面。
 //   对拍：unknown-file（实况有、声明没归类 → 红，新文件自动入面）/ no-live（visible 在实况里不存在 → 红）/
@@ -14,23 +14,21 @@
 //   字面量级 multi：该 splice 所属的字面量静态部分含转义 `\n` 或真换行 → multi（放行单行规则）；否则 single。
 //   证据（自动，不登记）：flat(...) / JSON.stringify(...) / 常量字面量 / 语法 number·boolean / 已登记字段。
 //
-// 依赖：node:fs/path/url、lib/layers.mjs 的 RUNTIME_DIRS、lib/policy-scan.mjs 的 sanitize、
-//      lib/decl-scan.mjs 的 collectSpans/symbolAt、immunity/tables/render-table.mjs（归类/字段/例外/词表）；
+// 依赖：node:fs/path/url、lib/tree.mjs 的 RUNTIME_DIRS、lib/policy-scan.mjs 的 sanitize、
+//      lib/decl-scan.mjs 的 collectSpans/symbolAt、lib/render-face.mjs（归类/字段/例外/词表）；
 //      不静态 import decl-engine（TLA 环）。
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RUNTIME_DIRS } from "../../lib/layers.mjs";
+import { RUNTIME_DIRS } from "../../lib/tree.mjs";
 import { clientName, entryName } from "../../lib/paths.mjs";
 import { sanitize } from "../../lib/policy-scan.mjs";
 import { collectSpans, symbolAt } from "../../lib/decl-scan.mjs";
 import {
-  RENDER_EVIDENCE,
-  RENDER_EXCLUDED,
   RENDER_FIELDS,
+  RENDER_FILES,
   RENDER_OUTLET_OVERRIDES,
-  RENDER_VISIBLE,
-} from "../../immunity/tables/render-table.mjs";
+} from "../../lib/render-face.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // plugin/tests/decl
 const PLUGIN = resolve(HERE, "..", ".."); // plugin 树
@@ -38,6 +36,8 @@ const PLUGIN = resolve(HERE, "..", ".."); // plugin 树
 export const name = "render";
 
 /** 证据词表（固定）：single 的 splice 命中即自动通过，不需要登记。 */
+export const RENDER_EVIDENCE = Object.freeze(["const", "flat", "JSON.stringify", "label", "number", "boolean", "field"]);
+
 export const EVIDENCE_WORDS = RENDER_EVIDENCE;
 
 /** 出口覆盖只允许这两种；未覆盖时按字面量判。 */
@@ -75,12 +75,63 @@ export function buildDecl(options = {}) {
     if (!OUTLET_KINDS.has(item.kind)) continue;
     overrides[item.outlet] = { kind: item.kind, why: String(item.why ?? "") };
   }
-  const visible = fileList(Array.isArray(options.visible) ? options.visible : RENDER_VISIBLE);
-  const excluded = fileList(Array.isArray(options.excluded) ? options.excluded : RENDER_EXCLUDED);
+  const visible = fileList(Array.isArray(options.visible) ? options.visible : RENDER_FILES.filter((item) => item.class === "visible"));
+  const excluded = fileList(Array.isArray(options.excluded) ? options.excluded : RENDER_FILES.filter((item) => item.class === "excluded"));
   return { fields, overrides, visible, excluded };
 }
 
 export const decl = buildDecl();
+
+/**
+ * 条目侧检查（2026-12-13 批6b，红）：
+ *   ① visible 文件存在（现有 surfaceProblems 的 no-live 保留；这里只判条目语义，不重复读面）；
+ *   ② 派生候选：标 excluded 的运行期文件，源码里出现渲染证据（DERIVED_EVIDENCE）→ 红（例外才写 why，暂人工）；
+ *   ③ RENDER_FIELDS：每个字段至少在某个 visible 文件里出现过（没用 → 死字段 → 红）。
+ * sources：file → 源码（调用方注入；placeholder <client>/<entry> 已解析后的文件名）。
+ */
+export const DERIVED_EVIDENCE = Object.freeze(["flat(", 'type:"text"', "statusText(", "badgeLabel("]);
+
+/** 人工例外（暂）：为什么这些 excluded 文件里出现证据词仍不归 visible。 */
+export const DERIVED_EVIDENCE_EXCEPTIONS = Object.freeze([
+  { file: "diary.mjs", why: "根 CLI：flat 只用于终端列表输出（console.log），不进模型可见面" },
+  { file: "index.js", why: "组合根有本地 statusText() 函数（不是 lib/status-text 的调用），只做宿主接线" },
+]);
+
+const DERIVED_PATTERNS = Object.freeze([
+  { word: "flat(", re: /(^|[^.\w])flat\(/m },
+  { word: 'type:"text"', re: /type\s*:\s*"text"/ },
+  { word: "statusText(", re: /(^|[^.\w])statusText\(/m },
+  { word: "badgeLabel(", re: /(^|[^.\w])badgeLabel\(/m },
+]);
+
+export function renderEntryProblems({ files = RENDER_FILES, fields = RENDER_FIELDS, sources = {} } = {}) {
+  const problems = [];
+  const resolve = (file) => FILE_TOKENS[file] ?? file;
+  const exempt = new Set(DERIVED_EVIDENCE_EXCEPTIONS.map((item) => item.file));
+  const visibleSources = [];
+  for (const item of Array.isArray(files) ? files : []) {
+    const raw = String(item?.file ?? "");
+    const file = resolve(raw);
+    if (file === "" || (item?.class !== "visible" && item?.class !== "excluded")) continue;
+    const source = sources[file];
+    if (typeof source !== "string") continue;
+    if (item.class === "visible") {
+      visibleSources.push(source);
+      continue;
+    }
+    if (exempt.has(file)) continue;
+    const code = sanitize(source);
+    const hit = DERIVED_PATTERNS.find((pattern) => pattern.re.test(code));
+    if (hit !== undefined) problems.push(`${file}：标 excluded 但源码里有渲染证据 ${hit.word}——归 visible 或写 why 登记例外`);
+  }
+  for (const entry of Array.isArray(fields) ? fields : []) {
+    const field = String(entry?.field ?? "");
+    if (field === "") continue;
+    const used = visibleSources.some((source) => new RegExp(`\\b${field}\\b`).test(source));
+    if (!used) problems.push(`RENDER_FIELDS 的 ${field} 没在任何 visible 文件里出现（死字段）`);
+  }
+  return problems;
+}
 
 // —— 纯词法小工具（不读文件、不读时钟） ——
 
@@ -394,7 +445,7 @@ export function surfaceProblems(declared, files) {
       key: `${file}::<unknown-file>`,
       kind: "unknown-file",
       live: { file },
-      hint: "实况运行期文件未归类：在 immunity/tables/render-table.mjs 显式登记 visible 或 excluded（为什么它不向模型输出文本）",
+      hint: "实况运行期文件未归类：在 lib/render-face.mjs 的 RENDER_FILES 显式登记 visible 或 excluded（为什么它不向模型输出文本）",
     });
   }
   for (const file of [...visible].sort()) {

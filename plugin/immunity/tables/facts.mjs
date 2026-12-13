@@ -5,7 +5,8 @@
 //   - no-live：本表有、live 无 → 登记了不存在的符号；
 //   - no-owner / why-copies-values：所有条目都查；
 //   - literal-copy / no-consumer：只查非 local（local 是文件内部自用列表，没有跨文件消费者）。
-// 声明面 DECLARED_SURFACE：immunity/tables 的声明数据（含 JSON），不进双射，只要求「表里登记 + 符号存在」。
+// 声明面 DECLARED_SURFACE：immunity/tables 的声明数据 + 运行期声明面（lib 的 *-face.mjs 等表）与 JSON 锁表，
+// 不进双射，只要求「表里登记 + 符号存在」；完备性（新表必须登记）由 tests/tables-scan.mjs 断言。
 // why 只说数量与用途，不枚举值（why-copies-values 自检管着）。
 export const FACTS = [
   {
@@ -30,12 +31,6 @@ export const FACTS = [
     id: "inject__index_js",
     kind: "local",
     owner: "index.js::inject",
-    why: "单文件内部使用（local）。",
-  },
-  {
-    id: "IGNORED_DATA__lib_affected_mjs",
-    kind: "local",
-    owner: "lib/affected.mjs::IGNORED_DATA",
     why: "单文件内部使用（local）。",
   },
   {
@@ -132,12 +127,6 @@ export const FACTS = [
     id: "RESERVED_NAMES__lib_import_graph_mjs",
     kind: "local",
     owner: "lib/import-graph.mjs::RESERVED_NAMES",
-    why: "单文件内部使用（local）。",
-  },
-  {
-    id: "LIB_WRITERS__lib_layers_mjs",
-    kind: "local",
-    owner: "lib/layers.mjs::LIB_WRITERS",
     why: "单文件内部使用（local）。",
   },
   {
@@ -291,12 +280,6 @@ export const FACTS = [
     why: "单文件内部使用（local）。",
   },
   {
-    id: "SUITE_NAMES",
-    kind: "白名单",
-    owner: "lib/suite-names.mjs::SUITE_NAMES",
-    why: "套件名单的唯一出处：文档 auto:suites 与 tests/suite-list.mjs 都从这里取，新增/删除套件只改这一处。",
-  },
-  {
     id: "DOC_FILES__lib_switch_check_mjs",
     kind: "local",
     owner: "lib/switch-check.mjs::DOC_FILES",
@@ -361,35 +344,6 @@ export const FACTS = [
     kind: "local",
     owner: "sync-docs.mjs::KNOWN_ARGS",
     why: "单文件内部使用（local）。",
-  },
-];
-
-// 声明面：immunity/tables 的声明数据（DECL_POINTS 等）与 JSON 锁表。不进双射，只查登记与符号存在。
-export const DECLARED_SURFACE = [
-  {
-    id: "DECL_POINTS",
-    owner: "immunity/tables/decl-points.mjs::DECL_POINTS",
-    why: "声明接入点名单：验证面数据，不是运行期值域；gate 与 decl-engine 按它跑。",
-  },
-  {
-    id: "SITES_LOCK",
-    owner: "tests/sites-lock.json::sites",
-    why: "站点锁的消费者名单：JSON 声明数据，由 sites 套件读文件对账。",
-  },
-  {
-    id: "RENDER_VISIBLE",
-    owner: "immunity/tables/render-table.mjs::RENDER_VISIBLE",
-    why: "渲染卡表：验证面声明数据，补登/核对用，不是运行期值域。",
-  },
-  {
-    id: "HOST_CONTRACTS",
-    owner: "immunity/tables/host-contracts.mjs::HOST_CONTRACTS",
-    why: "宿主接触面契约表：验证面声明数据，不是运行期值域。",
-  },
-  {
-    id: "HOLES",
-    owner: "immunity/tables/holes.mjs::HOLES",
-    why: "孔卡表：验证面声明数据（入口/职责），不是运行期值域。",
   },
 ];
 

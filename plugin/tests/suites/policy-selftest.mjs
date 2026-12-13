@@ -27,15 +27,22 @@ import { planReload } from "../../lib/reload.mjs";
 import { createReloadGuard } from "../../lib/reload-guard.mjs";
 import { treeHash } from "../../lib/change-set.mjs";
 import * as configPoint from "../decl/config.mjs";
-import * as holesPoint from "../decl/holes.mjs";
-import { DUTIES } from "../holes-scan.mjs";
+import * as boundaryPoints from "../decl/boundary-points.mjs";
+import { DUTIES, live as scanHoles } from "../boundary-points-scan.mjs";
 import { CALL_POLICY } from "../../immunity/tables/call-policy.mjs";
 import { checkCallPolicy } from "../call-policy-scan.mjs";
 import { FACTS, ZERO_CONSUMER_EXEMPT } from "../../immunity/tables/facts.mjs";
-import { CHAINS, CHAIN_FACTS } from "../../immunity/tables/chains.mjs";
-import { HOLES } from "../../immunity/tables/holes.mjs";
+import { OPS } from "../../immunity/tables/op-table.mjs";
+import { realProblems } from "../covers-evidence-wiring.mjs";
+import { coversEvidenceProblems, missingCovers } from "../covers-evidence-scan.mjs";
+import { suiteSources as coversSuiteSources } from "../covers-evidence-wiring.mjs";
+import { DECLARED_SURFACE } from "../../immunity/registry/declared-surface.mjs";
+import { CHAINS, CHAIN_FACTS } from "../../immunity/tables/fact-chains.mjs";
+import { HOLES } from "../../immunity/tables/boundary-points.mjs";
 import { scanFacts, summarizeProblems } from "../facts-scan.mjs";
-import { loadSources, buildSymbolIndex, buildFileEdges, buildCallPoints, scanChains, summarizeProblems as summarizeChainProblems } from "../chains-scan.mjs";
+import { buildCallPoints, buildFileEdges, buildSymbolIndex, chainReverseGaps, loadSources, scanChains, summarizeProblems as summarizeChainProblems } from "../fact-chains-scan.mjs";
+import { scanTables } from "../tables-scan.mjs";
+import { callChecker, EXEMPTION_REGISTRY } from "../exemption-face.mjs";
 import { loadComposerSources, scanDiEdges } from "../di-edges-scan.mjs";
 
 const { CONFIG_ENTRIES, REQUIRED_FIELDS } = configPoint;
@@ -45,7 +52,42 @@ const GRAPH = join(PLUGIN, "..", "data", "memory", "graph.json");
 // 守卫必填工作区根：本套件多为绝对路径用例，统一用真实工作区根。
 const WS = join(PLUGIN, "..", "..", "..");
 
-export const covers = ["lib/write-guard.mjs", "profile-backup.mjs", "lib/reload.mjs", "reload.mjs", "lib/params-check.mjs", "lib/switch-check.mjs", "lib/policy-scan.mjs", "lib/doc-policy.mjs", "lib/doc-refs.mjs", "lib/doc-guard.mjs", "lib/graph-check.mjs", "lib/node-tables.mjs", "lib/contracts.mjs", "lib/field-rules.mjs", "lib/node-fields.mjs", "immunity/tables/facts.mjs", "immunity/tables/chains.mjs", "immunity/tables/call-policy.mjs", "tests/facts-scan.mjs", "tests/chains-scan.mjs", "tests/call-policy-scan.mjs", "tests/di-edges-scan.mjs", "lib/stamp.mjs", "lib/paths.mjs", "lib/model.mjs"];
+export const covers = [
+  "lib/write-guard.mjs",
+  "profile-backup.mjs",
+  "lib/reload.mjs",
+  "reload.mjs",
+  "lib/params-check.mjs",
+  "lib/switch-check.mjs",
+  "lib/policy-scan.mjs",
+  "lib/doc-policy.mjs",
+  "lib/doc-refs.mjs",
+  "lib/doc-guard.mjs",
+  "lib/graph-check.mjs",
+  "lib/node-tables.mjs",
+  "lib/contracts.mjs",
+  "lib/field-rules.mjs",
+  "lib/node-fields.mjs",
+  "immunity/tables/facts.mjs",
+  "immunity/tables/fact-chains.mjs",
+  "immunity/tables/call-policy.mjs",
+  "tests/facts-scan.mjs",
+  "tests/fact-chains-scan.mjs",
+  "tests/call-policy-scan.mjs",
+  "tests/di-edges-scan.mjs",
+  "lib/stamp.mjs",
+  "lib/paths.mjs",
+  "lib/model.mjs",
+  "tests/tables-scan.mjs",
+  "immunity/tables/op-table.mjs",
+  "immunity/tables/locks/normalize-lock.json",
+  "lib/atomic.mjs",
+  "lib/change-set.mjs",
+  "lib/guard-path.mjs",
+  "lib/limits.mjs",
+  "lib/reload-guard.mjs",
+  "lib/text-io.mjs",
+];
 
 // 白名单：能拿到原子写原语的文件。新增一个就必须显式加进来——默认拒绝。
 const ATOMIC_WRITERS = new Set([
@@ -66,7 +108,8 @@ const ATOMIC_WRITERS = new Set([
   "organs/load-state.mjs",
   // 2026-12-07：重载失败标记走原子写，显式加进来。
   "organs/reload-monitor.mjs",
-  "lib/doc-sync.mjs",
+  // 2026-12-13（批4 ③）：lib/doc-sync.mjs 的写盘已搬进 sync-docs.mjs 多年，import 面里早已没有
+  // lib/atomic.mjs——条目腐烂（no-stale 抓到），删掉；它若再需要原子写，反向扫描会重新点名。
   "changelog.mjs",
   // 2026-12-11（PS-N3）：训练脚本的三份派生输出（seed JSONL / candidate / model）改走
   // replaceText（原子整份替换，backup:false）——半截 JSON 会被运行期消费方读坏。
@@ -83,7 +126,7 @@ const ATOMIC_WRITERS = new Set([
 ]);
 
 // 归一调用的授权面（2026-12-10 判据 1）：NFKC 折叠与 trim+toLowerCase 各写一遍＝两个身份口径。
-// 判据不是「有没有出现归一」，是「出现在哪个文件」——授权面在 tests/normalize-lock.json。
+// 判据不是「有没有出现归一」，是「出现在哪个文件」——授权面在 immunity/tables/locks/normalize-lock.json。
 // 谁想新增第二处，先改表并写清为什么不能调生产者的那一个；表外的出现一律红。
 const NORMALIZE_PATTERNS = [
   { id: "nfkc", re: /\.normalize\(\s*["']NFKC["']\s*\)/g },
@@ -103,6 +146,9 @@ function normalizationProblems(entries, lock) {
   }
   return problems;
 }
+
+// 原子写白名单的两向对账已抽到豁免面（tests/exemption-face.mjs::checkAtomicWriterEntries）：
+// 本文件只负责在实况上调用它并补合成红证，不再自己写第二份判据。
 
 function walk(dir, rel = "") {
   return readdirSync(rel === "" ? dir : join(dir, rel), { withFileTypes: true }).flatMap((entry) => {
@@ -413,6 +459,17 @@ async function block_P2b_call_policy() {
             rule.allowedCallers.length > 0,
         ),
     );
+    // 2026-12-13（双向缺口批 2）：白名单/提供方的 no-consumer 一侧——字符串匹配查不到死条目。
+    check(
+      "调用策略：allowedCallers 无死条目（no-consumer）",
+      report.deadCallers.length === 0,
+      report.deadCallers.map((gap) => `${gap.policy}:${gap.pattern}`).join("；") || "无",
+    );
+    check(
+      "调用策略：providers 符号都存在（no-consumer）",
+      report.missingProviders.length === 0,
+      report.missingProviders.map((gap) => `${gap.policy}:${gap.provider}`).join("；") || "无",
+    );
     // 必红①：拿掉合法 caller（真实树里有 lib/format.mjs 内部调用 flat 的边）→ no-decl。
     const tamperedRender = CALL_POLICY.map((rule) =>
       rule.id === "render-exit"
@@ -449,6 +506,30 @@ async function block_P2b_call_policy() {
       redAmbiguous.ambiguous.length > 0 &&
         redAmbiguous.ambiguous.every((gap) => gap.callee === "lib/format.mjs::flat"),
       JSON.stringify(redAmbiguous.ambiguous.slice(0, 3)),
+    );
+    // 必红④：白名单里塞一个不存在的 caller → no-consumer（旧实现只做字符串匹配，永远绿）。
+    const ghostCaller = CALL_POLICY.map((rule) =>
+      rule.id === "render-exit" ? { ...rule, allowedCallers: [...rule.allowedCallers, "ghost-caller.mjs"] } : rule,
+    );
+    const redDeadCaller = checkCallPolicy({ files: runtimeSources, policy: ghostCaller });
+    check(
+      "调用策略：不存在的 caller → no-consumer（canary）",
+      redDeadCaller.deadCallers.some((gap) => gap.policy === "render-exit" && gap.pattern === "ghost-caller.mjs"),
+      JSON.stringify(redDeadCaller.deadCallers.slice(0, 3)),
+    );
+    // 必红⑤：provider 改成不存在的符号 → no-consumer。
+    const ghostProvider = CALL_POLICY.map((rule) =>
+      rule.id === "config"
+        ? { ...rule, providers: [...rule.providers, "lib/switch-check.mjs::ghostSymbol"] }
+        : rule,
+    );
+    const redMissingProvider = checkCallPolicy({ files: runtimeSources, policy: ghostProvider });
+    check(
+      "调用策略：不存在的 provider → no-consumer（canary）",
+      redMissingProvider.missingProviders.some(
+        (gap) => gap.policy === "config" && gap.provider === "lib/switch-check.mjs::ghostSymbol",
+      ),
+      JSON.stringify(redMissingProvider.missingProviders.slice(0, 3)),
     );
   }
 
@@ -858,6 +939,40 @@ async function block_P5_atomic() {
   const unexpected = checkAtomicWriters(entries, ATOMIC_WRITERS);
   check("原子写的消费者都在白名单里", unexpected.length === 0, unexpected.join("；"));
 
+  // 2026-12-13（批4 ③，S17 形状）：白名单条目自身两向——目标文件在盘（no-live）、条目仍 import atomic
+  // （no-stale；条目腐烂不红的话，白名单会一直留着早就不写盘的文件）。判据在豁免面（共享校验器），
+  // 这里只调用 + 补合成红证。
+  {
+    const atomicExemption = EXEMPTION_REGISTRY.find((entry) => entry.id === "policy.ATOMIC_WRITERS");
+    const listed = [...ATOMIC_WRITERS];
+    const listedSources = listed
+      .filter((rel) => existsSync(join(PLUGIN, rel)))
+      .map((rel) => ({ rel, src: sanitize(readText(join(PLUGIN, rel))) }));
+    const listProblems = callChecker(atomicExemption, { entries: listed, sources: listedSources, exists: (rel) => existsSync(join(PLUGIN, rel)) });
+    check(
+      "原子写白名单：条目文件存在、仍 import atomic（no-live/no-stale）",
+      listProblems.length === 0,
+      `${listProblems.join("；")}。这属于「白名单条目腐烂」：文件改名/删除 → 改 ATOMIC_WRITERS；不再 import lib/atomic.mjs → 删条目。下一步查该文件的 import 面。`,
+    );
+    // 合成红证（各一条）：目标不存在 / 不再 import，必须被同一个 checker 点出来。
+    const canaryGone = callChecker(atomicExemption, { entries: ["lib/synthetic-gone-writer.mjs"], sources: [], exists: () => false });
+    check(
+      "原子写白名单 canary：目标不存在会被点出来",
+      canaryGone.some((line) => line.includes("目标不存在")),
+      JSON.stringify(canaryGone),
+    );
+    const canaryUnused = callChecker(atomicExemption, {
+      entries: ["lib/synthetic-no-atomic.mjs"],
+      sources: [{ rel: "lib/synthetic-no-atomic.mjs", src: "export const x = 1;\n" }],
+      exists: () => true,
+    });
+    check(
+      "原子写白名单 canary：不再 import atomic 会被点出来",
+      canaryUnused.some((line) => line.includes("已不再 import")),
+      JSON.stringify(canaryUnused),
+    );
+  }
+
   // 5a. 2026-12-10（PS-7）：同一语义只许一份实现——「派生文件整份替换」的唯一实现是 replaceText。
   // 在调用点拼 `writeTextAtomicChecked(..., fileSha(path))` 等于拿同刻的 sha 和自己比（恒过），
   // 不是代际校验；出现一处就是第二份实现。本次已合并 tables/immunity/reload-monitor/migrate/migrate-areas。
@@ -940,9 +1055,9 @@ async function block_P5_atomic() {
   }
 
   // 5b. 归一调用的授权面（2026-12-10 判据 1）：同一个名字只许有一处归一实现。
-  // 授权面在 tests/normalize-lock.json；命中表外文件 = 第二个身份口径，不登记就红。
+  // 授权面在 immunity/tables/locks/normalize-lock.json；命中表外文件 = 第二个身份口径，不登记就红。
   {
-    const lockPath = join(PLUGIN, "tests", "normalize-lock.json");
+    const lockPath = join(PLUGIN, "immunity", "tables", "locks", "normalize-lock.json");
     let lock = null;
     let lockError = "";
     try {
@@ -950,7 +1065,7 @@ async function block_P5_atomic() {
     } catch (error) {
       lockError = `归一登记表读不出来（${String(error?.message ?? error).slice(0, 120)}）`;
     }
-    const problems = lockError === "" ? normalizationProblems(entries, lock) : [];
+    const problems = lockError === "" ? normalizationProblems(entries.filter(({ rel }) => /\.(mjs|js)$/.test(rel)), lock) : [];
     const pending = Array.isArray(lock?.pendingReview) ? lock.pendingReview : [];
     const badPending = pending.filter(
       (item) =>
@@ -970,7 +1085,7 @@ async function block_P5_atomic() {
         `${badPending
           .map((item) => `pendingReview 缺 file/pattern/why：${JSON.stringify(item)}`)
           .concat(outside)
-          .join("；")}。新增归一实现：改调用方去用生产者的那一个；不认可就在 tests/normalize-lock.json 里说明为什么必须有第二处。`,
+          .join("；")}。新增归一实现：改调用方去用生产者的那一个；不认可就在 immunity/tables/locks/normalize-lock.json 里说明为什么必须有第二处。`,
     );
     // 待判项修好后必须删记录：否则这条会永久留下，把下一处真新增也一起盖住。
     const resolved = pending.filter((item) => !problems.some((problem) => matches(item, problem)));
@@ -979,6 +1094,29 @@ async function block_P5_atomic() {
       resolved.length === 0,
       `${resolved.map((item) => `${item?.file} [${item?.pattern}]`).join("；")} 在活树里已经找不到：删掉 pendingReview 里对应记录（或把它改回该有的登记）。`,
     );
+    // 2026-12-13 收尾：登记表自身也会腐烂——条目指向不存在的文件/patterns id、decision/why 空都要红。
+    const lockShape = (candidate) => {
+      const problems = [];
+      const knownPatterns = new Set(Object.keys(candidate?.patterns ?? {}));
+      const files = new Set(entries.filter(({ rel }) => /\.(mjs|js)$/.test(rel)).map(({ rel }) => rel));
+      for (const [file, item] of Object.entries(candidate?.sites ?? {})) {
+        if (!files.has(file)) problems.push(`${file}：登记了但活树里不存在（stale）`);
+        if (typeof item?.decision !== "string" || item.decision.trim() === "") problems.push(`${file}：decision 为空`);
+        if (typeof item?.why !== "string" || item.why.trim() === "") problems.push(`${file}：why 为空`);
+        if (!Array.isArray(item?.patterns) || item.patterns.length === 0) problems.push(`${file}：patterns 为空`);
+        else for (const id of item.patterns) if (!knownPatterns.has(id)) problems.push(`${file}：patterns id 不存在（${id}）`);
+      }
+      return problems;
+    };
+    const lockShapeProblems = lockError === "" ? lockShape(lock) : [];
+    check(
+      "归一：登记的条目都指向存在的文件、patterns id 存在、decision/why 非空",
+      lockError === "" && lockShapeProblems.length === 0,
+      lockError || lockShapeProblems.slice(0, 5).join("；"),
+    );
+    const ghostLock = { ...lock, sites: { ...(lock?.sites ?? {}), "lib/ghost-derive.mjs": { patterns: ["nfkc"], decision: "自检", why: "自检" } } };
+    check("归一：登记表 stale 条目会红（自检）", lockShape(ghostLock).some((line) => line.includes("ghost-derive.mjs")), JSON.stringify(lockShape(ghostLock)));
+
     // 安全剧场：只靠「当前树零命中」挡不住规则本身坏掉——喂一个表外的假源码必须红。
     const synthetic = normalizationProblems(
       [{ rel: "lib/synthetic-normalize.mjs", src: 'export const k = String(raw).normalize("NFKC");\n' }],
@@ -1203,7 +1341,7 @@ async function block_P7c_doc_identity() {
   const nested = checkRefs([
     { rel: "评审与设计.md", text: "## 一、约束条件\n" },
     { rel: "子目录/评审与设计.md", text: "## 99、嵌套同名\n" },
-    { rel: "手册.md", text: "见 评审与设计.md §" + "99。\n见 评审与设计.md §一。\n" },
+    { rel: "手册.md", text: "见 评审与设计.md §" + "99。\n见 评审与设计.md §1。\n" },
   ]);
   check(
     "嵌套同名不顶替真文档（节号两个方向）",
@@ -1313,7 +1451,7 @@ async function block_P7c_doc_identity() {
 async function block_P8_review() {
   // 8. 评审的结构规则：日期只在 §零、无勾选、无「开放」标题。
   const dated = checkDocs([{ rel: "评审与设计.md", text: "## 零、x\n2026-11-11\n\n## 一、y\n2026-11-21\n" }]);
-  check("评审 §零 之外没有日期", dated.errors.some((p) => p.includes("日期")), dated.errors.join("；"));
+  check("评审 §0 之外没有日期", dated.errors.some((p) => p.includes("日期")), dated.errors.join("；"));
   // E-10（2026-12-05）：缺「## 一、」锚点不能整条日期检查静默失效。
   const noAnchor = checkDocs([{ rel: "评审与设计.md", text: "没有锚点的正文\n" }]);
   check("评审缺 §一 锚点时报错（E-10）", noAnchor.errors.some((p) => p.includes("锚点")), JSON.stringify(noAnchor));
@@ -1410,8 +1548,8 @@ async function block_P8_review() {
 }
 
 async function block_P9_holes() {
-  // 12. 孔卡（#5·执法阶梯第 2 级，2026-12-12）：C22 §7 的「关键判据进 policy」。
-  // 与 tests/decl/holes.mjs 的 checks 同源对拍；这里额外钉「表自身在词表内」——decl 套件的 H7
+  // 12. 职责声明（#5·执法阶梯第 2 级，2026-12-12）：C22 §7 的「关键判据进 policy」。
+  // 与 tests/decl/boundary-points.mjs 的 checks 同源对拍；这里额外钉「表自身在词表内」——decl 套件的 H7
   // 只在跑 --only=decl 时生效，policy 是每轮都在的门，关键判据要在这层也响。
   {
     // compare 自带声明表形状校验（非法 duty / 空 family 会抛）——这里接住，让两条断言各自红，
@@ -1419,36 +1557,28 @@ async function block_P9_holes() {
     let entries = [];
     let compareError = "";
     try {
-      entries = holesPoint.compare(holesPoint.decl, holesPoint.live({ plugin: PLUGIN }));
+      entries = boundaryPoints.compare(boundaryPoints.decl, boundaryPoints.live({ plugin: PLUGIN }));
     } catch (error) {
       compareError = String(error?.message ?? error);
     }
     const first = entries.slice(0, 3).map((entry) => `${entry.kind} ${entry.key}`).join("；");
     check(
-      "孔卡：真实树 no-decl/no-live/unknown-live/duty-unsupported/unknown-shape 全为 0",
+      "职责声明：真实树 no-decl/no-live/unknown-live/duty-unsupported/unknown-shape 全为 0",
       compareError === "" && entries.length === 0,
       compareError !== "" ? `声明表形状坏了，compare 抛错：${compareError}` : entries.length === 0 ? "" : `${entries.length} 条：${first}`,
     );
 
-    // 反向半边单独一条：声明有、推导无（duty-unsupported）。豁免钉死在 ≤2 且必须具名写理由。
+    // 2026-12-13（批4b）：DUTY_UNSUPPORTED_EXEMPT 已删（0 条、没豁免任何东西）。反向半边只剩"必须为空"一条。
     const unsupported = entries.filter((entry) => entry.kind === "duty-unsupported");
-    const exemptProblems = [];
-    const dutyExempt = holesPoint.DUTY_UNSUPPORTED_EXEMPT ?? [];
-    if (dutyExempt.length > 2) exemptProblems.push(`duty-unsupported 豁免 ${dutyExempt.length} 条 > 2`);
-    for (const exempt of dutyExempt) {
-      if (typeof exempt?.id !== "string" || typeof exempt?.duty !== "string" || typeof exempt?.why !== "string" || exempt.why.trim() === "") {
-        exemptProblems.push(`${exempt?.id ?? "?"}: 豁免缺 id/duty/why`);
-      }
-    }
     check(
-      "孔卡：真实树 duty-unsupported 为空（豁免 ≤2 条，具名且写理由）",
-      compareError === "" && unsupported.length === 0 && exemptProblems.length === 0,
+      "职责声明：真实树 duty-unsupported 为空",
+      compareError === "" && unsupported.length === 0,
       compareError !== ""
         ? `声明表形状坏了，compare 抛错：${compareError}`
-        : [...unsupported.map((entry) => `${entry.key} → ${entry.decl.duties.filter((duty) => !entry.live.duties.includes(duty)).join(",")}`), ...exemptProblems].slice(0, 3).join("；"),
+        : unsupported.slice(0, 3).map((entry) => `${entry.key} → ${entry.decl.duties.filter((duty) => !entry.live.duties.includes(duty)).join(",")}`).join("；"),
     );
 
-    const declared = Object.values(holesPoint.decl.entries);
+    const declared = Object.values(boundaryPoints.decl.entries);
     const dutySet = new Set(DUTIES);
     const problems = [];
     for (const entry of declared) {
@@ -1458,8 +1588,8 @@ async function block_P9_holes() {
         continue;
       }
       if (entry.duties.length === 0) {
-        // cli-params 允许空 duties（纯编排/只打印），但 why 要写明判据；其它孔仍必须非空。
-        if (!String(entry?.id ?? "").endsWith("#cli-params")) problems.push(`${entry?.id}: 非 cli-params 孔的 duties 不能为空`);
+        // cli-params 允许空 duties（纯编排/只打印），但 why 要写明判据；其它边界点仍必须非空。
+        if (!String(entry?.id ?? "").endsWith("#cli-params")) problems.push(`${entry?.id}: 非 cli-params 边界点的 duties 不能为空`);
         else if (typeof entry?.why !== "string" || !entry.why.includes("纯编排") || !entry.why.includes("不碰能力")) {
           problems.push(`${entry?.id}: cli-params 空 duties 时 why 必须写明「纯编排/只打印，不碰能力」`);
         }
@@ -1469,7 +1599,7 @@ async function block_P9_holes() {
       if (bad.length > 0) problems.push(`${entry.id}: 词表外 duty ${bad.join(",")}`);
     }
     check(
-      "孔卡：每条 HOLES 的 duties ⊆ 词表 且 family 非空",
+      "职责声明：每条 HOLES 的 duties ⊆ 词表 且 family 非空",
       problems.length === 0,
       problems.length === 0 ? "" : `${problems.length} 条：${problems.slice(0, 3).join("；")}`,
     );
@@ -1495,7 +1625,7 @@ async function block_P10_facts() {
     check(
       "账面：live 都有主人（no-decl 为空）",
       scanError === "" && ledger.noDecl.length === 0,
-      scanError !== "" ? `扫描器抛错：${scanError}` : ledger.noDecl.slice(0, 3).map(describeDecl).join("；"),
+      scanError !== "" ? `扫描器抛错：${scanError}` : `${ledger.noDecl.slice(0, 3).map(describeDecl).join("；")}。新字符串集合须登记 FACTS（local 也算）；同值若在别处手抄或写成比较链，是第二实现，收进单一来源或删掉`,
     );
 
     // ② no-live：FACTS 有、运行期层无 → 登记了不存在的符号。
@@ -1560,11 +1690,171 @@ async function block_P10_facts() {
     }
   }
 
+  // 14. 元表：新声明表必须登记（2026-12-13 批 3）。
+  // 实况面自动枚举：immunity/tables/*.mjs 的导出表 + lib 的声明面（*-face.mjs、layers/suite-names/shell-tools）。
+  // 账本自身（FACTS/DECLARED_SURFACE）不登记自己，例外写在 tests/tables-scan.mjs 的 LEDGER_META。
+  {
+    const tableDir = join(PLUGIN, "immunity", "tables");
+    const walkTable = (rel = "") =>
+      readdirSync(rel === "" ? tableDir : join(tableDir, rel), { withFileTypes: true }).flatMap((entry) => {
+        const next = rel === "" ? entry.name : `${rel}/${entry.name}`;
+        return entry.isDirectory() ? walkTable(next) : [next];
+      });
+    const tableFiles = walkTable().sort();
+    const tableSources = tableFiles
+      .filter((rel) => rel.endsWith(".mjs"))
+      .map((rel) => ({ file: `immunity/tables/${rel}`, source: readText(join(tableDir, rel)) }));
+    const jsonSources = {};
+    for (const rel of tableFiles.filter((name) => name.endsWith(".json"))) {
+      jsonSources[`immunity/tables/${rel}`] = JSON.parse(readText(join(tableDir, rel)));
+    }
+    // tests/ 旧位置残留：表集中到 immunity/tables/、豁免到 immunity/exemptions/；残留由扫描器判红。
+    const legacySources = readdirSync(join(PLUGIN, "tests"))
+      .filter((name) => name.endsWith(".lock.json") || name === "spawn-read.json" || name === "untested.json")
+      .sort()
+      .map((name) => ({ file: `tests/${name}` }));
+    const libSources = [
+      ...loadSources(PLUGIN).filter((item) => item.file.startsWith("lib/")),
+      { file: "immunity/layer-rules.mjs", source: readText(join(PLUGIN, "immunity", "layer-rules.mjs")) },
+      { file: "tests/suite-names.mjs", source: readText(join(PLUGIN, "tests", "suite-names.mjs")) },
+    ];
+    // 2026-12-13（批4）：tests/ 侧的声明表也进实况面（命名约定 *-face.mjs）——
+    // 豁免面 EXEMPTION_REGISTRY 自己也是表，不许"因为放在 tests/ 就不被表扫描看见"。
+    const testsDir = join(PLUGIN, "tests");
+    const testFaceSources = readdirSync(testsDir)
+      .filter((name) => name.endsWith("-face.mjs"))
+      .sort()
+      .map((name) => ({ file: `tests/${name}`, source: readText(join(testsDir, name)) }));
+    const tablesReport = scanTables({
+      declared: DECLARED_SURFACE,
+      tableSources,
+      libSources,
+      testFaceSources,
+      jsonSources,
+      legacySources,
+    });
+    const shortTable = (list) => (list.length === 0 ? "" : `${list.slice(0, 5).join("；")}${list.length > 5 ? `；…共 ${list.length} 条` : ""}`);
+    check("元表：新表都在 DECLARED_SURFACE（no-decl 为空）", tablesReport.noDecl.length === 0, shortTable(tablesReport.noDecl));
+    check("元表：登记都指向存在的模块与导出（no-live/no-owner 为空）", tablesReport.noLive.length === 0 && tablesReport.noOwner.length === 0, shortTable([...tablesReport.noLive, ...tablesReport.noOwner]));
+    check("元表：登记表形状（id/owner/why 非空、不重复）", tablesReport.shape.length === 0, shortTable(tablesReport.shape));
+    const silentFields = OPS.flatMap((op) =>
+      Object.entries(op.fields ?? {})
+        .filter(([, field]) => (!Array.isArray(field?.checks) || field.checks.length === 0) && !(typeof field?.reportOnly === "string" && field.reportOnly.trim() !== ""))
+        .map(([name]) => `${op.t}.${name}`),
+    );
+    check("op 白名单：空 checks 必须配 reportOnly（不静默空）", silentFields.length === 0, silentFields.join("；"));
+
+    // 红例①：合成一张未登记的新表 → no-decl（不必真有文件）。
+    const newTable = [{ file: "immunity/tables/new-table.mjs", source: "export const NEW_TABLE = [\n];\n" }];
+    const undeclared = scanTables({ declared: [], tableSources: newTable, libSources: [], jsonSources: {} });
+    check("元表：合成新表未登记 → no-decl（自检）", undeclared.noDecl.some((line) => line.includes("NEW_TABLE")), undeclared.noDecl.join("；"));
+    // 红例②：合成悬空登记 → 文件不在 = no-live；文件在、符号不在 = no-owner。
+    const fakeDecl = (owner) => ({ id: "X", owner, why: "自检合成" });
+    const dangling = scanTables({
+      declared: [fakeDecl("lib/missing.mjs::TABLE"), fakeDecl("lib/layers.mjs::NOPE")],
+      tableSources: [],
+      libSources: [
+        { file: "lib/layers.mjs", source: "export const LAYERS = [\n];\n" },
+        { file: "lib/suite-names.mjs", source: "export const SUITE_NAMES = [\n];\n" },
+        { file: "lib/shell-tools.mjs", source: 'const SHELL_TOOLS = ["x"];\n' },
+      ],
+      jsonSources: {},
+    });
+    check("元表：合成悬空登记 → no-live / no-owner（自检）", dangling.noLive.length === 1 && dangling.noOwner.length === 1, [...dangling.noLive, ...dangling.noOwner].join("；"));
+    // 红例③：JSON 表未登记 → no-decl；tests/ 旧位置残留 → no-decl（文案指向 immunity/tables）。
+    const undeclaredJson = scanTables({ declared: [], jsonSources: { "immunity/tables/locks/new.json": {} } });
+    check("元表：合成 JSON 表未登记 → no-decl（自检）", undeclaredJson.noDecl.some((line) => line.includes("new.json")), undeclaredJson.noDecl.join("；"));
+    const l2 = scanTables({ declared: DECLARED_SURFACE, tableSources: [{ file: "immunity/registry/face-registry.mjs", source: "export const FACE_REGISTRY = [\n];\n" }], libSources: [], jsonSources: {}, legacySources: [] });
+    check("元表：L2 登记目录不得进实况面（自检）", l2.noDecl.some((line) => line.includes("immunity/registry")), l2.noDecl.join("；"));
+    const legacy = scanTables({ declared: [], legacySources: [{ file: "tests/old.lock.json" }] });
+    check(
+      "元表：tests/ 残留旧表 → no-decl（自检）",
+      legacy.noDecl.some((line) => line.includes("old.lock.json") && line.includes("immunity/tables")),
+      legacy.noDecl.join("；"),
+    );
+    // 批8：covers 证据索引（报告 + 红证；硬红口径待裁定，见 tmp/12.13/reports/covers-evidence.md）。
+    const coversGaps = realProblems(PLUGIN);
+    const reverseGaps = (() => {
+      const runtime = [];
+      const walk = (rel) => {
+        for (const entry of readdirSync(join(PLUGIN, rel), { withFileTypes: true })) {
+          const next = `${rel}/${entry.name}`;
+          if (entry.isDirectory()) walk(next);
+          else if (entry.name.endsWith(".mjs")) runtime.push({ file: next, source: readText(join(PLUGIN, next)) });
+        }
+      };
+      for (const dir of ["lib", "domains", "organs", "tools", "wire"]) walk(dir);
+      return missingCovers({ suites: coversSuiteSources(PLUGIN), sources: runtime });
+    })();
+    check("covers 反向：直接证据的文件都在 covers（under-claim 为空）", reverseGaps.length === 0, reverseGaps.slice(0, 5).map((item) => `${item.suite}→${item.file}（${item.kind}）`).join("；"));
+    const reverseCanary = missingCovers({ suites: [{ name: "x", covers: [], source: "import { a } from \"../../lib/forward.mjs\";" }], sources: [{ file: "lib/forward.mjs", source: "export const a = 1;" }] });
+    check("covers 反向：删 covers 但保留 import → 红（自检）", reverseCanary.length === 1 && reverseCanary[0].kind === "import", JSON.stringify(reverseCanary));
+    check("covers 证据索引：真实树缺直接证据（报告，待裁定）", true, `缺直接证据 ${coversGaps.length} 条`);
+    const fakeCovers = coversEvidenceProblems({ suites: [{ name: "x", covers: ["lib/nope.mjs"], source: 'import { check } from "../harness.mjs";' }] });
+    check("covers 证据索引：假 covers 无证据 → 红（自检）", fakeCovers.length === 1, JSON.stringify(fakeCovers));
+    const okCovers = coversEvidenceProblems({ suites: [{ name: "x", covers: ["lib/a.mjs"], source: 'import { a } from "../../lib/a.mjs";' }] });
+    check("covers 证据索引：直接 import → 放行（自检）", okCovers.length === 0, JSON.stringify(okCovers));
+  }
+
+  // 15. 事实链窄版反向（2026-12-13 批 3，用户裁定 A）：值域 7 + op 9，零豁免。
+  // 实况：FACTS 的 kind=值域（EMPTY_CARD_VALUES 是验证面词表，按 7 条口径排除，例外有腐烂检查）+
+  //      boundary-points 扫描器推导的 #op-branch 洞。声明：CHAINS.factId / CHAIN_FACTS。
+  // 不做：词表 2 / 白名单 7 / local；字段事实（factId=null 的消费由 scanChains 的 unknown-fact 管）。
+  {
+    const scannedHoles = scanHoles({ plugin: PLUGIN }).holes;
+    const reverse = chainReverseGaps({
+      chains: CHAINS,
+      chainFacts: CHAIN_FACTS,
+      facts: FACTS,
+      holes: scannedHoles,
+      valueFactExclusions: ["EMPTY_CARD_VALUES"],
+    });
+    const shortChain = (list) => (list.length === 0 ? "" : list.slice(0, 5).join("；"));
+    check("事实链反向：值域/op 都有链与 CHAIN_FACTS（no-decl 为空）", reverse.noDecl.length === 0, shortChain(reverse.noDecl));
+    check("事实链反向：链与 CHAIN_FACTS 都指向存在的事实（no-consumer 为空）", reverse.noConsumer.length === 0, shortChain(reverse.noConsumer));
+    check("事实链反向：例外表不腐（EMPTY_CARD_VALUES 仍是值域且仍无链）", reverse.staleExclusions.length === 0, shortChain(reverse.staleExclusions));
+
+    const redNoDecl = chainReverseGaps({
+      chains: [],
+      chainFacts: [],
+      facts: [{ id: "NEW_VALUE", kind: "值域" }],
+      holes: [{ id: "organs/ledger.mjs::applyOperation/ghost#op-branch" }],
+    });
+    check(
+      "事实链反向：合成值域/op 无链 → no-decl（自检）",
+      redNoDecl.noDecl.some((line) => line.includes("NEW_VALUE")) && redNoDecl.noDecl.some((line) => line.includes("op.ghost")),
+      redNoDecl.noDecl.join("；"),
+    );
+
+    const redNoConsumer = chainReverseGaps({
+      chains: [{ id: "x", factId: "NOPE" }],
+      chainFacts: [{ id: "op.ghost" }, { id: "no.such.chain" }],
+      facts: [],
+      holes: [],
+    });
+    check(
+      "事实链反向：合成链/CHAIN_FACTS 指向不存在 → no-consumer（自检）",
+      redNoConsumer.noConsumer.some((line) => line.includes("NOPE")) &&
+        redNoConsumer.noConsumer.some((line) => line.includes("op.ghost")) &&
+        redNoConsumer.noConsumer.some((line) => line.includes("no.such.chain")),
+      redNoConsumer.noConsumer.join("；"),
+    );
+
+    const stale = chainReverseGaps({
+      chains: [{ id: "e", factId: "E" }],
+      chainFacts: [],
+      facts: [{ id: "E", kind: "值域" }],
+      holes: [],
+      valueFactExclusions: ["E"],
+    });
+    check("事实链反向：例外已有链 → 例外表腐烂（自检）", stale.staleExclusions.length === 1, stale.staleExclusions.join("；"));
+  }
+
 }
 
 async function block_P11_chains() {
-  // 14. 孔链（P3 报告模式，2026-12-12）：三张种子链的五类问题 + owner 结构。
-  // 纯函数在 tests/chains-scan.mjs；这里只负责装配实况（符号索引 + 文件边）与断言。
+  // 14. 事实链（P3 报告模式，2026-12-12）：三张种子链的五类问题 + owner 结构。
+  // 纯函数在 tests/fact-chains-scan.mjs；这里只负责装配实况（符号索引 + 文件边）与断言。
   {
     let problems = [];
     let scanError = "";
@@ -1581,7 +1871,7 @@ async function block_P11_chains() {
       scanError = String(error?.message ?? error);
     }
     check(
-      "孔链：所有链五类问题为空（no-owner/broken-link/multi-owner/no-such-point/unknown-fact）",
+      "事实链：所有链五类问题为空（no-owner/broken-link/multi-owner/no-such-point/unknown-fact）",
       scanError === "" && problems.length === 0,
       scanError !== "" ? `扫描器抛错：${scanError}` : summarizeChainProblems(problems, 3).join("；"),
     );
@@ -1595,7 +1885,7 @@ async function block_P11_chains() {
       else if (!chain.points.some((point) => point.at === chain.owner)) structure.push(`${chain.id}: owner 不在 points 里`);
     }
     check(
-      "孔链：每条链恰一个 owner 且在 points 里",
+      "事实链：每条链恰一个 owner 且在 points 里",
       scanError === "" && structure.length === 0,
       structure.slice(0, 3).join("；"),
     );
@@ -1611,7 +1901,7 @@ async function block_P11_chains() {
       }
     }
     check(
-      "孔链：op 模板实例数 = 9 且实例 owner 在 points 里",
+      "事实链：op 模板实例数 = 9 且实例 owner 在 points 里",
       opProblems.length === 0,
       opProblems.slice(0, 3).join("；"),
     );
@@ -1626,7 +1916,7 @@ async function block_P11_chains() {
       }
     }
     check(
-      "孔链：factId 与账面对齐（值域引用 FACTS / 字段级登记 CHAIN_FACTS）",
+      "事实链：factId 与账面对齐（值域引用 FACTS / 字段级登记 CHAIN_FACTS）",
       factProblems.length === 0,
       factProblems.slice(0, 3).join("；"),
     );
@@ -1706,9 +1996,13 @@ export const blocks = [
     asserts: [
       "调用策略：真实树能力边全部被声明覆盖（no-decl/no-live/ambiguous 均 0）",
       "调用策略表：id 唯一、providers/allowedCallers 非空、capability 与 why 都在",
+      "调用策略：allowedCallers 无死条目（no-consumer）",
+      "调用策略：providers 符号都存在（no-consumer）",
       "调用策略：拿掉合法 caller → no-decl（canary）",
       "调用策略：死规则 → no-live（canary）",
       "调用策略：同一能力边被两条策略覆盖 → ambiguous（canary）",
+      "调用策略：不存在的 caller → no-consumer（canary）",
+      "调用策略：不存在的 provider → no-consumer（canary）",
     ],
     run: async () => {
       await prologue();
@@ -1789,6 +2083,9 @@ export const blocks = [
     name: "P5-atomic",
     asserts: [
       "原子写的消费者都在白名单里",
+      "原子写白名单：条目文件存在、仍 import atomic（no-live/no-stale）",
+      "原子写白名单 canary：目标不存在会被点出来",
+      "原子写白名单 canary：不再 import atomic 会被点出来",
       "派生文件的整份替换只有 replaceText 一份实现（不许在调用点拼 fileSha 当凭据，PS-7）",
       "PS-7 扫描面含根 *.js（index.js / client.js）",
       "PS-7 能抓住 .js 里拼 fileSha（自检）",
@@ -1798,6 +2095,8 @@ export const blocks = [
       "原子写：写临时文件失败也清掉 .tmp-*（PS-5）",
       "原子写：写临时文件失败不动原文件（PS-5）",
       "归一：活树里的归一调用都在登记表内",
+      "归一：登记的条目都指向存在的文件、patterns id 存在、decision/why 非空",
+      "归一：登记表 stale 条目会红（自检）",
       "归一：待判的第二实现修好后要删记录",
       "归一：登记表外的新归一调用会红（自检）",
       "E-08 打分侧再自带折叠会被锁表抓住（自检）",
@@ -1875,7 +2174,7 @@ export const blocks = [
   {
     name: "P8-review",
     asserts: [
-      "评审 §零 之外没有日期",
+      "评审 §0 之外没有日期",
       "评审缺 §一 锚点时报错（E-10）",
       "同一列表里的后续 D 号也核（E-9）",
       "评审没有待办勾选",
@@ -1898,9 +2197,9 @@ export const blocks = [
   {
     name: "P9-holes",
     asserts: [
-      "孔卡：真实树 no-decl/no-live/unknown-live/duty-unsupported/unknown-shape 全为 0",
-      "孔卡：真实树 duty-unsupported 为空（豁免 ≤2 条，具名且写理由）",
-      "孔卡：每条 HOLES 的 duties ⊆ 词表 且 family 非空",
+      "职责声明：真实树 no-decl/no-live/unknown-live/duty-unsupported/unknown-shape 全为 0",
+      "职责声明：真实树 duty-unsupported 为空",
+      "职责声明：每条 HOLES 的 duties ⊆ 词表 且 family 非空",
     ],
     run: async () => {
       await prologue();
@@ -1915,6 +2214,26 @@ export const blocks = [
       "账面：owner 存在、无字面量副本、why 不抄值（no-owner/literal-copy/why-copies-values 为空）",
       "账面：非 local fact 至少一处 import（零消费须豁免 ≤2）",
       "账面：声明面已登记且符号存在（DECLARED_SURFACE）",
+      "元表：新表都在 DECLARED_SURFACE（no-decl 为空）",
+      "元表：登记都指向存在的模块与导出（no-live/no-owner 为空）",
+      "元表：登记表形状（id/owner/why 非空、不重复）",
+      "op 白名单：空 checks 必须配 reportOnly（不静默空）",
+      "元表：合成新表未登记 → no-decl（自检）",
+      "元表：合成悬空登记 → no-live / no-owner（自检）",
+      "元表：合成 JSON 表未登记 → no-decl（自检）",
+      "元表：tests/ 残留旧表 → no-decl（自检）",
+      "元表：L2 登记目录不得进实况面（自检）",
+      "covers 证据索引：真实树缺直接证据（报告，待裁定）",
+      "covers 证据索引：假 covers 无证据 → 红（自检）",
+      "covers 证据索引：直接 import → 放行（自检）",
+      "covers 反向：直接证据的文件都在 covers（under-claim 为空）",
+      "covers 反向：删 covers 但保留 import → 红（自检）",
+      "事实链反向：值域/op 都有链与 CHAIN_FACTS（no-decl 为空）",
+      "事实链反向：链与 CHAIN_FACTS 都指向存在的事实（no-consumer 为空）",
+      "事实链反向：例外表不腐（EMPTY_CARD_VALUES 仍是值域且仍无链）",
+      "事实链反向：合成值域/op 无链 → no-decl（自检）",
+      "事实链反向：合成链/CHAIN_FACTS 指向不存在 → no-consumer（自检）",
+      "事实链反向：例外已有链 → 例外表腐烂（自检）",
     ],
     run: async () => {
       await prologue();
@@ -1924,10 +2243,10 @@ export const blocks = [
   {
     name: "P11-chains",
     asserts: [
-      "孔链：所有链五类问题为空（no-owner/broken-link/multi-owner/no-such-point/unknown-fact）",
-      "孔链：每条链恰一个 owner 且在 points 里",
-      "孔链：op 模板实例数 = 9 且实例 owner 在 points 里",
-      "孔链：factId 与账面对齐（值域引用 FACTS / 字段级登记 CHAIN_FACTS）",
+      "事实链：所有链五类问题为空（no-owner/broken-link/multi-owner/no-such-point/unknown-fact）",
+      "事实链：每条链恰一个 owner 且在 points 里",
+      "事实链：op 模板实例数 = 9 且实例 owner 在 points 里",
+      "事实链：factId 与账面对齐（值域引用 FACTS / 字段级登记 CHAIN_FACTS）",
     ],
     run: async () => {
       await prologue();

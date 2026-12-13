@@ -10,6 +10,7 @@
 //            实现把任意输入折成字符串，空值有消费语义，不要读成「有字符串闸」。
 //   domain = 语义义务（一句话）；无机器闸的字段在这里写明「闸在哪」。
 //   checks = 钉住这条义务的断言名（必须真实存在于 tests/，否则 ops 套件第三条 check 红）。
+//   reportOnly = 当前没有独立具名断言时，写明为什么可以没有；空 checks 必须配 reportOnly（policy 套件钉住，不许静默空）。
 export const OPS = [
   {
     t: "write",
@@ -34,7 +35,8 @@ export const OPS = [
     t: "area",
     why: "整组覆盖节点的区成员；义务：area 必须是字符串数组，每个区名都指向一份存在的 active 区定义。",
     fields: {
-      id: { type: "uuid", domain: "指向已存在的节点", checks: [] },
+      id: { type: "uuid", domain: "指向已存在的节点", checks: [],
+        reportOnly: "存在性由 uuid 字段闸与 area 分支器官校验间接覆盖，暂无独立具名断言" },
       area: {
         type: "string[]",
         domain: "区名数组：非数组硬拒（EN-20）；每项过 areaNameOf 品牌归一；成员必须指向存在的 active 区（EN-21）",
@@ -59,7 +61,8 @@ export const OPS = [
     why: "建或更新一份区定义（kind=area 节点）；义务：区名归一、recallable 是布尔、desc/keywords 过品牌与限额，同名 archived 区复活而不另造。",
     fields: {
       id: { type: "string", domain: "区名：areaNameOf 归一 + 同名 active 更新 / archived 复活", checks: ["区表：同名 areaDef 复活归档定义"] },
-      recallable: { type: "boolean", domain: "布尔，决定默认可见性（不可召回区必须点名）", checks: [] },
+      recallable: { type: "boolean", domain: "布尔，决定默认可见性（不可召回区必须点名）", checks: [],
+        reportOnly: "布尔闸由 type=boolean 字段闸覆盖；默认可见性语义无独立断言" },
       desc: { type: "string", domain: "区描述：areaDescOf（长度/控制字符）", checks: ["器官层 areaDef 的 desc 超长被拒", "器官层 areaDef 的 desc 正常落盘"] },
       keywords: {
         type: "string[]",
@@ -84,7 +87,8 @@ export const OPS = [
     t: "link",
     why: "建边或覆盖已有边的 note；义务：关系类型在四种手动关系里、两端此刻都是 active、新建边必须带 note（已有边给 note 覆盖、不给则保留）。",
     fields: {
-      from: { type: "uuid", domain: "来源节点：存在且此刻 active", checks: [] },
+      from: { type: "uuid", domain: "来源节点：存在且此刻 active", checks: [],
+        reportOnly: "存在性由 link 分支器官校验覆盖，暂无独立具名断言" },
       to: { type: "uuid", domain: "目标节点：存在且此刻 active（提交这一刻判，STALE 重放也判）", checks: ["重放时目标已被归档：整批拒"] },
       type: { type: "string", domain: "四种手动关系之一；supersedes 只能由 write + replaces 产生", checks: ["器官 link 覆盖已有边说明"] },
       note: { type: "coerce-string", domain: "新建边必须带；已有边不给则保留原说明", checks: ["器官 link 不带 note 时保留原说明", "器官 link 新建边缺 note 被拒（drop）"] },
@@ -96,21 +100,25 @@ export const OPS = [
     fields: {
       from: { type: "uuid", domain: "来源节点：存在", checks: ["重复建边幂等、unlink 后清空"] },
       to: { type: "uuid", domain: "边的目标端；边不在时无操作", checks: ["重复建边幂等、unlink 后清空"] },
-      type: { type: "string", domain: "四种手动关系之一", checks: [] },
+      type: { type: "string", domain: "四种手动关系之一", checks: [],
+        reportOnly: "关系类型白名单由 links 词表与 ops 分支对拍覆盖，暂无独立断言" },
     },
   },
   {
     t: "test",
     why: "记录一次教训检验；义务：verdict 只能是 held | broken | merged | retired，且 broken/merged/retired 直接归档退出召回。",
     fields: {
-      id: { type: "uuid", domain: "指向已存在的节点", checks: [] },
+      id: { type: "uuid", domain: "指向已存在的节点", checks: [],
+        reportOnly: "存在性由 uuid 字段闸与 test 分支校验间接覆盖，暂无独立断言" },
       verdict: {
         type: "string",
         domain: "held | broken | merged | retired；非 held 归档退出召回",
         checks: ["held 的教训 tested=true", "broken 的教训直接归档"],
       },
-      note: { type: "coerce-string", domain: "检验依据（一句话）；域层只 trim", checks: [] },
-      ts: { type: "coerce-string", domain: "检验时间，缺省用 now()", checks: [] },
+      note: { type: "coerce-string", domain: "检验依据（一句话）；域层只 trim", checks: [],
+        reportOnly: "只做 trim，无独立断言" },
+      ts: { type: "coerce-string", domain: "检验时间，缺省用 now()", checks: [],
+        reportOnly: "缺省 now() 由实现覆盖，无独立断言" },
     },
   },
 ];

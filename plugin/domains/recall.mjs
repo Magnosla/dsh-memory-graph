@@ -144,6 +144,16 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
       df.set(token, seen);
     }
     const total = docs.length;
+    // 2026-12-13（recall-escape）：可达上限的保守上界——tf→∞ 时 BM25 的饱和度趋近 K1+1，
+    // 每个 df>0 的查询词最多能贡献 idf*(K1+1)。只用来判「0.15 根本不可达」，不参与门槛判定：
+    // 拿它放宽/收紧 0.15 会把「词不够具体」与「门槛太高」混成一件，也会动到既定阈值。
+    let rawMax = 0;
+    for (const token of queryTokens) {
+      const n = df.get(token) ?? 0;
+      if (n === 0) continue;
+      rawMax += Math.log(1 + (total - n + 0.5) / (n + 0.5)) * (BM25_K1 + 1);
+    }
+    const relMax = rawMax / (rawMax + 3);
     // 精确 key 命中：查询串就是这条记忆的标题。它不受下面的绝对门槛约束——
     // 门槛是给「弱命中」的闸，不是给「查的就是这条」的闸（2026-12-01：单条库的 idf 恒为
     // ln(4/3)，只命中标题时 rel≈0.1396，永远够不到 0.15，新装的库冒烟必然红）。
@@ -155,6 +165,9 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     const exactKey = exactTitleKey(query);
     const isExactKey = (node) => exactKey !== "" && exactTitleKey(node.key) === exactKey;
     const scored = [];
+    // 打分为正但没过门槛的候选也留下：空结果时要能分开「只有 1 条候选」「词都没命中」
+    // 与「命中但够不到门槛」，三句话的处置完全不同（2026-12-13 recall-escape）。
+    const allScored = [];
     for (const doc of docs) {
       let raw = 0;
       for (const token of queryTokens) {
@@ -171,6 +184,7 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
       }
       if (raw <= 0) continue;
       const rel = raw / (raw + 3);
+      allScored.push({ node: doc.node, rel });
       if (rel < 0.15 && !isExactKey(doc.node)) continue;
       scored.push({ node: doc.node, rel, score: rel * priorOf(doc.node) });
     }
@@ -197,7 +211,7 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
     const hiddenMatchAreas = [
       ...new Set(hiddenMatched.flatMap((item) => areas.of(item.node).filter((id) => table.byId.has(id)))),
     ];
-    const results = picked.map((item) => ({
+    const toResult = (item) => ({
       id: String(item.node.id ?? ""),
       key: String(item.node.key ?? "(无标题)"),
       kind: String(item.node.kind ?? "unclassified"),
@@ -210,9 +224,16 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
       links: (Array.isArray(item.node.edges) ? item.node.edges : []).filter(
         (edge) => String(edge?.type ?? defaultLinkType()) !== "supersedes",
       ).length,
+      // 2026-12-13（待办 §一·1）：被反证数——只数 ACTIVE 来源的 contradicts 入边。
+      // links 仍是出边知识关系，语义不同，不动它；没有入边就显示「关联 0」，有才另起一词。
+      refutedBy: incoming(String(item.node.id ?? "")).filter(
+        (edge) => String(edge?.type ?? "") === "contradicts" && edge?.dead !== true,
+      ).length,
       tested: item.node.tested === true,
       area: areas.of(item.node),
-    }));
+    });
+    // 单条候选的逃逸分支也用它：结果字段只有一个出处，别在两处各拼一份形状。
+    const results = picked.map(toResult);
     if (results.length === 0) {
       // 2026-12-10（E-11）：尾注条件（hidden>0 且没传 area）只定义在 lib/format 的 hiddenHintOf；
       // 这里拿它的返回值判分支，不另写一份 predicate。
@@ -240,6 +261,44 @@ export function createRecall({ ledger, areas, incoming = () => [] }) {
           areaRequested,
           searched: true,
           hint: `你点名的区里没有命中；另有 ${hiddenMatches} 条过阈值的候选被区挡住（${hiddenMatchAreas.map(flat).join("、")}）。去掉 area 或换点名那个区再查。`,
+        };
+      }
+      // 2026-12-13（recall-escape）：空结果的话术按「为什么空」分开，别都落成「相关度都低于 0.15」——
+      // 只有 1 条候选时那句是假话（无从比较），词根本没命中时更是把人往错的方向带。
+      if (scoped.length === 1 && allScored.length === 1 && visible(allScored[0].node)) {
+        // 只有一条候选，谁都没得比：绝对门槛在这里没有信息量，直接给出来，并标明 rel 仅供参考。
+        return {
+          results: [toResult(allScored[0])],
+          empty: false,
+          hiddenMatches,
+          hiddenMatchAreas,
+          areaRequested,
+          searched: true,
+          hint: "只有 1 条候选，无从比较；rel 不可跨 scope 比较，仅供参考。",
+        };
+      }
+      if (allScored.length === 0) {
+        // 词不在任何候选里：换说法或补 terms 才有用，与「相关度不够」不是同一件事。
+        return {
+          results: [],
+          empty: true,
+          hiddenMatches,
+          hiddenMatchAreas,
+          areaRequested,
+          searched: true,
+          hint: "没有任何候选命中这些词；换个说法或补 terms。",
+        };
+      }
+      if (relMax < 0.15) {
+        // 词在候选里，但连 tf→∞ 的保守上界都到不了 0.15：换词是唯一出路。
+        return {
+          results: [],
+          empty: true,
+          hiddenMatches,
+          hiddenMatchAreas,
+          areaRequested,
+          searched: true,
+          hint: `这次查询在候选里的可达上限是 ${relMax.toFixed(2)}（< 0.15），没有一条能到可信线；换更具体的词或补 terms 再查。`,
         };
       }
       return {

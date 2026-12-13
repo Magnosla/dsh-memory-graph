@@ -278,19 +278,124 @@ function testCoerceShapeCanary() {
   );
 }
 
-export const covers = ["immunity/tables/op-table.mjs", "organs/ledger.mjs"];
+export const covers = [
+  "immunity/tables/op-table.mjs",
+  "organs/ledger.mjs",
+  "lib/decl-scan.mjs",
+];
+
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "testTableMatchesBranches",
+    asserts: [
+      "op 白名单：表与器官分支双向相等",
+    ],
+    run: async () => {
+      await prologue();
+      await testTableMatchesBranches();
+    },
+  },
+  {
+    name: "testEveryTypeConstructed",
+    asserts: [
+      "op 白名单：每个类型至少被真实构造一次",
+    ],
+    run: async () => {
+      await prologue();
+      await testEveryTypeConstructed();
+    },
+  },
+  {
+    name: "testUnknownTypeRejected",
+    asserts: [
+      "op 白名单：未知类型在器官被拒",
+    ],
+    run: async () => {
+      await prologue();
+      await testUnknownTypeRejected();
+    },
+  },
+  {
+    name: "testTableShape",
+    asserts: [
+      "op 白名单：表每行都有 t/why 且 t 不重复",
+    ],
+    run: async () => {
+      await prologue();
+      await testTableShape();
+    },
+  },
+  {
+    name: "testFieldSets",
+    asserts: [
+      "op 白名单：字段集合与分支体双向相等",
+    ],
+    run: async () => {
+      await prologue();
+      await testFieldSets();
+    },
+  },
+  {
+    name: "testFieldShapes",
+    asserts: [
+      "op 白名单：字段形状与已知闸一致",
+      "op 白名单：字段形状全部可推导（unknown 为 0）",
+      "op 白名单：域类型已进入严格比对（未比对为 0）",
+    ],
+    run: async () => {
+      await prologue();
+      await testFieldShapes();
+    },
+  },
+  {
+    name: "testDeclaredChecksExist",
+    asserts: [
+      "op 白名单：义务表点名的断言都真实存在",
+    ],
+    run: async () => {
+      await prologue();
+      await testDeclaredChecksExist();
+    },
+  },
+  {
+    name: "testArrayShapeCanary",
+    asserts: [
+      "op 白名单：Array.isArray 推导为 string[]（识别器 canary）",
+    ],
+    run: async () => {
+      await prologue();
+      await testArrayShapeCanary();
+    },
+  },
+  {
+    name: "testForeignFieldTypes",
+    asserts: [
+      "op 白名单：字段类型都在 FIELD_SHAPES 词表内",
+      "op 白名单：词表外 type 对拍红（canary）",
+    ],
+    run: async () => {
+      await prologue();
+      await testForeignFieldTypes();
+    },
+  },
+  {
+    name: "testCoerceShapeCanary",
+    asserts: [
+      "op 白名单：只归一无类型闸 → coerce-string（识别器 canary）",
+      "op 白名单：有 typeof 闸 → string（coerce 反例）",
+    ],
+    run: async () => {
+      await prologue();
+      await testCoerceShapeCanary();
+    },
+  },
+];
 
 export async function run() {
-  await runEach([
-    ["testTableMatchesBranches", testTableMatchesBranches],
-    ["testEveryTypeConstructed", testEveryTypeConstructed],
-    ["testUnknownTypeRejected", testUnknownTypeRejected],
-    ["testTableShape", testTableShape],
-    ["testFieldSets", testFieldSets],
-    ["testFieldShapes", testFieldShapes],
-    ["testDeclaredChecksExist", testDeclaredChecksExist],
-    ["testArrayShapeCanary", testArrayShapeCanary],
-    ["testForeignFieldTypes", testForeignFieldTypes],
-    ["testCoerceShapeCanary", testCoerceShapeCanary],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

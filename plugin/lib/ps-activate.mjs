@@ -294,7 +294,7 @@ export function createPsActivation({
     }
     const id = agentIdOf(agent);
     const entry = entries.get(id);
-    if (entry?.state === "restricted") return "本会话看不到宿主 pwsh";
+    if (entry?.state === "restricted") return "宿主 pwsh 已按设计限制（shell 走 ps）";
     if (entry?.state === "failed") return `宿主 pwsh 未限制：${entry.reason}`;
     if (subscriptionError !== "") return `宿主 pwsh 未限制：${subscriptionError}`;
     return "宿主 pwsh 未限制：本会话尚未挂上";

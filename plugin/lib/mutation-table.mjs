@@ -4,15 +4,16 @@
 // 与「谁受影响」（import 图）无关，混在一个文件里每轮都要来回跳。affected.mjs 对这里做转发，
 // 既有 importer 不用改 import 语句。
 //
-// 表本身仍是 tests/mutate-check.mjs 里的字面量（数据，不是这里的数据结构）：
+// 表本身仍是 immunity/tables/mutations.mjs 里的字面量（数据，不是这里的数据结构）：
 // 这里只读文本，不另存一份，避免两份表漂移。
 
 import { entryName } from "./paths.mjs";
 
 /**
  * 从变异表的文本里读出条目（2026-11-23，待办 13）：根 CLI 要「变异名 → 锚点/expect」，
- * 但表仍是 tests/mutate-check.mjs 里的字面量——这里只读文本，不另存一份数据。
- * 坏行跳过：与表差分同口径（坏行由预检报，不在这里崩）。
+ * 但表仍是 immunity/tables/mutations.mjs 里的字面量——这里只读文本，不另存一份数据。
+ * 坏行跳过：与表差分同口径（坏行由预检报——它的解析条数要与表里字面量数对拍，
+ * 不等就在任何变异运行前拦下，不在这里崩）。
  */
 /** 从变异表源码里取出所有 `{"name":"M…"}` 对象：按括号配平扫，不按行切（一行两条是合法写法）。 */
 export function mutationObjects(text) {
@@ -104,14 +105,26 @@ export function selectMutations({ mutations, full, groups }) {
  * 停在报错比静默跑全量好。IO 留在调用方，这里只判该怎么反应。
  */
 export function tableCheck({ changed, since = null, tableText = null }) {
-  const touched = Array.isArray(changed) && changed.includes("tests/mutate-check.mjs");
+  const touched = Array.isArray(changed) && changed.includes("immunity/tables/mutations.mjs");
   if (!touched || since === null || since === undefined) return { required: false };
   if (typeof tableText === "string") return { required: true, tableText };
   return {
     required: true,
-    fatal: `!! 批次里没有 tests/mutate-check.mjs，无法做表差分：${since}`,
+    fatal: `!! 批次里没有 immunity/tables/mutations.mjs，无法做表差分：${since}`,
     hint: "   这不是“新文件”：变异表一直存在。批次不完整或路径算错了——停在报错比静默跑全量好。",
   };
+}
+
+/**
+ * 变异表的删除反向（2026-12-13 批6a/c）：旧表有、新表没有的条目 = 覆盖损失。
+ * oldText 为 null 时返回 null（调用方按无旧表处理）。
+ */
+export function tableRemovals(mutations, oldText, parse = parseMutationTable) {
+  if (oldText === undefined || oldText === null) {
+    return null;
+  }
+  const next = new Set(mutations.map((mutation) => mutation.name));
+  return parse(oldText).filter((mutation) => !next.has(mutation.name));
 }
 
 /** 变异表的差分：新增条目与内容变了的条目。oldText 为 null 时返回 null（调用方按全量处理）。 */

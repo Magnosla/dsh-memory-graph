@@ -14,7 +14,7 @@ import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join, relative } from "node:path";
 import { readJson, readText } from "./text-io.mjs";
 import { sanitize } from "./policy-scan.mjs";
-import { GATED_DIRS } from "./layers.mjs";
+import { GATED_DIRS } from "./tree.mjs";
 import { posixPath } from "./guard-path.mjs";
 
 const DOC_FILES = ["手册.md", "评审与设计.md", "协议.md"];

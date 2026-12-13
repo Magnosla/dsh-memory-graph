@@ -19,6 +19,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeText } from "../lib/text-io.mjs";
 
+// 宿主契约：immunity/tables/host-contracts.mjs#HC-4（`Found N of M matches` 头与 `Line N:` 行是宿主渲染文本；
+// 宿主改文案会让解析退化成「每个命中行当成一个文件」的假摘要）。
 const MATCH_RE = /^Line (\d+): (.*)$/;
 const FOUND_RE = /^Found (\d+)(?: of (\d+))? matches?/;
 const KEEP_GROUPS = 20;

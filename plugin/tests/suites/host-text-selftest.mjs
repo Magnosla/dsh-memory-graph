@@ -104,10 +104,55 @@ async function testLatestUserFromSession() {
 
 export const covers = ["lib/host-text.mjs"];
 
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "testContentText",
+    asserts: [
+      "字符串原样返回",
+      "文本块数组取 text 块，非文本块留空行",
+      "对象取 .text",
+      "空值与未知形态给空串",
+    ],
+    run: async () => {
+      await prologue();
+      await testContentText();
+    },
+  },
+  {
+    name: "testLatestUserText",
+    asserts: [
+      "取最后一条 user",
+      "没有 user 给空串",
+      "非数组给空串",
+      "跳过 runtime-context reminder",
+      "跳过自家 memory-graph 状态消息",
+    ],
+    run: async () => {
+      await prologue();
+      await testLatestUserText();
+    },
+  },
+  {
+    name: "testLatestUserFromSession",
+    asserts: [
+      "从 session 事件里取 user 文本",
+      "最后一条 user 是空文本时不回退到上一轮（C-5）",
+      "拿不到 session 给空串",
+      "session 里跳过 runtime-context reminder",
+      "session 里跳过自家 memory-graph 状态消息",
+    ],
+    run: async () => {
+      await prologue();
+      await testLatestUserFromSession();
+    },
+  },
+];
+
 export async function run() {
-  await runEach([
-    ["testContentText", testContentText],
-    ["testLatestUserText", testLatestUserText],
-    ["testLatestUserFromSession", testLatestUserFromSession],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join, posix } from "node:path";
 import { readBytes, readText } from "./text-io.mjs";
-import { GATED_DIRS as RUNTIME_DIRS } from "./layers.mjs";
+import { GATED_DIRS as RUNTIME_DIRS } from "./tree.mjs";
 import { posixPath } from "./guard-path.mjs";
 import { buildGraph, forwardClosure } from "./affected.mjs";
 import { PATCH_FILE, clientName, entryName, isEntryFile, packageJsonName } from "./paths.mjs";

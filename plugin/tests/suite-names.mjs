@@ -1,4 +1,5 @@
-// 套件名单：唯一出处。文档 auto:suites 与 tests/suite-list.mjs 都从这里取，
+// 套件名单（2026-12-13 批7b 从 lib/suite-names.mjs 迁到 tests）：测试名单归测试。
+// 唯一出处：文档 auto:suites 由根 sync-docs 注入（root 可 import tests），tests/suite-list 与 verify 也读这里。
 // 新增/删除套件只改这一处（2026-12-05 B-1：doc-sync 曾用正则再解析一遍清单）。
 export const SUITE_NAMES = [
   "write",

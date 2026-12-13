@@ -413,6 +413,11 @@ async function testCorruptionRecovery() {
       err = error;
     }
     check("主文件与 .bak 都坏：fail-closed", err !== null && String(err.message).includes("记忆图不可用"));
+    check(
+      "主文件与 .bak 都坏：错误信息给「停用插件」的出路",
+      err !== null && String(err.message).includes("插件页停用"),
+      String(err?.message ?? ""),
+    );
     check("都坏时自检行报警", broken.status().includes("读不到"));
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -625,7 +630,7 @@ async function testExternalWriterNotOverwritten() {
 
 async function testReplayRechecksLinkTarget() {
   // 2026-12-04（审计·批 3）：STALE 重放原先只重放 op、不重跑域前置。别的会话在两次提交之间
-  // 把目标归档时，重放会落一条指向死纤维的边（已隔离复现）。现在提交层跑同一份端点判据。
+  // 把目标归档时，重放会落一条指向已失效端点的边（已隔离复现）。现在提交层跑同一份端点判据。
   const root = freshRoot("replay-link-target");
   try {
     const graphPath = join(root, "graph.json");
@@ -1210,39 +1215,424 @@ async function testMutateRejectsNonArray() {
 
 export const covers = ["organs/ledger.mjs", "lib/graph-file.mjs", "lib/model.mjs", "lib/atomic.mjs", "lib/graph-check.mjs"];
 
+
+// ledger 的共享前置都在模块级（helpers、夹具）；这里的 prologue 只保持契约形状。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "testStoreCore",
+    asserts: [
+      "写入后立刻能按 key 查到（不靠重载）",
+      "broken 的教训直接归档",
+      "取代写在 write 里生效：旧版本 superseded",
+      "被取代的不能借 status 复活",
+      "byKey 跟着取代走",
+      "取代方式读得出来（新端 compact、旧端 replacedByKind）",
+      "held 的教训 tested=true",
+      "归档后同 key 可以重写",
+      "重复建边幂等、unlink 后清空",
+      "area 事件整组覆盖",
+      "areaUndef 后区定义归档（不再是独立区表）",
+      "bump 命中节点",
+      "计数在内存里累加",
+      "bump 不落盘（文件里还是 0）",
+      "flush 后计数落盘",
+      "重载后节点仍在",
+      "重载后计数仍在",
+      "重载后状态仍在",
+      "cite/touch/miss/naked 不再是结构操作",
+      "graph.json 有 .bak",
+    ],
+    run: async () => {
+      await prologue();
+      await testStoreCore();
+    },
+  },
+  {
+    name: "testStatusKeyCollision",
+    asserts: [
+      "同 key 已有 active 时恢复被拒",
+      "被拒后旧节点仍是 archived",
+    ],
+    run: async () => {
+      await prologue();
+      await testStatusKeyCollision();
+    },
+  },
+  {
+    name: "testWriteKeyCollision",
+    asserts: [
+      "write 撞同 key active 被拒（byKey 仍指原节点）",
+    ],
+    run: async () => {
+      await prologue();
+      await testWriteKeyCollision();
+    },
+  },
+  {
+    name: "testWriteRejectsAreaNode",
+    asserts: [
+      "write 拒收 kind=area 节点（区定义只走 areaDef）",
+      "被拒的区节点没有落盘",
+      "同一区名仍可走 areaDef 正常建",
+    ],
+    run: async () => {
+      await prologue();
+      await testWriteRejectsAreaNode();
+    },
+  },
+  {
+    name: "testRetitleKeyLimit",
+    asserts: [
+      "retitle 的 key 超过 40 字被拒",
+      "retitle 合法长度照常生效",
+    ],
+    run: async () => {
+      await prologue();
+      await testRetitleKeyLimit();
+    },
+  },
+  {
+    name: "testRetitleShapeGate",
+    asserts: [
+      "retitle 拒控制字符 key",
+      "被拒后 key 未变",
+      "retitle 拒改区定义节点（区改名走 areaDef）",
+      "区节点 key 未被改",
+    ],
+    run: async () => {
+      await prologue();
+      await testRetitleShapeGate();
+    },
+  },
+  {
+    name: "testLinkNoteUpdateAtOrgan",
+    asserts: [
+      "器官 link 覆盖已有边说明",
+      "器官 link 不带 note 时保留原说明",
+      "器官 link 新建边缺 note 被拒（drop）",
+      "被拒的新边没有落盘",
+    ],
+    run: async () => {
+      await prologue();
+      await testLinkNoteUpdateAtOrgan();
+    },
+  },
+  {
+    name: "testAreaOpBrand",
+    asserts: [
+      "器官层 area 事件拒控制字符区名",
+      "器官层 area 事件走品牌归一（trim）",
+      "器官层 areaDef 的 desc 超长被拒",
+      "器官层 areaDef 的 desc 正常落盘",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaOpBrand();
+    },
+  },
+  {
+    name: "testAreaOpGuards",
+    asserts: [
+      "器官 area 非数组被拒（不再静默清空）",
+      "被拒后成员仍是原值",
+      "器官 area 拒不存在的区名",
+      "器官 area 存在性通过后仍按品牌归一落盘",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaOpGuards();
+    },
+  },
+  {
+    name: "testAreaDefKeywordGuards",
+    asserts: [
+      "areaDef keywords 含控制字符被拒",
+      "areaDef keywords 超长被拒",
+      "areaDef keywords 非字符串被拒（不再 String() 折叠）",
+      "areaDef 合法 keywords 正常落盘",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaDefKeywordGuards();
+    },
+  },
+  {
+    name: "testBadFieldsNormalized",
+    asserts: [
+      "坏 tags 不阻断搜索",
+      "坏 tags 读取归一化",
+      "坏 stats 归一成整数计数",
+      "旧 lesson 缺 tested 时归一为 false",
+    ],
+    run: async () => {
+      await prologue();
+      await testBadFieldsNormalized();
+    },
+  },
+  {
+    name: "testMissingFieldsRender",
+    asserts: [
+      "缺 scope 归一为 global",
+      "缺 summary 渲染不出现 undefined",
+      "缺 summary 仍进自检",
+    ],
+    run: async () => {
+      await prologue();
+      await testMissingFieldsRender();
+    },
+  },
+  {
+    name: "testLoadRetry",
+    asserts: [
+      "图读不到时检索 fail-closed（不再返回空）",
+      "图读不到时写入 fail-closed",
+      "读不到时自检行会报警",
+      "故障恢复后同一实例能重试加载",
+      "fail-closed 的写入没有落成节点",
+    ],
+    run: async () => {
+      await prologue();
+      await testLoadRetry();
+    },
+  },
+  {
+    name: "testCorruptionRecovery",
+    asserts: [
+      "主文件坏了能从 .bak 恢复",
+      "恢复后自检行说明丢了最后一次写",
+      "恢复后主文件已修好（下一次写不会备份坏文件）",
+      "主文件与 .bak 都坏：fail-closed",
+      "主文件与 .bak 都坏：错误信息给「停用插件」的出路",
+      "都坏时自检行报警",
+    ],
+    run: async () => {
+      await prologue();
+      await testCorruptionRecovery();
+    },
+  },
+  {
+    name: "testDanglingReferences",
+    asserts: [
+      "悬空 replaces 进自检行",
+      "悬空边进自检行",
+      "悬空引用不阻断读取",
+    ],
+    run: async () => {
+      await prologue();
+      await testDanglingReferences();
+    },
+  },
+  {
+    name: "testHealthLineText",
+    asserts: [
+      "非法 status 进自检行（带文案）",
+      "坏节点进自检行（带文案）",
+      "非法 status 被按 active 收留",
+    ],
+    run: async () => {
+      await prologue();
+      await testHealthLineText();
+    },
+  },
+  {
+    name: "testNotifications",
+    asserts: [
+      "结构写成功后同步通知一次",
+      "通知时节点已可查",
+      "load 不通知",
+      "回调里再 append 被拒",
+      "回调失败记进自检行",
+    ],
+    run: async () => {
+      await prologue();
+      await testNotifications();
+    },
+  },
+  {
+    name: "testVersionGuard",
+    asserts: [
+      "版本号不认识时 fail-closed",
+      "版本号不认识时自检行报警",
+    ],
+    run: async () => {
+      await prologue();
+      await testVersionGuard();
+    },
+  },
+  {
+    name: "testBatchMutation",
+    asserts: [
+      "批量变更一次生效",
+      "批量变更一次落盘",
+      "批量中途失败整体回滚（内存）",
+      "批量中途失败磁盘未变",
+    ],
+    run: async () => {
+      await prologue();
+      await testBatchMutation();
+    },
+  },
+  {
+    name: "testExternalWriterNotOverwritten",
+    asserts: [
+      "重载后重写成功，且三个节点都在",
+      "别的进程写的节点不会被我这边落盘抹掉",
+      "撞上外部写入时顺手重载，内存能看到别人的节点",
+    ],
+    run: async () => {
+      await prologue();
+      await testExternalWriterNotOverwritten();
+    },
+  },
+  {
+    name: "testReplayRechecksLinkTarget",
+    asserts: [
+      "重放时目标已被归档：整批拒",
+      "被拒的边没有落盘",
+    ],
+    run: async () => {
+      await prologue();
+      await testReplayRechecksLinkTarget();
+    },
+  },
+  {
+    name: "testOwnerRefusesSecondWriter",
+    asserts: [
+      "活写者心跳 9 分钟没刷新也立刻拒（不白等窗口）",
+      "拒绝话术点名 pid 与持有写权",
+      "被拒时图里没有新节点",
+      "活写者心跳新鲜时同样拒",
+      "被拒时没有偷偷改写 owner",
+    ],
+    run: async () => {
+      await prologue();
+      await testOwnerRefusesSecondWriter();
+    },
+  },
+  {
+    name: "testOwnerTakeoverWhenWriterDead",
+    asserts: [
+      "死写者的写权被接管",
+      "接管后写入落盘",
+    ],
+    run: async () => {
+      await prologue();
+      await testOwnerTakeoverWhenWriterDead();
+    },
+  },
+  {
+    name: "testOwnerTakeoverWhenWriterStale",
+    asserts: [
+      "活 pid 心跳 3 小时（未超长）仍然拒",
+      "活 pid 心跳超 24 小时按卡死接管",
+      "卡死接管后写入落盘",
+    ],
+    run: async () => {
+      await prologue();
+      await testOwnerTakeoverWhenWriterStale();
+    },
+  },
+  {
+    name: "testLoadUsesOneRead",
+    asserts: [
+      "带 BOM 的图能加载",
+      "BOM 文件上的结构写成功（基准是同一次读入的字节）",
+    ],
+    run: async () => {
+      await prologue();
+      await testLoadUsesOneRead();
+    },
+  },
+  {
+    name: "testCounterFlushOwnership",
+    asserts: [
+      "写权在别人手里时计数不落盘",
+      "计数没有被写进盘",
+      "计数丢失留痕",
+      "接管后计数 flush 被跳过（内存已重载）",
+      "接管后状态行无异常（预期行为不提示）",
+    ],
+    run: async () => {
+      await prologue();
+      await testCounterFlushOwnership();
+    },
+  },
+  {
+    name: "testShapeGuards",
+    asserts: [
+      "serializeGraph 拒绝非数组 nodes",
+      "expectedSha 缺失按 STALE_FILE 报（不是 TypeError）",
+    ],
+    run: async () => {
+      await prologue();
+      await testShapeGuards();
+    },
+  },
+  {
+    name: "testCountDangling",
+    asserts: [
+      "E-15 countDangling 语义",
+    ],
+    run: async () => {
+      await prologue();
+      await testCountDangling();
+    },
+  },
+  {
+    name: "testSideDoorKindAndStatusGates",
+    asserts: [
+      "器官 status 拒改区定义节点（kind=area）",
+      "被拒后区定义仍是 active",
+      "器官 test 拒非 lesson 节点",
+      "被拒后区定义没被写 tested 也没被归档",
+      "器官 write 拒非 active 节点",
+      "被拒的非 active 节点没有落盘",
+    ],
+    run: async () => {
+      await prologue();
+      await testSideDoorKindAndStatusGates();
+    },
+  },
+  {
+    name: "testLinkRejectsAreaEndpoint",
+    asserts: [
+      "器官 link 拒区定义作端点",
+      "被拒后没有落边",
+    ],
+    run: async () => {
+      await prologue();
+      await testLinkRejectsAreaEndpoint();
+    },
+  },
+  {
+    name: "testAreaUndefCascadesAtOrgan",
+    asserts: [
+      "器官 areaUndef：只属该区的 active 块随区归档",
+      "器官 areaUndef：随区归档的块同时摘成未分区",
+      "器官 areaUndef：多区成员只摘该区、仍活着",
+      "器官 areaUndef：archived 成员被摘成未分区",
+      "器官 areaUndef 返回 archived/detached 摘要",
+    ],
+    run: async () => {
+      await prologue();
+      await testAreaUndefCascadesAtOrgan();
+    },
+  },
+  {
+    name: "testMutateRejectsNonArray",
+    asserts: [
+      "A14：mutate 非数组被拒（不静默当空批）",
+    ],
+    run: async () => {
+      await prologue();
+      await testMutateRejectsNonArray();
+    },
+  },
+];
+
 export async function run() {
-  await runEach([
-    ["testStoreCore", testStoreCore],
-    ["testStatusKeyCollision", testStatusKeyCollision],
-    ["testWriteKeyCollision", testWriteKeyCollision],
-    ["testWriteRejectsAreaNode", testWriteRejectsAreaNode],
-    ["testRetitleKeyLimit", testRetitleKeyLimit],
-    ["testRetitleShapeGate", testRetitleShapeGate],
-    ["testLinkNoteUpdateAtOrgan", testLinkNoteUpdateAtOrgan],
-    ["testAreaOpBrand", testAreaOpBrand],
-    ["testAreaOpGuards", testAreaOpGuards],
-    ["testAreaDefKeywordGuards", testAreaDefKeywordGuards],
-    ["testBadFieldsNormalized", testBadFieldsNormalized],
-    ["testMissingFieldsRender", testMissingFieldsRender],
-    ["testLoadRetry", testLoadRetry],
-    ["testCorruptionRecovery", testCorruptionRecovery],
-    ["testDanglingReferences", testDanglingReferences],
-    ["testHealthLineText", testHealthLineText],
-    ["testNotifications", testNotifications],
-    ["testVersionGuard", testVersionGuard],
-    ["testBatchMutation", testBatchMutation],
-    ["testExternalWriterNotOverwritten", testExternalWriterNotOverwritten],
-    ["testReplayRechecksLinkTarget", testReplayRechecksLinkTarget],
-    ["testOwnerRefusesSecondWriter", testOwnerRefusesSecondWriter],
-    ["testOwnerTakeoverWhenWriterDead", testOwnerTakeoverWhenWriterDead],
-    ["testOwnerTakeoverWhenWriterStale", testOwnerTakeoverWhenWriterStale],
-    ["testLoadUsesOneRead", testLoadUsesOneRead],
-    ["testCounterFlushOwnership", testCounterFlushOwnership],
-    ["testShapeGuards", testShapeGuards],
-    ["testCountDangling", testCountDangling],
-    ["testSideDoorKindAndStatusGates", testSideDoorKindAndStatusGates],
-    ["testLinkRejectsAreaEndpoint", testLinkRejectsAreaEndpoint],
-    ["testAreaUndefCascadesAtOrgan", testAreaUndefCascadesAtOrgan],
-    ["testMutateRejectsNonArray", testMutateRejectsNonArray],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

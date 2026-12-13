@@ -21,6 +21,7 @@ import {
   suitesMissingHarness,
   tableCheck,
   tableDiff,
+  tableRemovals,
 } from "../../lib/affected.mjs";
 import { mutationSummary, splitCoverage } from "../../lib/mutation-summary.mjs";
 import { decide } from "../../lib/verify/plan.mjs";
@@ -33,7 +34,7 @@ import { chooseBaseline } from "../../lib/verify/baseline.mjs";
 
 const SUITES = dirname(fileURLToPath(import.meta.url));
 
-export const covers = ["lib/affected.mjs", "lib/import-graph.mjs", "lib/mutation-summary.mjs", "lib/test-owners.mjs", "lib/verify/plan.mjs", "lib/verify/catalog.mjs", "lib/verify/report.mjs", "lib/verify/refuse.mjs", "lib/verify/judge.mjs", "lib/verify/pool.mjs", "lib/verify/baseline.mjs", "lib/mutation-table.mjs", "lib/block-map.mjs"];
+export const covers = ["lib/affected.mjs", "lib/import-graph.mjs", "lib/mutation-summary.mjs", "lib/test-owners.mjs", "lib/verify/plan.mjs", "lib/verify/catalog.mjs", "lib/verify/report.mjs", "lib/verify/refuse.mjs", "lib/verify/judge.mjs", "lib/verify/pool.mjs", "lib/verify/baseline.mjs", "lib/block-map.mjs", "immunity/tables/mutations.mjs"];
 
 
 // 归属表的独立枚举：自己走 tests/ 的 import 图，不复用 lib/affected.mjs（否则表与图同错）。
@@ -102,35 +103,23 @@ async function block_A2_dispatch() {
   check("覆盖只收套件断言", JSON.stringify(split.covered) === '["套件断言"]', JSON.stringify(split.covered));
   check("工具自检被剔出覆盖", JSON.stringify(split.stray) === '["工具自检"]', JSON.stringify(split.stray));
   check("导出面：函数名与参数表不变", exportSurface(oldA) === exportSurface(newA), exportSurface(oldA));
-  // 未知数据文件（夹具/用例）判不出影响时保守回落全量；变异工具自己的映射表不算。
+  // 未知数据文件（夹具/用例）判不出影响时保守回落全量。
+  // 2026-12-13（批4 ①）：原 IGNORED_DATA 唯一登记的 tests/assertion-map.json 早已不在盘上，豁免表删除
+  // （见 lib/affected.mjs），所以现在**所有**非 .mjs 都回落全量——含那张映射表自己。
   check(
     "未知数据文件回落全量",
-    affectedSuites({ changedTests: ["tests/fixtures/a.json"], testGraph: graph, suiteNames: ["a"] }).full === true,
-    "",
-  );
-  check(
-    "映射表本身不算数据夹具",
-    affectedSuites({ changedTests: ["tests/assertion-map.json"], testGraph: graph, suiteNames: ["a"] }).full === false,
-    "",
+    affectedSuites({ changedTests: ["tests/fixtures/a.json"], testGraph: graph, suiteNames: ["a"] }).full === true &&
+      affectedSuites({ changedTests: ["tests/assertion-map.json"], testGraph: graph, suiteNames: ["a"] }).full === true,
+    JSON.stringify({
+      fixture: affectedSuites({ changedTests: ["tests/fixtures/a.json"], testGraph: graph, suiteNames: ["a"] }),
+      mapping: affectedSuites({ changedTests: ["tests/assertion-map.json"], testGraph: graph, suiteNames: ["a"] }),
+    }),
   );
   // 改套件文件本身 ≠ 不可达测试脚本：它就在套件清单里，应该只跑它自己。
-  // 数据文件（assertion-map.json）不算测试脚本，混进来也不该把整批拖成全量。
   check(
     "改套件文件只跑该套件（不回全量）",
-    JSON.stringify(
-      affectedSuites({
-        changedTests: ["tests/suites/a-selftest.mjs", "tests/assertion-map.json"],
-        testGraph: graph,
-        suiteNames: ["a", "b"],
-      }),
-    ) === '{"full":false,"suites":["a"]}',
-    JSON.stringify(
-      affectedSuites({
-        changedTests: ["tests/suites/a-selftest.mjs", "tests/assertion-map.json"],
-        testGraph: graph,
-        suiteNames: ["a", "b"],
-      }),
-    ),
+    JSON.stringify(affectedSuites({ changedTests: ["tests/suites/a-selftest.mjs"], testGraph: graph, suiteNames: ["a", "b"] })) === '{"full":false,"suites":["a"]}',
+    JSON.stringify(affectedSuites({ changedTests: ["tests/suites/a-selftest.mjs"], testGraph: graph, suiteNames: ["a", "b"] })),
   );
   check("导入反向边：a 的直接 importer 是 b", JSON.stringify(importersOf(graph, "lib/a.mjs")) === '["lib/b.mjs"]', "");
 }
@@ -271,6 +260,9 @@ async function block_A3_graph_affected() {
     "",
   );
   check("表差分：旧表缺失时返回 null", tableDiff([{ name: "a" }], null, parse) === null, "");
+  const removals = tableRemovals([{ name: "b" }], JSON.stringify([{ name: "a" }, { name: "b" }]), parse);
+  check("表差分：旧表有、新表没有 → removed（覆盖损失）", JSON.stringify(removals) === JSON.stringify([{ name: "a" }]), JSON.stringify(removals));
+  check("表差分：旧表缺失时 removed 返回 null", tableRemovals([{ name: "a" }], null, parse) === null, "");
   check("变异过滤：只留下目标文件在受影响集里的", picked.map((m) => m.name).join(",") === "M-a", picked.map((m) => m.name).join(","));
 }
 
@@ -320,11 +312,11 @@ async function block_A5_owners() {
   );
   // 缺表判定（2026-11-22 从 tests 搬进 lib，这里只喂输入）。
   check("缺表判定：没改表不要求差分", tableCheck({ changed: ["lib/a.mjs"], since: "batch-x" }).required === false, "");
-  const noTable = tableCheck({ changed: ["tests/mutate-check.mjs"], since: "batch-x" });
+  const noTable = tableCheck({ changed: ["immunity/tables/mutations.mjs"], since: "batch-x" });
   check("缺表判定：改表但旧表读不到 → 报错退出", typeof noTable.fatal === "string", JSON.stringify(noTable));
   check(
     "缺表判定：旧表在读 → 返回表文本",
-    tableCheck({ changed: ["tests/mutate-check.mjs"], since: "batch-x", tableText: "abc" }).tableText === "abc",
+    tableCheck({ changed: ["immunity/tables/mutations.mjs"], since: "batch-x", tableText: "abc" }).tableText === "abc",
     "",
   );
   check(
@@ -383,7 +375,7 @@ async function block_A5_owners() {
 
   // spawn/read 声明表（2026-12-12，§L 前置 2）：正向（声明必须在 by 源码出现）+ 反向（spawn 目标必须登记）。
   {
-    const table = JSON.parse(readFileSync(join(PLUGIN, "tests", "spawn-read.json"), "utf8"));
+    const table = JSON.parse(readFileSync(join(PLUGIN, "immunity", "tables", "spawn-read.json"), "utf8"));
     const entries = Array.isArray(table.entries) ? table.entries : [];
     const sourceLines = (rel) => (existsSync(join(PLUGIN, rel)) ? readFileSync(join(PLUGIN, rel), "utf8").split(/\r?\n/) : []);
     const spawnEntries = entries.filter((entry) => entry.kind === "spawn");
@@ -406,7 +398,10 @@ async function block_A5_owners() {
     const spawned = new Set();
     for (const rel of testSources) {
       for (const line of sourceLines(rel)) {
-        if (!/spawnSync\(|spawn\(|execFile\(/.test(line)) continue;
+        const at = line.search(/spawnSync\(|spawn\(|execFile\(/);
+        if (at < 0) continue;
+        // 夹具定义里的 spawn 是字符串（如 guards-selftest 的 source: 'spawnSync(...)'），不是真调用。
+        if (line.lastIndexOf("source:", at) >= 0) continue;
         for (const match of line.matchAll(/["'`]([A-Za-z0-9_.-]+\.mjs)["'`]/g)) spawned.add(match[1]);
       }
     }
@@ -855,7 +850,6 @@ export const blocks = [
       "工具自检被剔出覆盖",
       "导出面：函数名与参数表不变",
       "未知数据文件回落全量",
-      "映射表本身不算数据夹具",
       "改套件文件只跑该套件（不回全量）",
       "导入反向边：a 的直接 importer 是 b",
     ],
@@ -883,6 +877,8 @@ export const blocks = [
       "选中集：并集去重",
       "表差分：新增条目会被选中",
       "表差分：旧表缺失时返回 null",
+      "表差分：旧表有、新表没有 → removed（覆盖损失）",
+      "表差分：旧表缺失时 removed 返回 null",
       "变异过滤：只留下目标文件在受影响集里的",
     ],
     run: async () => {

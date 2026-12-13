@@ -14,7 +14,15 @@ import { areaNodeOf } from "../lib/area-table.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN = join(HERE, "..");
-export const tally = { passed: 0, skipped: [], failures: [], produced: [] };
+export const tally = {
+  passed: 0,
+  skipped: [],
+  failures: [],
+  produced: [],
+  get names() {
+    return this.produced;
+  },
+};
 
 /**
  * 由 label 派生一个稳定的 uuid（v4 形状）作为夹具 id（2026-12-02）。

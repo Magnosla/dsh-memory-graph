@@ -1,8 +1,8 @@
-// 站点锁（决断二第 3 块，2026-12-10）：唯一生产者决定的「谁在消费」进 tests/sites-lock.json，
+// 站点锁（决断二第 3 块，2026-12-10）：唯一生产者决定的「谁在消费」进 immunity/tables/locks/sites-lock.json，
 // 与实况调用点双向对账。把「同一个决定长出第二个消费者」从靠审计发现，变成提交即红。
 //
 // 红不是坏：它说明有人新增/删掉了消费者，需要你确认这是不是同一个决定的第二个出处。
-// 加一条合法消费者：在 tests/sites-lock.json 对应 sites 项的 consumers 里加 {file, why}，
+// 加一条合法消费者：在 immunity/tables/locks/sites-lock.json 对应 sites 项的 consumers 里加 {file, why}，
 // why 写「为什么它合法地共用这个决定」；不认可就把调用方改成调生产者（参数化），别自己再推一遍。
 //
 // 局限：只认「名字 + (」的直接调用（methodCalls:false 只排掉 `x.flat(` 这类方法调用）；
@@ -14,21 +14,30 @@ import { join } from "node:path";
 import { check, PLUGIN } from "../harness.mjs";
 import { callersOf } from "../../lib/call-sites.mjs";
 import { sanitize } from "../../lib/policy-scan.mjs";
-import { GATED_DIRS } from "../../lib/layers.mjs";
+import { RUNTIME_DIRS } from "../../lib/tree.mjs";
 
 // "*" 在这里是实话：本套件读整棵生产树来算调用点（只是 covers-gap 不认这个通配）。
-export const covers = ["*", "lib/call-sites.mjs"];
+export const covers = [
+  "*",
+  "lib/call-sites.mjs",
+  "immunity/tables/locks/sites-lock.json",
+  "lib/policy-scan.mjs",
+  "lib/tree.mjs",
+];
 
-const LOCK_PATH = join(PLUGIN, "tests", "sites-lock.json");
+const LOCK_PATH = join(PLUGIN, "immunity", "tables", "locks", "sites-lock.json");
 
-// 判定面：根 *.mjs/*.js + GATED_DIRS 下的 .mjs。与 static-guards 的 productionFiles 同口径，
+// 判定面：根 *.mjs/*.js + RUNTIME_DIRS 下的 .mjs。与 static-guards 的 productionFiles 同口径，
 // 但不 import 它（它没导出）：扫描面就是锁表的判定面，改面必须是一次显式改动。
+// 2026-12-13（批5）：immunity/ 是验证工作台（数据与表），**不算消费者**——变异表 old/neu 里的
+// 源码片段会被 callersOf 当成真调用（实测 flat/assertKeyShape 各一条假红）。所以这里用 RUNTIME_DIRS，
+// 不是 GATED_DIRS；要加数据面消费者，先确认它不是「代码里的调用点」。
 function productionSources() {
   const out = [];
   for (const name of readdirSync(PLUGIN)) {
     if (/\.(mjs|js)$/.test(name)) out.push({ file: name, source: readFileSync(join(PLUGIN, name), "utf8") });
   }
-  for (const dir of GATED_DIRS) {
+  for (const dir of RUNTIME_DIRS) {
     const walk = (rel) => {
       const base = join(PLUGIN, dir, rel);
       for (const entry of readdirSync(base, { withFileTypes: true })) {
@@ -129,7 +138,37 @@ function lockProblems(lock) {
 /** 深拷贝一份锁表用于自检（不碰现场文件）。 */
 const cloneLock = (lock) => JSON.parse(JSON.stringify(lock));
 
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "站点锁：锁表可读且形状合法",
+      "站点锁：实况消费者都已登记（新增未登记＝红）",
+      "站点锁：登记的消费者都还在调（过期＝红）",
+      "站点锁：登记的函数都还在生产者里",
+      "站点锁：cli-params 的调用方不手写 argv（未知参数不再被静默忽略）",
+      "站点锁：手写 indexOf 会被抓（自检）",
+      "站点锁：手写 includes 会被抓（自检）",
+      "站点锁：正常的 parseParams 调用不误报（自检）",
+      "站点锁：加一个未登记的调用点会红（自检）",
+      "站点锁：登记的消费者不再调用也会红（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
+
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   let lock = null;
   let parseError = "";
   try {
@@ -145,7 +184,7 @@ export async function run() {
   check(
     "站点锁：实况消费者都已登记（新增未登记＝红）",
     result.added.length === 0,
-    `${result.added.join("；")}。这也可能是合法的——合法化＝在 tests/sites-lock.json 对应 consumers 里加 {file, why}（why 写为什么它该共用这个决定）；不认可就改调用方去调生产者。`,
+    `${result.added.join("；")}。这也可能是合法的——合法化＝在 immunity/tables/locks/sites-lock.json 对应 consumers 里加 {file, why}（why 写为什么它该共用这个决定）；不认可就改调用方去调生产者。`,
   );
   check(
     "站点锁：登记的消费者都还在调（过期＝红）",

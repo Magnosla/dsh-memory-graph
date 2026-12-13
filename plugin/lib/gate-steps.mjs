@@ -9,7 +9,7 @@
 
 import { join } from "node:path";
 import { needsPageRefresh, needsReload, pkgRuntimeFingerprint } from "./change-set.mjs";
-import { GATED_DIRS } from "./layers.mjs";
+import { GATED_DIRS } from "./tree.mjs";
 import { packageJsonName } from "./paths.mjs";
 
 /** 基线 vs 现树 → 改动清单（含删除：基线里有、现树没有）。

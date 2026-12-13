@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fileSha, readChecked, writeTextAtomicChecked } from "./lib/atomic.mjs";
 import { createDocSync } from "./lib/doc-sync.mjs";
+import { SUITE_NAMES } from "./tests/suite-names.mjs";
 import { bumpLocaleVersion } from "./lib/release.mjs";
 import { parseParams } from "./lib/cli-params.mjs";
 import { checkDocs, collectDocs } from "./lib/doc-policy.mjs";
@@ -42,6 +43,7 @@ const FILE_MAP = params.get("--file-map") ?? "";
 const fileMapPath =
   FILE_MAP !== "" ? resolve(FILE_MAP) : DOC !== LIVE_DOC ? join(dirname(DOC), "file-map.json") : undefined;
 const docSync = createDocSync({
+  suites: SUITE_NAMES,
   pluginDir: HERE,
   docPath: DOC,
   fileMapPath,

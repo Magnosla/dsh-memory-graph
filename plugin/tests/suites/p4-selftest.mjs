@@ -135,13 +135,68 @@ async function testWriteRejects() {
   }
 }
 
-export const covers = ["organs/ledger.mjs"];
+export const covers = [
+  "organs/ledger.mjs",
+  "lib/graph-check.mjs",
+  "lib/graph-file.mjs",
+];
+
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "testDuplicateKeyNotice",
+    asserts: [
+      "同 key 多 active 会被报出来",
+      "报的是 1 组",
+      "告警说清后果（写同 key 会被拒）",
+    ],
+    run: async () => {
+      await prologue();
+      await testDuplicateKeyNotice();
+    },
+  },
+  {
+    name: "testCleanGraphSilent",
+    asserts: [
+      "正常图不报同 key",
+    ],
+    run: async () => {
+      await prologue();
+      await testCleanGraphSilent();
+    },
+  },
+  {
+    name: "testGraphInvariants",
+    asserts: [
+      "同 key 双 active 被认出",
+      "自指边被认出",
+      "重复边被认出",
+      "非时间的 ts 被认出",
+      "盘上校验用同一张状态表",
+    ],
+    run: async () => {
+      await prologue();
+      await testGraphInvariants();
+    },
+  },
+  {
+    name: "testWriteRejects",
+    asserts: [
+      "写端拒非法 status",
+      "写端拒非 uuid 的 id",
+      "link 造不出取代边",
+    ],
+    run: async () => {
+      await prologue();
+      await testWriteRejects();
+    },
+  },
+];
 
 export async function run() {
-  await runEach([
-    ["testDuplicateKeyNotice", testDuplicateKeyNotice],
-    ["testCleanGraphSilent", testCleanGraphSilent],
-    ["testGraphInvariants", testGraphInvariants],
-    ["testWriteRejects", testWriteRejects],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

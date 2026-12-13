@@ -1,7 +1,7 @@
-// 孔卡接入点（#5，报告模式）：声明源 = immunity/tables/holes.mjs；实况源 = tests/holes-scan.mjs 的推导。
+// 职责声明接入点（#5，报告模式）：声明源 = immunity/tables/boundary-points.mjs；实况源 = tests/boundary-points-scan.mjs 的推导。
 //
 // 五类条目：
-//   no-decl          实况有孔、表上没有
+//   no-decl          实况有边界点、表上没有
 //   no-live          表上有、实况没有
 //   unknown-live     实况推导出的 duty ∉ 表上声明的 duties（hint 写「职能超出声明」）
 //   duty-unsupported 表上声明的 duty ∉ 实况推导（hint 写「声明缺推导支撑」）——双向对拍的反向半边
@@ -9,17 +9,17 @@
 //
 // 报告模式：compare 只产条目、不判红；直接跑本文件打印条目并 exit 0（同 decl-engine 的 report 约定）。
 // 对拍口径（2026-12-12 用户裁定）：duties 双向——推导多出（unknown-live）与声明多出（duty-unsupported）都红。
-// 动态派发/静态真看不见的孔不许 weaken 规则：进 DUTY_UNSUPPORTED_EXEMPT（≤2 条，每条写 id、duty、why
-// 与「凭什么认为它确实执行该能力」）。
+// 2026-12-13（批4b）：原 DUTY_UNSUPPORTED_EXEMPT（反向豁免，≤2 条）已删——它 0 条、没豁免任何东西，
+// 留着只是"以后再说"的口子。真出现静态看不见的动态派发时，先讨论判据/识别器，不要再加表。
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { HOLES } from "../../immunity/tables/holes.mjs";
-import { DUTIES, live as scanLive } from "../holes-scan.mjs";
+import { HOLES } from "../../immunity/tables/boundary-points.mjs";
+import { DUTIES, live as scanLive } from "../boundary-points-scan.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // plugin/tests/decl
 const PLUGIN = resolve(HERE, "..", ".."); // plugin 树
 
-export const name = "holes";
+export const name = "boundary-points";
 
 /** 声明表：{ entries: { id: { id, family, duties, why } } }。 */
 export const decl = { entries: Object.fromEntries(HOLES.map((hole) => [hole.id, hole])) };
@@ -35,9 +35,6 @@ export function live(ctx = {}) {
 const ID_RE = /^[^:]+::[^#]+#(?:(?:tool-execute)|(?:op-branch)|(?:cli-params)|(?:config-read)|(?:env-read)|(?:event-handler)|(?:render-exit)|(?:host-register))$/;
 const DUTY_SET = new Set(DUTIES);
 
-/** duty-unsupported 豁免（≤2 条）：静态真看不见的动态派发孔。每条写清「凭什么认为它确实执行该能力」。 */
-export const DUTY_UNSUPPORTED_EXEMPT = [];
-
 function problemsOf(declared) {
   const problems = [];
   if (declared === null || typeof declared !== "object" || Array.isArray(declared)) return ["decl.entries 必须是对象"];
@@ -52,7 +49,7 @@ function problemsOf(declared) {
     if (!Array.isArray(entry.duties)) problems.push(`${id}: duties 必须是数组`);
     else if (entry.duties.length === 0) {
       // 2026-12-12 定稿：cli-params 允许空 duties（纯编排/只打印入口），但 why 必须写明该判据。
-      if (!id.endsWith("#cli-params")) problems.push(`${id}: 非 cli-params 孔的 duties 不能为空`);
+      if (!id.endsWith("#cli-params")) problems.push(`${id}: 非 cli-params 边界点的 duties 不能为空`);
       else if (typeof entry.why !== "string" || !entry.why.includes("纯编排") || !entry.why.includes("不碰能力")) {
         problems.push(`${id}: cli-params 空 duties 时 why 必须写明「纯编排/只打印，不碰能力」`);
       }
@@ -69,7 +66,7 @@ function problemsOf(declared) {
 export function compare(declTable, liveTable) {
   const declared = declTable?.entries;
   const problems = problemsOf(declared);
-  if (problems.length > 0) throw new Error(`孔卡声明表形状不对：${problems.slice(0, 5).join("；")}`);
+  if (problems.length > 0) throw new Error(`职责声明声明表形状不对：${problems.slice(0, 5).join("；")}`);
   if (liveTable === null || typeof liveTable !== "object" || liveTable.holes === null || typeof liveTable.holes !== "object") {
     throw new Error("live 必须是 { holes, unknownShapes }");
   }
@@ -77,7 +74,7 @@ export function compare(declTable, liveTable) {
   for (const [id, liveHole] of Object.entries(liveTable.holes)) {
     const entry = declared[id];
     if (entry === undefined) {
-      entries.push({ key: id, kind: "no-decl", live: { duties: liveHole.duties, family: liveHole.family }, hint: "实况有孔、表上没有——补进 immunity/tables/holes.mjs（按 family 成族）。" });
+      entries.push({ key: id, kind: "no-decl", live: { duties: liveHole.duties, family: liveHole.family }, hint: "实况有边界点、表上没有——补进 immunity/tables/boundary-points.mjs（按 family 成族）。" });
       continue;
     }
     const extra = liveHole.duties.filter((duty) => !entry.duties.includes(duty));
@@ -90,23 +87,21 @@ export function compare(declTable, liveTable) {
         hint: `职能超出声明：推导多出 ${extra.join("、")}——要么补进 duties（并写 why），要么收窄实现。`,
       });
     }
-    // 反向半边：声明有、推导没有 → duty-unsupported（豁免只认具名 id+duty，≤2）。
-    const unsupported = entry.duties.filter(
-      (duty) => !liveHole.duties.includes(duty) && !DUTY_UNSUPPORTED_EXEMPT.some((exempt) => exempt.id === id && exempt.duty === duty),
-    );
+    // 反向半边：声明有、推导没有 → duty-unsupported（判据不豁免：先讨论识别器或声明）。
+    const unsupported = entry.duties.filter((duty) => !liveHole.duties.includes(duty));
     if (unsupported.length > 0) {
       entries.push({
         key: id,
         kind: "duty-unsupported",
         decl: { duties: entry.duties },
         live: { duties: liveHole.duties },
-        hint: `声明缺推导支撑：声明多出 ${unsupported.join("、")}——能力发生在别处就删声明，识别器漏了就补词；确属动态派发才进 DUTY_UNSUPPORTED_EXEMPT（≤2，写 why）。`,
+        hint: `声明缺推导支撑：声明多出 ${unsupported.join("、")}——能力发生在别处就删声明，识别器漏了就补词。`,
       });
     }
   }
   for (const id of Object.keys(declared)) {
     if (liveTable.holes[id] === undefined) {
-      entries.push({ key: id, kind: "no-live", decl: { duties: declared[id].duties }, hint: "表上有、实况没有——孔没了或形状变了，核对后删/改声明。" });
+      entries.push({ key: id, kind: "no-live", decl: { duties: declared[id].duties }, hint: "表上有、实况没有——边界点没了或形状变了，核对后删/改声明。" });
     }
   }
   for (const unknown of liveTable.unknownShapes ?? []) {
@@ -114,7 +109,7 @@ export function compare(declTable, liveTable) {
       key: `${unknown.file}::<unknown-shape>#${unknown.rule}`,
       kind: "unknown-shape",
       live: { rule: unknown.rule, line: unknown.line },
-      hint: `推导器认不出类别的边界语义（${unknown.rule}，:${unknown.line}）：先判它该不该是孔，再决定扩形状词表还是收口。`,
+      hint: `推导器认不出类别的边界语义（${unknown.rule}，:${unknown.line}）：先判它该不该是边界点，再决定扩形状词表还是收口。`,
     });
   }
   entries.sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : left.kind < right.kind ? -1 : left.kind > right.kind ? 1 : 0));
@@ -137,10 +132,10 @@ function countKinds(entries) {
 
 function realTreeDeclaredBaseline() {
   const ids = Object.keys(decl.entries);
-  if (ids.length !== 85) throw new Error(`孔卡表应有 85 条，实得 ${ids.length}`);
+  if (ids.length !== 85) throw new Error(`职责声明表应有 85 条，实得 ${ids.length}`);
 }
 
-/** H1：8 类形状都能被识别（合成夹具；每类恰好 1 孔）。 */
+/** H1：8 类形状都能被识别（合成夹具；每类恰好 1 边界点）。 */
 function shapeVocabularyCanary() {
   const sources = [
     { file: "tools/fake.mjs", source: 'export function createFake({ defineTool }) {\n  return defineTool({ name: "fake_tool", description: "", parameters: {}, async execute() { return {}; } });\n}\n' },
@@ -157,32 +152,32 @@ function shapeVocabularyCanary() {
   const expected = ["tool-execute", "op-branch", "cli-params", "config-read", "env-read", "event-handler", "render-exit", "host-register"];
   const missing = expected.filter((shape) => !shapes.has(shape));
   if (missing.length > 0) throw new Error(`没认出的形状：${missing.join("、")}（实得 ${[...shapes].join("、") || "空"}）`);
-  if (holes.length !== expected.length) throw new Error(`合成夹具应恰好 ${expected.length} 孔，实得 ${holes.length} 孔：${holes.map((hole) => hole.id).join(" | ")}`);
+  if (holes.length !== expected.length) throw new Error(`合成夹具应恰好 ${expected.length} 边界点，实得 ${holes.length} 边界点：${holes.map((hole) => hole.id).join(" | ")}`);
 }
 
-/** H2：表空 → live 里每个孔都报 no-decl；当前树应为 85。 */
+/** H2：表空 → live 里每个边界点都报 no-decl；当前树应为 85。 */
 function emptyTableShowsNoDecl() {
   const liveTable = realLive();
   const entries = compare({ entries: {} }, liveTable);
   const noDecl = entries.filter((entry) => entry.kind === "no-decl");
   const liveCount = Object.keys(liveTable.holes).length;
   if (noDecl.length !== liveCount) throw new Error(`表空应报 ${liveCount} 条 no-decl，实得 ${noDecl.length}`);
-  if (noDecl.length !== 85) throw new Error(`当前树孔数应为 85（口径基线），实得 ${noDecl.length}`);
+  if (noDecl.length !== 85) throw new Error(`当前树边界点数应为 85（口径基线），实得 ${noDecl.length}`);
 }
 
-/** H3：表里加一个假孔 → no-live。 */
+/** H3：表里加一个假边界点 → no-live。 */
 function fakeDeclaredShowsNoLive() {
   const fake = "lib/fake.mjs::nobody#tool-execute";
-  const entries = compare({ entries: { ...SELF_DECL.entries, [fake]: { id: fake, family: "lib/fake", duties: ["read"], why: "测试假孔" } } }, realLive());
+  const entries = compare({ entries: { ...SELF_DECL.entries, [fake]: { id: fake, family: "lib/fake", duties: ["read"], why: "测试假边界点" } } }, realLive());
   const hit = entries.find((entry) => entry.key === fake && entry.kind === "no-live");
-  if (hit === undefined) throw new Error(`假孔应报 no-live：${entries.filter((entry) => entry.key === fake).map((entry) => entry.kind).join(",") || "没有条目"}`);
+  if (hit === undefined) throw new Error(`假边界点应报 no-live：${entries.filter((entry) => entry.key === fake).map((entry) => entry.kind).join(",") || "没有条目"}`);
 }
 
-/** H4：把某孔 duties 改缺一项 → unknown-live 点名（当前树确定有一项推导 duty）。 */
+/** H4：把某边界点 duties 改缺一项 → unknown-live 点名（当前树确定有一项推导 duty）。 */
 function missingDutyShowsUnknownLive() {
   const liveTable = realLive();
   const target = Object.keys(liveTable.holes).find((id) => liveTable.holes[id].duties.length >= 2);
-  if (target === undefined) throw new Error("没有可测的孔（所有孔 duty 都 <2）");
+  if (target === undefined) throw new Error("没有可测的边界点（所有边界点 duty 都 <2）");
   const declared = { ...SELF_DECL };
   const truncated = { ...declared[target], duties: declared[target].duties.slice(0, -1) };
   const entries = compare({ entries: { ...declared, [target]: truncated } }, liveTable);
@@ -203,30 +198,22 @@ function unknownShapeIsReported() {
 function realTreeCompareEmpty() {
   const entries = compare(decl, realLive());
   if (entries.length !== 0) {
-    throw new Error(`真实树孔卡对拍应 0 条，实得 ${entries.length} 条：${entries.slice(0, 3).map((entry) => `${entry.kind} ${entry.key}`).join(" | ")}`);
+    throw new Error(`真实树职责声明对拍应 0 条，实得 ${entries.length} 条：${entries.slice(0, 3).map((entry) => `${entry.kind} ${entry.key}`).join(" | ")}`);
   }
 }
 
-/** H7：表自身形状（id 格式 / duties 词表 / family / why / 85 条）+ 反向豁免形状（≤2、具名、写 why）。 */
+/** H7：表自身形状（id 格式 / duties 词表 / family / why / 85 条）。反向豁免已删（批4b）。 */
 function tableShapeValid() {
   realTreeDeclaredBaseline();
   const problems = problemsOf(decl.entries);
   if (problems.length > 0) throw new Error(problems.join("；"));
-  const exemptProblems = [];
-  if (DUTY_UNSUPPORTED_EXEMPT.length > 2) exemptProblems.push(`duty-unsupported 豁免 ${DUTY_UNSUPPORTED_EXEMPT.length} 条 > 2`);
-  for (const exempt of DUTY_UNSUPPORTED_EXEMPT) {
-    if (typeof exempt?.id !== "string" || SELF_DECL[exempt.id] === undefined) exemptProblems.push(`${exempt?.id ?? "?"}: 豁免 id 不是表里的孔`);
-    if (!DUTY_SET.has(exempt?.duty)) exemptProblems.push(`${exempt?.id ?? "?"}: 豁免 duty 非法 ${JSON.stringify(exempt?.duty)}`);
-    if (typeof exempt?.why !== "string" || exempt.why.trim() === "") exemptProblems.push(`${exempt?.id ?? "?"}: 豁免缺 why`);
-  }
-  if (exemptProblems.length > 0) throw new Error(exemptProblems.join("；"));
 }
 
 /** H8：声明多写一个假 duty → duty-unsupported 点名（双向的反向半边）。 */
 function declaredExtraDutyShowsUnsupported() {
   const liveTable = realLive();
   const target = Object.keys(liveTable.holes).find((id) => DUTIES.some((duty) => !liveTable.holes[id].duties.includes(duty)));
-  if (target === undefined) throw new Error("没有可造反向红例的孔（所有孔的 duty 都占满 8 词表）");
+  if (target === undefined) throw new Error("没有可造反向红例的边界点（所有边界点的 duty 都占满 8 词表）");
   const extraDuty = DUTIES.find((duty) => !liveTable.holes[target].duties.includes(duty));
   const declared = { ...SELF_DECL, [target]: { ...SELF_DECL[target], duties: [...SELF_DECL[target].duties, extraDuty] } };
   const entries = compare({ entries: declared }, liveTable);
@@ -237,14 +224,14 @@ function declaredExtraDutyShowsUnsupported() {
 }
 
 export const checks = [
-  ["孔卡：8 类形状都能识别（合成夹具）", shapeVocabularyCanary],
-  ["孔卡：表空 → live 全报 no-decl（85）", emptyTableShowsNoDecl],
-  ["孔卡：假孔 → no-live", fakeDeclaredShowsNoLive],
-  ["孔卡：duties 改缺一项 → unknown-live", missingDutyShowsUnknownLive],
-  ["孔卡：声明多写 duty → duty-unsupported", declaredExtraDutyShowsUnsupported],
-  ["孔卡：词表外形状 → unknown-shape", unknownShapeIsReported],
-  ["孔卡：真实树声明 == 实况（0 条）", realTreeCompareEmpty],
-  ["孔卡：表自身形状与 85 条基线（含反向豁免 ≤2）", tableShapeValid],
+  ["职责声明：8 类形状都能识别（合成夹具）", shapeVocabularyCanary],
+  ["职责声明：表空 → live 全报 no-decl（85）", emptyTableShowsNoDecl],
+  ["职责声明：假边界点 → no-live", fakeDeclaredShowsNoLive],
+  ["职责声明：duties 改缺一项 → unknown-live", missingDutyShowsUnknownLive],
+  ["职责声明：声明多写 duty → duty-unsupported", declaredExtraDutyShowsUnsupported],
+  ["职责声明：词表外形状 → unknown-shape", unknownShapeIsReported],
+  ["职责声明：真实树声明 == 实况（0 条）", realTreeCompareEmpty],
+  ["职责声明：表自身形状与 85 条基线", tableShapeValid],
 ];
 
 async function main() {
@@ -262,7 +249,7 @@ async function main() {
   // 报告模式：直接跑本文件打印条目、恒 exit 0（条目不判红；判红在 decl 套件的 checks）。
   const entries = compare(decl, realLive());
   const counts = countKinds(entries);
-  console.log(`\n孔卡报告：${entries.length} 条${entries.length === 0 ? "" : `（${Object.entries(counts).map(([kind, count]) => `${kind} ${count}`).join("、")}）`}`);
+  console.log(`\n职责声明报告：${entries.length} 条${entries.length === 0 ? "" : `（${Object.entries(counts).map(([kind, count]) => `${kind} ${count}`).join("、")}）`}`);
   for (const entry of entries.slice(0, 20)) console.log(`  ${entry.kind} ${entry.key}`);
   process.exitCode = failed > 0 ? 1 : 0;
 }

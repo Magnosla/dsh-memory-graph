@@ -4,8 +4,33 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { isAbsolute, join, posix } from "node:path";
 import { check, errorHint, freshRoot, PLUGIN } from "../harness.mjs";
 import { makeHarness } from "../plugin-harness.mjs";
-import { headerDependencyClaims, isAllowedImport, sanitize } from "../../lib/policy-scan.mjs";
-import { GATED_DIRS, RUNTIME_DIRS, libWriteProblems } from "../../lib/layers.mjs";
+import { checkAtomicWriters, headerDependencyClaims, isAllowedImport, sanitize } from "../../lib/policy-scan.mjs";
+import { GATED_DIRS, RUNTIME_DIRS } from "../../lib/tree.mjs";
+import { libWriteProblems } from "../../immunity/layer-rules.mjs";
+import {
+  EXEMPTION_REGISTRY,
+  callChecker,
+  checkAtomicWriterEntries,
+  checkClaimsExempt,
+  checkHostCtxLists,
+  checkLibWriters,
+  checkUntestedEntries,
+  checkWhyTargets,
+  checkZeroConsumerExempt,
+  checkerUsage,
+} from "../exemption-face.mjs";
+import { FACTS, ZERO_CONSUMER_EXEMPT } from "../../immunity/tables/facts.mjs";
+import { DECLARED_SURFACE } from "../../immunity/registry/declared-surface.mjs";
+import { DERIVED_EVIDENCE_EXCEPTIONS } from "../decl/render.mjs";
+import {
+  checkCodeFaceExclusion,
+  checkRenderDiaryFlat,
+  checkRenderIndexStatusText,
+} from "../exemption-face.mjs";
+import { registryProblems, scanExemptions } from "../exemption-scan.mjs";
+import { FACE_REGISTRY } from "../../immunity/registry/face-registry.mjs";
+import { checkFaceRegistry } from "../face-registry-scan.mjs";
+import { literalCheckNames } from "../../lib/check-names.mjs";
 import { createLedger } from "../../organs/ledger.mjs";
 import { isManualLinkType, isLinkType, isSupersedes, linkRank, linkTypes } from "../../lib/links.mjs";
 import { canarySha } from "../../lib/state-read.mjs";
@@ -30,9 +55,101 @@ import { NEEDS as CHANGELOG_NEEDS } from "../../lib/changelog-guard.mjs";
 import { NEEDS as DOCS_NEEDS } from "../../lib/docs-backup.mjs";
 import { scanCalls } from "../calls-scan.mjs";
 import { HOST_CONTRACTS } from "../../immunity/tables/host-contracts.mjs";
+import { HOST_TOOL_FACE } from "../../immunity/tables/host-tool-face.mjs";
+import { rewriteFaceTools } from "../../lib/rewrite-face.mjs";
+import { checkHostTools } from "../host-tools-scan.mjs";
+import { HOST_SERVICES } from "../../wire/host.mjs";
+
+// 2026-12-13（批4b）：豁免表从各块里提到模块级——豁免面（S19）要拿它们跑条目侧校验
+// （why 非空 / 目标存在），不能因为"定义在函数里"就只判表外红。
+const CJK_BRANCH_EXEMPT = [
+  {
+    file: "lib/changelog.mjs",
+    literal: "## 附：",
+    why: "解析变更记录的附录标题：格式由本插件定义，改格式时解析器与生成器一起改，不会静默失效",
+  },
+  {
+    file: "lib/doc-sync.mjs",
+    literal: "（自动）",
+    why: "解析手册文件地图里的角色标记：同样是格式契约，读写两侧同改",
+  },
+];
+const REVISION_LITERAL_EXEMPT = [
+  { file: "lib/node-tables.mjs", why: "REVISIONS（compact/keep）的定义处" },
+  { file: "lib/links.mjs", why: "PLAN_KINDS（keep/update/create/drop）的定义处" },
+  { file: "backup.mjs", why: "row.keep 是备份清单的输出标签（第三语义），不是枚举复制" },
+];
+const COMPUTED_CALL_EXEMPT = [{ file: "lib/verify/pool.mjs", line: 34, why: "worker 池按索引取任务回调（池分发），是必要形态" }];
+const HOST_CTX_WHITELIST = ["index.js", "client.js"];
+const HOST_CTX_EXEMPT = [
+  { file: "check-injection.mjs", why: "体检入口：在自造的假 ctx 上跑一次 apply，只看组装面，不碰宿主" },
+  { file: "lib/entry-surface.mjs", why: "入口面夹具：在假 ctx 上跑 apply，捕获组装面" },
+];
+// 2026-12-13（批6c）：代码面扫描排除的表——不是生产代码（变异数据），数据面由表登记管。
+// 排除本身是一份豁免：它登记在 immunity/registry/exemption-registry.mjs，checker 在 S19 里跑
+// （文件存在 + 已登记为表）。新增排除必须先登记，别在 productionFiles 里悄悄加一行。
+const CODE_FACE_EXCLUDED_TABLES = [
+  {
+    file: "immunity/tables/mutations.mjs",
+    symbol: "MUTATIONS",
+    why: "变异数据（old/neu 里故意含 index.js、key 归一文本等），不是生产代码；代码面扫描跳过它，数据面由 DECLARED_SURFACE/tables-scan 管。",
+  },
+];
 
 // covers-gap 不认 "*"（2026-12-04 已核），新文件必须点名——否则"全树静态检查"只是没分类。
-export const covers = ["*", "lib/contracts.mjs", "lib/scope.mjs", "lib/call-sites.mjs", "immunity/tables/host-contracts.mjs", "lib/policy-scan.mjs", "tools/read.mjs", "domains/intake.mjs", "lib/layers.mjs", "tools/search.mjs", "organs/usage.mjs", "lib/graph-check.mjs", "lib/paths.mjs", "lib/guard-path.mjs"];
+export const covers = [
+  "*",
+  "lib/contracts.mjs",
+  "lib/scope.mjs",
+  "lib/call-sites.mjs",
+  "immunity/tables/host-contracts.mjs",
+  "lib/policy-scan.mjs",
+  "tools/read.mjs",
+  "domains/intake.mjs",
+  "lib/tree.mjs",
+  "immunity/layer-rules.mjs",
+  "tools/search.mjs",
+  "organs/usage.mjs",
+  "lib/graph-check.mjs",
+  "lib/paths.mjs",
+  "lib/guard-path.mjs",
+  "wire/host.mjs",
+  "immunity/tables/host-tool-face.mjs",
+  "tests/host-tools-scan.mjs",
+  "immunity/tables/locks/claims-lock.json",
+  "immunity/registry/face-registry.mjs",
+  "immunity/registry/declared-surface.mjs",
+  "immunity/registry/exemption-registry.mjs",
+  "tests/face-registry-scan.mjs",
+  "domains/recall.mjs",
+  "lib/backup-guard.mjs",
+  "lib/changelog-guard.mjs",
+  "lib/changelog.mjs",
+  "lib/check-names.mjs",
+  "lib/confirm.mjs",
+  "lib/diary-write.mjs",
+  "lib/doc-guard.mjs",
+  "lib/doc-refs.mjs",
+  "lib/docs-backup.mjs",
+  "lib/format.mjs",
+  "lib/gate-report.mjs",
+  "lib/links.mjs",
+  "lib/mutation-lock.mjs",
+  "lib/node-tables.mjs",
+  "lib/recall-gate.mjs",
+  "lib/reload-guard.mjs",
+  "lib/rewrite-face.mjs",
+  "lib/shell-tools.mjs",
+  "lib/state-read.mjs",
+  "lib/text.mjs",
+  "lib/tool-face.mjs",
+  "lib/turn-kind.mjs",
+  "lib/write-guard.mjs",
+  "organs/areas.mjs",
+  "organs/ledger.mjs",
+  "tools/ps.mjs",
+  "tools/relations.mjs",
+];
 
 function walk(dir, prefix) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -46,18 +163,33 @@ function productionFiles() {
   const files = readdirSync(PLUGIN)
     .filter((name) => /\.(mjs|js)$/.test(name))
     .map((name) => join(PLUGIN, name));
-  // 目录清单只从 LAYERS 读：手写清单漏过 domains（2026-11-22 审计发现），扫描面缺一层等于守卫没管它。
+  // 目录清单只从 LAYERS 读（数据在 lib/tree.mjs，规则在 immunity/layer-rules.mjs）：手写清单漏过 domains
+  // （2026-11-22 审计发现），扫描面缺一层等于守卫没管它。
+  // 排除的表来自 CODE_FACE_EXCLUDED_TABLES（不是就地写死）——排除本身登记在豁免面，S19 跑它的 checker。
+  const excludedTables = new Set(CODE_FACE_EXCLUDED_TABLES.map((entry) => entry.file));
   for (const dir of GATED_DIRS) {
     const base = join(PLUGIN, dir);
-    for (const rel of walk(base, "")) if (rel.endsWith(".mjs")) files.push(join(base, rel));
+    for (const rel of walk(base, "")) {
+      if (excludedTables.has(`${dir}/${rel}`)) continue;
+      if (rel.endsWith(".mjs")) files.push(join(base, rel));
+    }
   }
   return files;
+}
+
+// 改写面（2026-12-13）：可改写工具的工具名字面量只许出现在 lib/rewrite-face.mjs。
+// 判据是「剥注释后的字符串字面量」：注释里解释 grep/glob 不算第二处；面外再写一行
+// `exec?.name === "glob"` 就会被点名。entries: [{ rel, src }]（src 已是剥注释的代码）。
+function rewriteFaceLiteralHits(entries, tools) {
+  return entries.flatMap(({ rel, src }) =>
+    tools.flatMap((tool) => (src.includes(`"${tool}"`) || src.includes(`'${tool}'`) ? [`${rel}:${tool}`] : [])),
+  );
 }
 
 // 声明锁（2026-12-10 判据 2）：注释里「A 与 B 必须一致 / 共用这一份」式承诺，
 // 必须指出成对断言（测试名 + 套件，或 mutate-check 的变异用例）；指不出就改注释。
 // 收的是「两个东西必须一样」的承诺；对象同一性（同一份文件/字节/记录）与过去时缺陷回顾
-// 不算承诺，逐条登记在 tests/claims-lock.json 的 exempt 里并写理由。
+// 不算承诺，逐条登记在 immunity/tables/locks/claims-lock.json 的 exempt 里并写理由。
 const PROMISE_RE =
   /共用这一份|共用同一份|共用一份|同一份|两处口径|口径若分家|口径一致|必须同源|必须一致|必须用同一份|必须来自同一份|别再各写|同源/;
 
@@ -404,6 +536,103 @@ async function block_S4_host_mentions() {
     danglingCanary.join("；") || "没抓红",
   );
 
+  // ===== 2026-12-13（宿主工具面）：工具名/参数名/渲染标记的声明面 = lib/host-tool-face.mjs =====
+  // 旧规则把工具名抄在 HC-3 的 hostTools 里、只认 `.name === "<tool>"` 一种写法；现在工具面单独成表，
+  // 判据在 tests/host-tools-scan.mjs（纯函数，输入全注入）：no-decl / no-consumer / no-live / crossFace / shape。
+  // 宿主注册集与宿主版本没有静态实况：环境没给（DSH_HOST_TOOLS / DSH_HOST_VER）时出报告行，不静默。
+  const formatHostToolProblems = (list) =>
+    list.length === 0 ? "" : `${list.slice(0, 5).join("；")}${list.length > 5 ? `；…共 ${list.length} 条` : ""}`;
+  function hostRegisteredFromEnv() {
+    const raw = String(process.env.DSH_HOST_TOOLS ?? "").trim();
+    return raw === "" ? null : raw.split(",").map((name) => name.trim()).filter((name) => name !== "");
+  }
+  function hostVersionFromEnv() {
+    const raw = String(process.env.DSH_HOST_VER ?? "").trim();
+    return raw === "" ? null : raw;
+  }
+  const hostToolsReport = checkHostTools({
+    table: HOST_TOOL_FACE,
+    contracts: HOST_CONTRACTS,
+    runtimeSources: runtimeSpreadSources,
+    rewriteTools: rewriteFaceTools(),
+    shellTools: shellToolNames(),
+    toolFace: toolFaceNames(),
+    hostRegistered: hostRegisteredFromEnv(),
+    hostVer: hostVersionFromEnv(),
+    expectedHostVer: HOST_CONTRACTS.find((contract) => contract.id === "HC-3")?.assumedAt?.hostVer ?? null,
+  });
+  for (const line of hostToolsReport.report) console.log(`  宿主工具面报告：${line}`);
+  check("宿主工具面：表形状（tool 唯一、args/why/读取点齐备）", hostToolsReport.shape.length === 0, formatHostToolProblems(hostToolsReport.shape));
+  check("宿主工具面：运行期提到的工具名/参数/渲染标记都在面里（no-decl 为空）", hostToolsReport.noDecl.length === 0, formatHostToolProblems(hostToolsReport.noDecl));
+  check("宿主工具面：每条都有消费者（no-consumer 为空）", hostToolsReport.noConsumer.length === 0, formatHostToolProblems(hostToolsReport.noConsumer));
+  check("宿主工具面：宿主注册集覆盖表（no-live 为空；注册集不可得时只报告）", hostToolsReport.noLive.length === 0, formatHostToolProblems(hostToolsReport.noLive));
+  check("宿主工具面：与 REWRITE_FACE / SHELL_TOOLS / TOOL_FACE / 契约交叉一致（crossFace 为空）", hostToolsReport.crossFace.length === 0, formatHostToolProblems(hostToolsReport.crossFace));
+
+  // ===== 七条判据的注入式自检（合成表/合成源证红）=====
+  const syntheticEntry = (over = {}) => ({
+    tool: "ghost",
+    hostPackage: null,
+    args: [],
+    plugin: { rewrites: false, shell: false, registers: false },
+    argsReaders: [],
+    contract: null,
+    why: "自检合成条目",
+    ...over,
+  });
+  const scanSynthetic = (over = {}) =>
+    checkHostTools({
+      table: [syntheticEntry()],
+      contracts: [],
+      runtimeSources: [],
+      rewriteTools: [],
+      shellTools: [],
+      toolFace: [],
+      hostRegistered: ["ghost"],
+      ...over,
+    });
+
+  const ghostTool = scanSynthetic({ table: [], runtimeSources: [{ rel: "lib/synthetic-tool.mjs", src: 'if (exec?.name === "ghost") {}' }] });
+  check("宿主工具面：比较未登记工具名 → no-decl（自检）", ghostTool.noDecl.some((line) => line.includes("ghost")), ghostTool.noDecl.join("；"));
+
+  const ghostArg = scanSynthetic({
+    table: [syntheticEntry({ tool: "glob", args: ["pattern"], argsReaders: ["lib/glob-guard.mjs"] })],
+    runtimeSources: [{ rel: "lib/synthetic-arg.mjs", src: "const p = args.pattern;" }],
+  });
+  const argAllowed = scanSynthetic({
+    table: [syntheticEntry({ tool: "glob", args: ["pattern"], argsReaders: ["lib/glob-guard.mjs"] })],
+    runtimeSources: [{ rel: "lib/glob-guard.mjs", src: "const p = args.pattern;" }],
+  });
+  check("宿主工具面：参数读取点在名单外 → no-decl；在名单内 → 放行（自检）", ghostArg.noDecl.some((line) => line.includes("pattern")) && argAllowed.noDecl.length === 0, ghostArg.noDecl.join("；"));
+
+  const markerContract = [{ id: "HC-4", hostPackage: "pkg", renderMarkers: ["Found ("] }];
+  const ghostMarker = scanSynthetic({ contracts: markerContract, runtimeSources: [{ rel: "lib/synthetic-marker.mjs", src: "const m = /Found (\\d+)/.exec(text);" }] });
+  const markerAllowed = scanSynthetic({ contracts: markerContract, runtimeSources: [{ rel: "lib/synthetic-marker.mjs", src: "// 契约见 host-contracts.mjs#HC-4\nconst m = /Found (\\d+)/.exec(text);" }] });
+  check("宿主工具面：渲染标记没引用契约 → no-decl；带引用 → 放行（自检）", ghostMarker.noDecl.some((line) => line.includes("Found")) && markerAllowed.noDecl.length === 0, ghostMarker.noDecl.join("；"));
+
+  const ghostConsumer = scanSynthetic({ table: [syntheticEntry({ tool: "ghost" })] });
+  const ghostReader = scanSynthetic({ table: [syntheticEntry({ tool: "ghost", argsReaders: ["lib/missing-reader.mjs"] })] });
+  check("宿主工具面：零消费者 / argsReader 不存在 → no-consumer（自检）", ghostConsumer.noConsumer.some((line) => line.includes("ghost")) && ghostReader.noConsumer.some((line) => line.includes("missing-reader")), ghostReader.noConsumer.join("；"));
+
+  const missingHost = scanSynthetic({ hostRegistered: ["other"] });
+  const unreportedHost = scanSynthetic({ hostRegistered: null });
+  check("宿主工具面：注册集缺工具 → no-live；注册集不可得 → 报告行（自检）", missingHost.noLive.some((line) => line.includes("ghost")) && unreportedHost.noLive.length === 0 && unreportedHost.report.length > 0, missingHost.noLive.join("；"));
+
+  const crossCases = [
+    scanSynthetic({ rewriteTools: ["ghost"] }),
+    scanSynthetic({ shellTools: ["ghost"] }),
+    scanSynthetic({ toolFace: ["ghost"] }),
+    scanSynthetic({ table: [syntheticEntry({ tool: "ghost", plugin: { rewrites: false, shell: false, registers: true } })] }),
+    scanSynthetic({ table: [syntheticEntry({ tool: "ghost", contract: "HC-99" })] }),
+    scanSynthetic({ contracts: [{ id: "HC-3", hostPackage: "pkg", hostToolFace: true }] }),
+  ];
+  check("宿主工具面：交叉面六类红证都能抓（自检）", crossCases.every((item) => item.crossFace.length === 1), crossCases.map((item) => item.crossFace.join("；")).join(" | "));
+
+  const shapeCases = [scanSynthetic({ table: [syntheticEntry(), syntheticEntry()] }), scanSynthetic({ table: [syntheticEntry({ why: "" })] })];
+  check("宿主工具面：形状问题（tool 重复、why 空）→ shape（自检）", shapeCases[0].shape.length >= 1 && shapeCases[1].shape.length >= 1, shapeCases.map((item) => item.shape.join("；")).join(" | "));
+
+  const verMismatch = scanSynthetic({ hostVer: "9.9.9", expectedHostVer: "0.2.2-rc.5" });
+  check("宿主工具面：hostVer 不匹配 → 报告行，不判红（自检）", verMismatch.report.some((line) => line.includes("hostVer")) && verMismatch.crossFace.length === 0, verMismatch.report.join("；"));
+
 }
 
 async function block_S5_bijection() {
@@ -465,18 +694,6 @@ async function block_S6_cjk() {
   // 运行期层禁止把中文文案当分支判据：`.includes/startsWith/endsWith("<中文…>")` 与
   // `.indexOf("<中文…>") >= 0`。文案改一个字，判据就静默失效（本次修的就是 smoke 靠「失败」两字识别）。
   // 豁免只给**文档结构标记**（解析器与生成器一起改，不存在静默失效），每条写 why；其余一律红。
-  const CJK_BRANCH_EXEMPT = [
-    {
-      file: "lib/changelog.mjs",
-      literal: "## 附：",
-      why: "解析变更记录的附录标题：格式由本插件定义，改格式时解析器与生成器一起改，不会静默失效",
-    },
-    {
-      file: "lib/doc-sync.mjs",
-      literal: "（自动）",
-      why: "解析手册文件地图里的角色标记：同样是格式契约，读写两侧同改",
-    },
-  ];
   const CJK_TEXT_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
   const cjkExemptKey = (rel, literal) => `${rel}\u0000${literal}`;
   const cjkBranchHits = (entries, exemptions = CJK_BRANCH_EXEMPT) => {
@@ -566,11 +783,10 @@ async function block_S7_revision() {
   //   lib/links.mjs       —— PLAN_KINDS 定义处（planEdgeChange 的返回值形状）；
   //   backup.mjs          —— `row.keep ? "keep" : "extra"` 是备份清单的输出标签，第三种语义。
   const REVISION_LITERAL_RE = /(["'`])(compact|keep)\1/g;
-  const REVISION_LITERAL_EXEMPT = new Set(["lib/node-tables.mjs", "lib/links.mjs", "backup.mjs"]);
   const revisionLiteralHits = (entries) => {
     const hits = [];
     for (const { rel, src } of entries) {
-      if (REVISION_LITERAL_EXEMPT.has(rel)) continue;
+      if (REVISION_LITERAL_EXEMPT.some((item) => item.file === rel)) continue;
       withoutComments(String(src))
         .split("\n")
         .forEach((line, index) => {
@@ -690,9 +906,6 @@ async function block_S9_calls() {
         });
       return hits;
     });
-  const COMPUTED_CALL_EXEMPT = [
-    { file: "lib/verify/pool.mjs", line: 34, why: "worker 池按索引取任务回调（池分发），是必要形态" },
-  ];
   const computedHits = computedCallHits(callsRuntimeSources);
   const computedUncovered = computedHits.filter(
     (hit) => !COMPUTED_CALL_EXEMPT.some((item) => item.file === hit.file && item.line === hit.line),
@@ -756,14 +969,11 @@ async function block_S11_status_labels() {
   ensureCallsSources();
   // ===== 2026-12-12（C18）：节点状态字面量只许在 lib/node-tables.mjs =====
   // 判据（状态语境）：同一行出现 status 的比较/赋值/默认值语境 + 三个状态字面量之一；点名 file:line。
-  // 豁免恰 1 条 = lib/node-tables.mjs（STATUSES 定义处 + 转移表）。
-  // 翻转点：若将来出现「经别名传出去的 status 字面量漂移」（如 `const st = node.status; st === "active"`）
-  // 而本判据漏了 → 升级成 blanket + 具名豁免，别继续往语境模式上加。
-  const STATUS_LITERAL_EXEMPT = ["lib/node-tables.mjs"];
+  // 2026-12-13（批4b）：原 STATUS_LITERAL_EXEMPT（lib/node-tables.mjs，恰 1 条）已删——判据实测 0 命中
+  // （node-tables 也 0），豁免在保护空气、计数断言在保护豁免本身。若将来状态字面量回到状态语境，这条会红。
   const STATUS_LITERAL_RE = /(?:\.status|\bstatus)\s*(?:===|!==|==|!=|\?\?|=|:)\s*["'](?:active|superseded|archived)["']/;
   const statusLiteralHits = (entries) =>
     entries.flatMap(({ rel, src }) => {
-      if (STATUS_LITERAL_EXEMPT.includes(rel)) return [];
       const hits = [];
       withoutComments(String(src))
         .split("\n")
@@ -774,8 +984,8 @@ async function block_S11_status_labels() {
     });
   const statusLiteralHitsReal = statusLiteralHits(callsRuntimeSources);
   check(
-    "运行期层状态语境没有 active/superseded/archived 字面量（单源 node-tables，豁免 1）",
-    statusLiteralHitsReal.length === 0 && STATUS_LITERAL_EXEMPT.length === 1,
+    "运行期层状态语境没有 active/superseded/archived 字面量（零豁免）",
+    statusLiteralHitsReal.length === 0,
     statusLiteralHitsReal.join("；"),
   );
   // 自检：状态语境命中；diary 的 row.state 与「常量」不误伤。
@@ -953,6 +1163,26 @@ async function block_S12_uniqueness() {
     "",
   );
 
+  // 改写面（2026-12-13）：哪些工具可改写、用哪个摘要器，只在 lib/rewrite-face.mjs。
+  // 红例：面外再写一行工具名判断（index.js 或 post-execute-rewrite.mjs 里 `exec?.name === "glob"`）。
+  const faceTools = rewriteFaceTools();
+  const rewriteFaceHits = rewriteFaceLiteralHits(
+    ["index.js", "lib/post-execute-rewrite.mjs"].map((rel) => ({ rel, src: prodCode(rel) })),
+    faceTools,
+  );
+  check("改写面外的工具名字面量 0 处（成员只在面里）", rewriteFaceHits.length === 0, `${rewriteFaceHits.join("、")}。改写成员只在 REWRITE_FACE；面外出现即第二实现：收进面或删掉`);
+  check(
+    "改写面扫描能抓住面外第二处（自检）",
+    rewriteFaceLiteralHits([{ rel: "index.js", src: 'if (exec?.name === "glob") {}' }], faceTools).length === 1 &&
+      rewriteFaceLiteralHits([{ rel: "index.js", src: 'if (exec?.name === "read") {}' }], faceTools).length === 0,
+    "自检：注入一行面外工具名应被抓；抓不到说明扫描退化了",
+  );
+  check(
+    "改写面成员非空且工具名唯一",
+    faceTools.length > 0 && new Set(faceTools).size === faceTools.length,
+    faceTools.join("、"),
+  );
+
 }
 
 async function block_S13_p45() {
@@ -1082,7 +1312,7 @@ async function block_S14_p5() {
     ["EXTERNAL_DOC_NAMES", "lib/doc-refs.mjs"],
     ["ID_FORMAT", "lib/graph-check.mjs"],
     ["SCOPE_RE", "lib/scope.mjs"],
-    ["LIB_WRITERS", "lib/layers.mjs"],
+    ["LIB_WRITERS", "immunity/layer-rules.mjs"],
     ["RESERVED_DIRS", "lib/backup.mjs"],
     ["MARKER_LINE", "lib/reload.mjs"],
     ["NET_MODULES", "lib/policy-scan.mjs"],
@@ -1212,6 +1442,47 @@ async function block_S14_p5() {
     libWriteProblems([{ rel: "lib/new.mjs", src: 'writeText("a", "b");' }]).length === 1,
     "",
   );
+
+  // 2026-12-13（批4 ③）：冻结名单的条目侧走豁免面的共享校验器（file/checker 的索引在
+  // tests/exemption-face.mjs，判据在 immunity/layer-rules.mjs::libWriterDrift）：目标存在（no-live）、
+  // 仍被使用（无过期）、每条 why、cap=1。上面那条是"反向"（新写点→红）。
+  {
+    const writerCtx = { sources: libFiles.map(({ rel, src }) => ({ file: rel, src })), exists: (rel) => existsSync(join(PLUGIN, rel)) };
+    const writerEntry = EXEMPTION_REGISTRY.find((entry) => entry.id === "lib.layers.LIB_WRITERS");
+    const problems = callChecker(writerEntry, writerCtx);
+    check(
+      "lib 写盘冻结名单：目标存在/仍被使用/why/cap 都成立",
+      problems.length === 0,
+      `${problems.join("；")}。这属于「豁免本身腐烂」：文件没了→改名单；不再写盘→删条目；缺理由→补 LIB_WRITER_WHY；条目多于 1→先确认是不是第二个写实现。`,
+    );
+    // 自检（合成源，先看到红）：三条判据各喂一个坏条目，必须被同一个 checker 点出来。
+    const ghost = callChecker(writerEntry, { entries: [{ file: "lib/ghost-writer.mjs", why: "x" }], sources: [], exists: () => false });
+    check("lib 写盘冻结名单 canary：目标不存在会被点出来", ghost.some((line) => line.includes("目标不存在")), JSON.stringify(ghost));
+    const unused = callChecker(writerEntry, {
+      entries: [{ file: "lib/atomic.mjs", why: "x" }],
+      sources: [{ file: "lib/atomic.mjs", src: "export const noWrite = 1;\n" }],
+      exists: () => true,
+    });
+    check("lib 写盘冻结名单 canary：不再写盘会被点出来", unused.some((line) => line.includes("已不被使用")), JSON.stringify(unused));
+    const noWhy = callChecker(writerEntry, {
+      entries: [{ file: "lib/atomic.mjs", why: "   " }],
+      sources: [{ file: "lib/atomic.mjs", src: 'writeText("a", "b");\n' }],
+      exists: () => true,
+    });
+    check("lib 写盘冻结名单 canary：缺 why 会被点出来", noWhy.some((line) => line.includes("缺 why")), JSON.stringify(noWhy));
+    const overCap = callChecker(writerEntry, {
+      entries: [
+        { file: "lib/atomic.mjs", why: "x" },
+        { file: "lib/second-writer.mjs", why: "y" },
+      ],
+      sources: [
+        { file: "lib/atomic.mjs", src: 'writeText("a", "b");\n' },
+        { file: "lib/second-writer.mjs", src: 'writeText("c", "d");\n' },
+      ],
+      exists: () => true,
+    });
+    check("lib 写盘冻结名单 canary：第二条写者会被 cap 挡住", overCap.some((line) => line.includes("上限")), JSON.stringify(overCap));
+  }
 
 }
 
@@ -1621,11 +1892,19 @@ const root = freshRoot("static-guards");
   }
 }
 
+// 2026-12-13（批6a）：graph-check「复用 validateGraph 同一份规则」转正用的字面量判据。
+// 只看 validateNode 的函数体（到第一个顶层 `}`），要求体内真的调 validateGraphDetails；
+// 不做行为对拍——行为对拍会把"两处各写一遍"也放过（结果一样不代表同一份实现）。
+const validateNodeReusesGraphDetails = (source) => {
+  const body = /export function validateNode\b[\s\S]*?\n\}/.exec(String(source));
+  return body !== null && /validateGraphDetails\s*\(/.test(body[0]);
+};
+
 async function block_S17_claims() {
   // 11. 声明锁：注释里的承诺 ↔ 断言（2026-12-10 判据 2）。
   // 三向：声明原句还在、断言名还在、活树里没有表外的承诺注释。
   {
-    const lockPath = join(PLUGIN, "tests", "claims-lock.json");
+    const lockPath = join(PLUGIN, "immunity", "tables", "locks", "claims-lock.json");
     let lock = null;
     let parseError = "";
     try {
@@ -1656,7 +1935,7 @@ async function block_S17_claims() {
       `${gone.join("；")}。注释删了/改了就同步删表；表漂了就不再是判断，只剩清单。`,
     );
 
-    const mutateText = readFileSync(join(PLUGIN, "tests", "mutate-check.mjs"), "utf8");
+    const mutateText = readFileSync(join(PLUGIN, "immunity", "tables", "mutations.mjs"), "utf8");
     const suiteText = new Map();
     const unpaired = [];
     for (const entry of claims) {
@@ -1697,6 +1976,26 @@ async function block_S17_claims() {
         .join("；")}。新增承诺：给它找一条会因承诺破坏而红的断言再登记；指不出就改成事实描述。`,
     );
 
+    // 2026-12-13（批6a）：graph-check「复用 validateGraph 同一份规则」从豁免转正。
+    // 字面量级静态断言（不做行为对拍）：validateNode 体内必须真的调 validateGraphDetails，
+    // 否则两处规则就分家了——注释说的「同一份」才有东西可依。
+    {
+      const graphCheckSource = readFileSync(join(PLUGIN, "lib", "graph-check.mjs"), "utf8");
+      check(
+        "声明锁：validateNode 复用 validateGraphDetails（同一份规则）",
+        validateNodeReusesGraphDetails(graphCheckSource),
+        "validateNode 体内没有再调 validateGraphDetails——两处规则会分家：让它转调，或把注释里的「复用…同一份规则」删掉",
+      );
+      // 红证（合成源）：体内不转调的 validateNode 必须被抓住；转调的放行。
+      const fakeBroken = "export function validateNode(node) {\n  return [];\n}\n";
+      const fakeGood = "export function validateNode(node) {\n  return validateGraphDetails({ version: 1, nodes: [node] });\n}\n";
+      check(
+        "声明锁 canary：validateNode 不转调 validateGraphDetails 会被抓住",
+        validateNodeReusesGraphDetails(fakeBroken) === false && validateNodeReusesGraphDetails(fakeGood) === true,
+        JSON.stringify({ broken: validateNodeReusesGraphDetails(fakeBroken), good: validateNodeReusesGraphDetails(fakeGood) }),
+      );
+    }
+
     // 安全剧场：规则被改坏时「零命中」照样成立。喂一条表外承诺必须被看见。
     const fake = promiseComments([{ rel: "lib/synthetic-claim.mjs", src: "// 这两处必须一致。\n" }]);
     check(
@@ -1705,6 +2004,469 @@ async function block_S17_claims() {
       JSON.stringify(fake),
     );
   }
+}
+
+async function block_S18_host_door() {
+  // ===== 2026-12-13（宿主门）：宿主服务名与取法各一处 =====
+  // 规则一：运行期文件（剥注释/字符串/正则后）出现裸 `ctx`，而文件不在白名单 → 红并点名 文件:行。
+  //   白名单 = index.js / client.js / wire/*。client.js 在列：它是浏览器侧入口，ctx 形状是
+  //   slots / remote，与宿主端不是同一套；它也不能 import wire/host.mjs（客户端包单独打包）。
+  //   两个夹具豁免：check-injection.mjs 与 lib/entry-surface.mjs 在自造的假 ctx 上跑 apply，
+  //   捕获组装面，不是摸宿主；豁免条目下面还要复核「假 ctx 还在」，避免豁免发霉。
+  // 规则二：serviceOf 的定义只许在 wire/host.mjs；client.js 豁免（同一份浏览器侧实现，
+  //   进不了服务端门）。规则三：ctx.get 也只许在门里（client.js 豁免）——index / host-edge 必须走 serviceOf。
+  // 规则四：门外的 serviceOf 调用不传服务名字面量，名字一律从 HOST_SERVICES 取。
+  const relOf = (abs) => abs.slice(PLUGIN.length + 1).split("\\").join("/");
+  const hostDoorSources = productionFiles()
+    .map((abs) => ({ rel: relOf(abs), src: readFileSync(abs, "utf8") }))
+    .filter(({ rel }) => !rel.startsWith("immunity/"));
+  const serviceOfExempt = (rel) => rel === "wire/host.mjs" || rel === "client.js";
+  const hostDoorWhitelisted = (rel) =>
+    HOST_CTX_WHITELIST.includes(rel) || rel.startsWith("wire/") || HOST_CTX_EXEMPT.some((item) => item.file === rel);
+  const lineOf = (code, index) => code.slice(0, index).split("\n").length;
+
+  const bareCtxHits = (entries) =>
+    entries.flatMap(({ rel, src }) => {
+      if (hostDoorWhitelisted(rel)) return [];
+      const code = codeOnly(String(src));
+      return [...code.matchAll(/\bctx\b/g)].map((match) => `${rel}:${lineOf(code, match.index)}`);
+    });
+  const bareCtxReal = bareCtxHits(hostDoorSources);
+  check(
+    "宿主接触：裸 ctx 只在白名单（index/client/wire）",
+    bareCtxReal.length === 0,
+    `${bareCtxReal.slice(0, 8).join("；")}${bareCtxReal.length > 8 ? `；…共 ${bareCtxReal.length} 处` : ""}。宿主对象只许在组合根与门里；别的文件拿注入端口`,
+  );
+  // 判据自身要能红：lib 里一行裸 ctx 必须被抓并点名；白名单、夹具、注释、字符串放行。
+  const ctxCanary = bareCtxHits([
+    { rel: "lib/synthetic-ctx.mjs", src: "const c = ctx;" },
+    { rel: "wire/synthetic-ctx.mjs", src: "const c = ctx;" },
+    { rel: "index.js", src: "const c = ctx;" },
+    { rel: "client.js", src: "const c = ctx;" },
+    { rel: "check-injection.mjs", src: "const ctx = {};" },
+    { rel: "lib/synthetic-ctx.mjs", src: "// 注释里的 ctx 不算\nconst x = 1;" },
+    { rel: "lib/synthetic-ctx.mjs", src: 'const s = "ctx";' },
+  ]);
+  check(
+    "裸 ctx 扫描能抓红、放行白名单与夹具（自检）",
+    ctxCanary.length === 1 && ctxCanary[0] === "lib/synthetic-ctx.mjs:1",
+    ctxCanary.join("；") || "一条都没抓到",
+  );
+
+  const serviceOfDefHits = (entries) =>
+    entries.flatMap(({ rel, src }) => {
+      if (serviceOfExempt(rel)) return [];
+      const code = codeOnly(String(src));
+      const hits = [];
+      for (const pattern of [/\bfunction\s+serviceOf\b/g, /\bserviceOf\s*=(?!=)/g]) {
+        for (const match of code.matchAll(pattern)) hits.push(`${rel}:${lineOf(code, match.index)} ${match[0].trim()}`);
+      }
+      return hits;
+    });
+  const serviceOfDefReal = serviceOfDefHits(hostDoorSources);
+  check(
+    "serviceOf 只在 wire/host.mjs 定义",
+    serviceOfDefReal.length === 0,
+    `${serviceOfDefReal.slice(0, 5).join("；")}。第二份取法会各自演化：加一个服务只改一半，晚到的服务只有一半文件看得到`,
+  );
+  const serviceOfCanary = serviceOfDefHits([
+    { rel: "lib/synthetic-door.mjs", src: "function serviceOf(ctx) { return ctx; }" },
+    { rel: "lib/synthetic-door.mjs", src: "const serviceOf = (ctx) => ctx;" },
+    { rel: "wire/host.mjs", src: "function serviceOf(ctx) { return ctx; }" },
+    { rel: "client.js", src: "function serviceOf(ctx) { return ctx; }" },
+  ]);
+  check(
+    "serviceOf 扫描能抓红、放行门与 client（自检）",
+    serviceOfCanary.length === 2 && serviceOfCanary.every((hit) => hit.startsWith("lib/synthetic-door.mjs:1")),
+    serviceOfCanary.join("；") || "一条都没抓到",
+  );
+
+  const ctxGetHits = (entries) =>
+    entries.flatMap(({ rel, src }) => {
+      if (serviceOfExempt(rel)) return [];
+      const code = codeOnly(String(src));
+      return [...code.matchAll(/\bctx\s*(?:\?\.|\.)\s*get\s*\(/g)].map(
+        (match) => `${rel}:${lineOf(code, match.index)}`,
+      );
+    });
+  const ctxGetReal = ctxGetHits(hostDoorSources);
+  check(
+    "宿主服务只经门取（别处无 ctx.get）",
+    ctxGetReal.length === 0,
+    `${ctxGetReal.slice(0, 5).join("；")}。取服务一律 serviceOf(ctx, HOST_SERVICES.x)`,
+  );
+  const ctxGetCanary = ctxGetHits([
+    { rel: "lib/synthetic-get.mjs", src: 'const a = ctx.get("sessions");' },
+    { rel: "lib/synthetic-get.mjs", src: 'const b = ctx?.get("sessions");' },
+    { rel: "wire/host.mjs", src: 'const c = ctx.get("sessions");' },
+    { rel: "client.js", src: 'const d = ctx.get("sessions");' },
+  ]);
+  check(
+    "ctx.get 扫描能抓红、放行门与 client（自检）",
+    ctxGetCanary.length === 2 && ctxGetCanary.every((hit) => hit.startsWith("lib/synthetic-get.mjs:1")),
+    ctxGetCanary.join("；") || "一条都没抓到",
+  );
+
+  const literalServiceCalls = (entries) =>
+    entries.flatMap(({ rel, src }) => {
+      if (serviceOfExempt(rel)) return [];
+      const code = withoutComments(String(src));
+      return [...code.matchAll(/serviceOf\(\s*(?:ctx|host)\s*,\s*["'`]/g)].map(
+        (match) => `${rel}:${lineOf(code, match.index)}`,
+      );
+    });
+  const literalCallReal = literalServiceCalls(hostDoorSources);
+  check(
+    "门外的 serviceOf 调用不传名字字面量（走 HOST_SERVICES）",
+    literalCallReal.length === 0,
+    `${literalCallReal.slice(0, 5).join("；")}。名字的清单只有 HOST_SERVICES 一处`,
+  );
+  const literalCallCanary = literalServiceCalls([
+    { rel: "index.js", src: 'const a = serviceOf(ctx, "sessions");' },
+    { rel: "wire/host-edge.mjs", src: "const b = serviceOf(ctx, HOST_SERVICES.sessions);" },
+  ]);
+  check(
+    "serviceOf 字面量扫描能抓红、放行常量（自检）",
+    literalCallCanary.length === 1 && literalCallCanary[0] === "index.js:1",
+    literalCallCanary.join("；") || "一条都没抓到",
+  );
+
+  const expectedServices = [
+    "agents",
+    "approval",
+    "commands",
+    "jobs",
+    "profileContext",
+    "sandboxPolicy",
+    "sessionProjections",
+    "sessions",
+    "shell",
+    "shellEnv",
+    "webServer",
+    "workingDirectory",
+  ];
+  check(
+    "HOST_SERVICES 覆盖运行期用到的 12 个服务",
+    JSON.stringify(Object.keys(HOST_SERVICES).sort()) === JSON.stringify(expectedServices),
+    Object.keys(HOST_SERVICES).sort().join(","),
+  );
+  // 豁免不是空条目：client 侧那份取法还在、两个夹具的假 ctx 还在；否则豁免该删。
+  const clientSource = readFileSync(join(PLUGIN, "client.js"), "utf8");
+  const fixtureStillFake = HOST_CTX_EXEMPT.every((item) =>
+    readFileSync(join(PLUGIN, item.file), "utf8").includes("const ctx"),
+  );
+  check(
+    "白名单与夹具豁免不是空条目",
+    clientSource.includes("function serviceOf") &&
+      fixtureStillFake &&
+      HOST_CTX_EXEMPT.every((item) => item.why.trim() !== ""),
+    `client serviceOf=${clientSource.includes("function serviceOf")} fixtures=${fixtureStillFake}`,
+  );
+}
+
+// 2026-12-13（批4）：豁免面 meta-scan——"能钉住"本身被钉住。
+// 活树里的豁免形态必须登记在 EXEMPTION_REGISTRY；登记的 file/exportName/字段必须存在；
+// 每个 pinned checker 本轮必须真的被调用（checkerUsage），并各有一条 canary 红证。
+async function block_S19_exemptions() {
+  const toRel = (abs) => abs.slice(PLUGIN.length + 1).split("\\").join("/");
+  const jsonFiles = ["immunity/exemptions/untested.json", "immunity/tables/locks/claims-lock.json", "immunity/tables/spawn-read.json"].map((rel) => ({
+    file: rel,
+    data: JSON.parse(readFileSync(join(PLUGIN, rel), "utf8")),
+  }));
+  const jsonCache = new Map(jsonFiles.map((item) => [item.file, item.data]));
+  const sources = [
+    ...productionFiles().map((file) => ({ file: toRel(file), text: readFileSync(file, "utf8") })),
+    ...walk(join(PLUGIN, "tests"), "")
+      .filter((rel) => rel.endsWith(".mjs"))
+      .map((rel) => ({ file: `tests/${rel}`, text: readFileSync(join(PLUGIN, "tests", rel), "utf8") })),
+  ];
+  const exists = (rel) => existsSync(join(PLUGIN, rel));
+  const textOf = (rel) => readFileSync(join(PLUGIN, rel), "utf8");
+  const jsonOf = (rel) => jsonCache.get(rel);
+  const forms = scanExemptions({ sources, jsonFiles });
+  const report = registryProblems({ forms, registry: EXEMPTION_REGISTRY, exists, textOf, jsonOf });
+  check(
+    "豁免面：活树里的豁免形态都已登记（新豁免不登记 → 红）",
+    report.undeclared.length === 0,
+    `${report.undeclared.join("；")}。这属于「新豁免没进豁免面」：先在 tests/exemption-face.mjs 登记 file/exportName|field、why、target/stale、checker，再由套件调用。`,
+  );
+  check(
+    "豁免面：registry 指向的文件/符号/JSON 字段都存在（no-live）",
+    report.noLive.length === 0,
+    `${report.noLive.join("；")}。这属于「registry 自己腐烂」：豁免被删/改名后，索引条目也要删。`,
+  );
+  check(
+    "豁免面：registry 条目 shape 合法（pinned 必须有 checker，字段闭合）",
+    report.shape.length === 0,
+    `${report.shape.join("；")}。这属于「豁免面自身失守」：shape 只收 id/file/exportName/field/why/target/stale/status/checker，不许 skip/exempt/trusted 自我豁免。`,
+  );
+
+  const pinned = EXEMPTION_REGISTRY.filter((entry) => entry.status === "pinned");
+  const libSources = walk(join(PLUGIN, "lib"), "")
+    .filter((rel) => rel.endsWith(".mjs"))
+    .map((rel) => ({ file: `lib/${rel}`, src: readFileSync(join(PLUGIN, "lib", rel), "utf8") }));
+  const untested = jsonCache.get("immunity/exemptions/untested.json") ?? {};
+  const claimsLock = jsonCache.get("immunity/tables/locks/claims-lock.json") ?? {};
+  const ctxFor = (id) => {
+    if (id === "untested.entries") return { entries: untested.entries ?? [], exists };
+    if (id === "lib.layers.LIB_WRITERS") return { sources: libSources, exists };
+    if (id === "policy.ATOMIC_WRITERS") {
+      return { entries: ["gate.mjs"], sources: [{ rel: "gate.mjs", src: sanitize(readFileSync(join(PLUGIN, "gate.mjs"), "utf8")) }], exists };
+    }
+    if (id === "facts.ZERO_CONSUMER_EXEMPT") return { entries: ZERO_CONSUMER_EXEMPT, facts: FACTS, limit: 2 };
+    if (id === "static.CJK_BRANCH_EXEMPT") return { entries: CJK_BRANCH_EXEMPT, exists };
+    if (id === "static.COMPUTED_CALL_EXEMPT") return { entries: COMPUTED_CALL_EXEMPT, exists };
+    if (id === "static.REVISION_LITERAL_EXEMPT") return { entries: REVISION_LITERAL_EXEMPT, exists };
+    if (id === "static.HOST_CTX_WHITELIST" || id === "static.HOST_CTX_EXEMPT") {
+      return { whitelist: HOST_CTX_WHITELIST, exempt: HOST_CTX_EXEMPT, exists };
+    }
+    if (id === "claims.exempt") return { entries: claimsLock.exempt ?? [], textOf };
+    if (id === "render.diary-flat" || id === "render.index-statusText") {
+      return { exceptions: DERIVED_EVIDENCE_EXCEPTIONS, exists, sources: textOf };
+    }
+    if (id === "static.mutations-exclusion") {
+      return { entries: CODE_FACE_EXCLUDED_TABLES, exists, declaredOwners: new Set(DECLARED_SURFACE.map((entry) => entry.owner)) };
+    }
+    return {};
+  };
+  const runnerProblems = [];
+  for (const entry of pinned) {
+    const result = callChecker(entry, ctxFor(entry.id));
+    if (!Array.isArray(result)) runnerProblems.push(`${entry.id}：checker 没有返回问题数组`);
+    else if (result.length > 0) runnerProblems.push(`${entry.id}：${result.slice(0, 3).join("；")}`);
+  }
+  check(
+    "豁免面：每个 pinned checker 本轮都被调用且通过",
+    runnerProblems.length === 0 && pinned.every((entry) => checkerUsage().includes(entry.id)),
+    `${runnerProblems.join("；") || `pinned=${pinned.map((entry) => entry.id).join(",")}`}。这属于「登记了不跑」：pinned 的 checker 必须由某个套件在实况上调用；不能只写在表里。`,
+  );
+  check(
+    "豁免面：pinned checker 没有空转（usage 覆盖全部 pinned）",
+    pinned.every((entry) => checkerUsage().includes(entry.id)),
+    `usage=${checkerUsage().join(",")}`,
+  );
+
+  // canary①：新豁免不登记 → 红。
+  const undeclaredCanary = registryProblems({
+    forms: scanExemptions({ sources: [{ file: "lib/synthetic-exempt.mjs", text: "const FOO_EXEMPT = [];\n" }] }),
+    registry: EXEMPTION_REGISTRY,
+    exists: () => true,
+    textOf: () => "",
+    jsonOf: () => ({}),
+  });
+  check(
+    "豁免面 canary：未登记的 FOO_EXEMPT 会红",
+    undeclaredCanary.undeclared.some((line) => line.includes("FOO_EXEMPT")),
+    JSON.stringify(undeclaredCanary.undeclared),
+  );
+  // canary②：登记指向不存在的 export → 红。
+  const ghostRegistry = [
+    ...EXEMPTION_REGISTRY,
+    { id: "ghost.export", file: "lib/synthetic-exempt.mjs", exportName: "GHOST_EXEMPT", why: "x", target: "exists", stale: "none", status: "pinned", checker: () => [] },
+  ];
+  const ghostReport = registryProblems({ forms: [], registry: ghostRegistry, exists: () => true, textOf: () => "", jsonOf: () => ({}) });
+  check(
+    "豁免面 canary：registry 指向不存在的符号会红",
+    ghostReport.noLive.some((line) => line.includes("GHOST_EXEMPT")),
+    JSON.stringify(ghostReport.noLive),
+  );
+  // canary③：合法条目 → 三项都空（放行）。
+  const legalRegistry = [
+    { id: "legal.exempt", file: "lib/synthetic-exempt.mjs", exportName: "LEGAL_EXEMPT", why: "x", target: "exists", stale: "none", status: "pinned", checker: () => [] },
+  ];
+  const legalReport = registryProblems({
+    forms: scanExemptions({ sources: [{ file: "lib/synthetic-exempt.mjs", text: "const LEGAL_EXEMPT = [];\n" }] }),
+    registry: legalRegistry,
+    exists: () => true,
+    textOf: () => "const LEGAL_EXEMPT = [];",
+    jsonOf: () => ({}),
+  });
+  check(
+    "豁免面 canary：合法条目放行",
+    legalReport.undeclared.length === 0 && legalReport.noLive.length === 0 && legalReport.shape.length === 0,
+    JSON.stringify(legalReport),
+  );
+  // canary④：条目自带 skip 字段 → shape 红（不许自我豁免）。
+  const skipReport = registryProblems({
+    forms: [],
+    registry: [{ id: "ghost.skip", file: "immunity/layer-rules.mjs", exportName: "LIB_WRITERS", why: "x", target: "none", stale: "none", status: "pending", checker: null, skip: true }],
+    exists: () => true,
+    textOf: () => "const LIB_WRITERS = [];",
+    jsonOf: () => ({}),
+  });
+  check(
+    "豁免面 canary：条目不许自带 skip/exempt/trusted 字段",
+    skipReport.shape.some((line) => line.includes("skip")),
+    JSON.stringify(skipReport.shape),
+  );
+  // canary⑤⑥⑦：通用条目校验（why/目标）与 claims 原句防霉。
+  const whyMissing = checkWhyTargets({ entries: [{ file: "lib/synthetic-exempt.mjs", why: "" }], exists: () => true });
+  check(
+    "豁免面 canary：条目缺 why 会被点出来",
+    whyMissing.some((line) => line.includes("缺 why")),
+    JSON.stringify(whyMissing),
+  );
+  const targetMissing = checkWhyTargets({ entries: [{ file: "lib/synthetic-exempt.mjs", why: "x" }], exists: () => false });
+  check(
+    "豁免面 canary：条目目标不存在会被点出来",
+    targetMissing.some((line) => line.includes("目标不存在")),
+    JSON.stringify(targetMissing),
+  );
+  const quoteGone = checkClaimsExempt({ entries: [{ file: "lib/tree.mjs", quote: "这句注释不存在", reason: "x" }], textOf: () => "const a = 1;" });
+  check(
+    "豁免面 canary：claims 原句消失会被点出来",
+    quoteGone.some((line) => line.includes("原句已不在")),
+    JSON.stringify(quoteGone),
+  );
+  const untestedKind = checkUntestedEntries({ entries: [{ file: "lib/tree.mjs", why: "x" }], exists: () => true });
+  check(
+    "豁免面 canary：untested 缺 kind 会被点出来",
+    untestedKind.some((line) => line.includes("kind 必须是")),
+    JSON.stringify(untestedKind),
+  );
+  // 批6c：渲染派生证据例外 + 代码面排除表 各一条合成红证。
+  const renderExceptionGone = checkRenderDiaryFlat({ exceptions: [], exists: () => true, sources: () => "const x = 1;" });
+  check(
+    "豁免面 canary：diary 派生证据例外缺失会被点出来",
+    renderExceptionGone.some((line) => line.includes("没有这条例外")),
+    JSON.stringify(renderExceptionGone),
+  );
+  const renderEvidenceGone = checkRenderIndexStatusText({
+    exceptions: [{ file: "index.js", why: "x" }],
+    exists: () => true,
+    sources: () => "const x = 1;",
+  });
+  check(
+    "豁免面 canary：index 派生证据点消失会被点出来",
+    renderEvidenceGone.some((line) => line.includes("证据点")),
+    JSON.stringify(renderEvidenceGone),
+  );
+  const exclusionNotTable = checkCodeFaceExclusion({
+    entries: [{ file: "immunity/tables/mutations.mjs", symbol: "MUTATIONS", why: "x" }],
+    exists: () => true,
+    declaredOwners: new Set(),
+  });
+  check(
+    "豁免面 canary：代码面排除的表没登记为表会被点出来",
+    exclusionNotTable.some((line) => line.includes("DECLARED_SURFACE")),
+    JSON.stringify(exclusionNotTable),
+  );
+
+  // 删除的三条路径（用户 2026-12-13 追问：删豁免会不会卡死）+ 空表合法。
+  // a) 豁免删了、目标还在 → 反向判据红（no-decl）；文案给两条路（恢复豁免 / 把目标也删或登记）。
+  const undeclaredWriter = libWriteProblems([{ rel: "lib/new-writer.mjs", src: 'writeText("a", "b");' }]);
+  check(
+    "删除路径 canary：豁免删了、目标还在 → no-decl 红",
+    undeclaredWriter.length === 1,
+    `${undeclaredWriter.join("；")}。这属于「豁免被删但目标还在」：两条路——恢复豁免（并写 why），或把目标也删/改走 replaceText 等唯一入口。`,
+  );
+  const undeclaredAtomic = checkAtomicWriters([{ rel: "lib/x.mjs", src: 'import { writeText } from "./atomic.mjs";' }], new Set());
+  check(
+    "删除路径 canary：原子写白名单删空后表外写者会红",
+    undeclaredAtomic.length === 1,
+    `${undeclaredAtomic.join("；")}。这属于「豁免被删但目标还在」：恢复 ATOMIC_WRITERS 条目，或把该文件的 atomic import 改走 replaceText/删掉。`,
+  );
+  // b) 豁免还在、目标没了 → stale/no-live 红。
+  const ghostWriter = checkLibWriters({ entries: [{ file: "lib/gone-writer.mjs", why: "x" }], sources: [], exists: () => false });
+  check(
+    "删除路径 canary：豁免还在、目标没了 → no-live 红",
+    ghostWriter.some((line) => line.includes("目标不存在")),
+    JSON.stringify(ghostWriter),
+  );
+  // c) 两者都删 → 绿（空表合法；不设 min-count）。
+  const emptyLib = checkLibWriters({ entries: [], sources: [] });
+  const emptyUntested = checkUntestedEntries({ entries: [], exists: () => true });
+  const emptyAtomic = checkAtomicWriterEntries({ entries: [], sources: [] });
+  check(
+    "删除路径 canary：两者都删 → 绿（空表合法）",
+    emptyLib.length === 0 && emptyUntested.length === 0 && emptyAtomic.length === 0,
+    JSON.stringify({ lib: emptyLib, untested: emptyUntested, atomic: emptyAtomic }),
+  );
+  // 注册表本身删空也合法：无豁免 → 三项都空（不要求"至少一条"）。
+  const emptyRegistry = registryProblems({ forms: [], registry: [], exists: () => true, textOf: () => "", jsonOf: () => ({}) });
+  check(
+    "豁免面 canary：registry 删空也合法（无豁免）",
+    emptyRegistry.undeclared.length === 0 && emptyRegistry.noLive.length === 0 && emptyRegistry.shape.length === 0,
+    JSON.stringify(emptyRegistry),
+  );
+}
+
+async function block_S20_face_registry() {
+  // FACE_REGISTRY：23 张表（前两轮审计 18 + 补审 5）的登记索引，只登记不改行为。
+  // 实况面：immunity/tables/** 的 .mjs（全大写 const）+ 顶层 JSON（locks/*.json、spawn-read.json；
+  //   failure-path.d/ 分片属于父表，不单列）+ lib/*-face.mjs + tests/*-face.mjs；
+  //   另加 support（lib/paths、shell-tools、suite-names、layers、exemptions/untested）只做存在核对。
+  const tableDir = join(PLUGIN, "immunity", "tables");
+  const collect = (dir) =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const next = join(dir, entry.name);
+      return entry.isDirectory() ? collect(next) : [next];
+    });
+  const constSymbols = (text) => [...String(text).matchAll(/(?:^|\n)\s*(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*=/g)].map((match) => match[1]);
+  const symbolsOf = (rel) => constSymbols(readFileSync(join(PLUGIN, rel), "utf8"));
+  const live = [];
+  for (const abs of collect(tableDir)) {
+    const rel = `immunity/tables/${abs.slice(tableDir.length + 1).split("\\").join("/")}`;
+    if (rel.endsWith(".mjs")) {
+      live.push({ file: rel, symbols: symbolsOf(rel), kind: "table", self: rel === "immunity/registry/face-registry.mjs" });
+    } else if (rel.endsWith(".json") && !rel.includes("/failure-path.d/")) {
+      live.push({ file: rel, symbols: Object.keys(JSON.parse(readFileSync(join(PLUGIN, rel), "utf8"))), kind: "table" });
+    }
+  }
+  for (const name of readdirSync(join(PLUGIN, "lib")).filter((entry) => entry.endsWith("-face.mjs"))) {
+    live.push({ file: `lib/${name}`, symbols: symbolsOf(`lib/${name}`), kind: "table" });
+  }
+  for (const name of readdirSync(join(PLUGIN, "tests")).filter((entry) => entry.endsWith("-face.mjs"))) {
+    live.push({ file: `tests/${name}`, symbols: symbolsOf(`tests/${name}`), kind: "table" });
+  }
+  for (const [file, symbols] of [
+    ["lib/paths.mjs", ["entryFileNames"]],
+    ["lib/shell-tools.mjs", ["SHELL_TOOLS"]],
+    ["tests/suite-names.mjs", ["SUITE_NAMES"]],
+    ["lib/tree.mjs", ["LAYERS"]],
+    ["immunity/exemptions/untested.json", Object.keys(JSON.parse(readFileSync(join(PLUGIN, "immunity/exemptions/untested.json"), "utf8")))],
+  ]) {
+    live.push({ file, symbols, kind: "support" });
+  }
+  // 断言名清单：字面 check("…") ∪ 各套件 blocks[].asserts（只读文本，不 import suite-list——
+  // 那会把 tests/suite-list.mjs 从「不可达测试脚本」变成可达，撞 test-owners 的不变量）。
+  const suiteAsserts = [];
+  for (const name of readdirSync(join(PLUGIN, "tests", "suites")).filter((entry) => entry.endsWith(".mjs"))) {
+    const text = readFileSync(join(PLUGIN, "tests", "suites", name), "utf8");
+    for (const block of text.matchAll(/asserts:\s*\[([\s\S]*?)\]/g)) {
+      for (const match of block[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)) suiteAsserts.push(match[1]);
+    }
+  }
+  const assertionNames = [...new Set([...literalCheckNames(PLUGIN), ...suiteAsserts])];
+  const report = checkFaceRegistry({ registry: FACE_REGISTRY, liveTables: live, assertionNames });
+  const short = (list) => (list.length === 0 ? "" : `${list.slice(0, 5).join("；")}${list.length > 5 ? `；…共 ${list.length} 条` : ""}`);
+  check("FACE_REGISTRY：实况表都登记（no-decl 为空）", report.noDecl.length === 0, short(report.noDecl));
+  check("FACE_REGISTRY：登记都指向存在的表/导出（no-live/no-owner 为空）", report.noLive.length === 0 && report.noOwner.length === 0, short([...report.noLive, ...report.noOwner]));
+  check("FACE_REGISTRY：checks 的 checker 都是真实断言名", report.checkerProblems.length === 0, short(report.checkerProblems));
+  check("FACE_REGISTRY：表形状（mode/checks/why/id/exportName|field）", report.shape.length === 0, short(report.shape));
+
+  // 红证①：合成实况表未登记 → no-decl。
+  const undeclared = checkFaceRegistry({
+    registry: FACE_REGISTRY,
+    liveTables: [...live, { file: "immunity/tables/new-table.mjs", symbols: ["NEW_TABLE"], kind: "table" }],
+    assertionNames,
+  });
+  check("FACE_REGISTRY：合成实况表未登记 → no-decl（自检）", undeclared.noDecl.some((line) => line.includes("new-table.mjs")), undeclared.noDecl.join("；"));
+  // 红证①b：L2 登记目录不得进实况面。
+  const l2Live = checkFaceRegistry({ registry: FACE_REGISTRY, liveTables: [...live, { file: "immunity/registry/face-registry.mjs", symbols: ["FACE_REGISTRY"], kind: "table" }], assertionNames });
+  check("FACE_REGISTRY：L2 登记目录不得进实况面（自检）", l2Live.noDecl.some((line) => line.includes("immunity/registry")), l2Live.noDecl.join("；"));
+  // 红证②：合成 registry 指向不存在的文件 / 符号。
+  const fake = (over = {}) => ({ id: "X", file: "lib/missing.mjs", exportName: "X", mode: "enforced", checks: { noDecl: null, noConsumer: null, exists: null, canary: null }, why: "自检", ...over });
+  const dangling = checkFaceRegistry({ registry: [fake(), fake({ file: "lib/tree.mjs", exportName: "NOPE" })], liveTables: live, assertionNames });
+  check("FACE_REGISTRY：合成悬空登记 → no-live / no-owner（自检）", dangling.noLive.length === 1 && dangling.noOwner.length === 1, [...dangling.noLive, ...dangling.noOwner].join("；"));
+  // 红证③：checker id 不存在；④ mode 非法。
+  const badChecker = checkFaceRegistry({ registry: [fake({ checks: { noDecl: "FACE_REGISTRY_SYNTHETIC_CHECKER_" + process.pid, noConsumer: null, exists: null, canary: null } })], liveTables: live, assertionNames });
+  const badMode = checkFaceRegistry({ registry: [fake({ mode: "always" })], liveTables: live, assertionNames });
+  check(
+    "FACE_REGISTRY：checker 不存在 / mode 非法 → 红（自检）",
+    badChecker.checkerProblems.length === 1 && badMode.shape.some((line) => line.includes("mode")),
+    [...badChecker.checkerProblems, ...badMode.shape].join("；"),
+  );
 }
 
 export const blocks = [
@@ -1749,6 +2511,19 @@ export const blocks = [
       "宿主包名引用扫描能抓红并点名（自检）",
       "宿主包名引用扫描放行带引用的文件（自检）",
       "删掉一条 HC 后台账引用变悬空（自检）",
+      "宿主工具面：表形状（tool 唯一、args/why/读取点齐备）",
+      "宿主工具面：运行期提到的工具名/参数/渲染标记都在面里（no-decl 为空）",
+      "宿主工具面：每条都有消费者（no-consumer 为空）",
+      "宿主工具面：宿主注册集覆盖表（no-live 为空；注册集不可得时只报告）",
+      "宿主工具面：与 REWRITE_FACE / SHELL_TOOLS / TOOL_FACE / 契约交叉一致（crossFace 为空）",
+      "宿主工具面：比较未登记工具名 → no-decl（自检）",
+      "宿主工具面：参数读取点在名单外 → no-decl；在名单内 → 放行（自检）",
+      "宿主工具面：渲染标记没引用契约 → no-decl；带引用 → 放行（自检）",
+      "宿主工具面：零消费者 / argsReader 不存在 → no-consumer（自检）",
+      "宿主工具面：注册集缺工具 → no-live；注册集不可得 → 报告行（自检）",
+      "宿主工具面：交叉面六类红证都能抓（自检）",
+      "宿主工具面：形状问题（tool 重复、why 空）→ shape（自检）",
+      "宿主工具面：hostVer 不匹配 → 报告行，不判红（自检）",
     ],
     run: async () => {
       await prologue();
@@ -1830,7 +2605,7 @@ export const blocks = [
   {
     name: "S11-status-labels",
     asserts: [
-      "运行期层状态语境没有 active/superseded/archived 字面量（单源 node-tables，豁免 1）",
+      "运行期层状态语境没有 active/superseded/archived 字面量（零豁免）",
       "状态字面量扫描能抓住状态语境并放行 state/常量（自检）",
       "kind 中文标签只在宿主（根 *.js 里零字面量）",
       "kind 标签扫描能抓住写回 client（自检）",
@@ -1859,6 +2634,9 @@ export const blocks = [
       "E-11 尾注文案只在 hiddenHintOf",
       "E-19 gate-report 的变异解析走 parseMutationTable",
       "E-19 扫描能抓住旧解析块（自检）",
+      "改写面外的工具名字面量 0 处（成员只在面里）",
+      "改写面扫描能抓住面外第二处（自检）",
+      "改写面成员非空且工具名唯一",
     ],
     run: async () => {
       await prologue();
@@ -1908,6 +2686,11 @@ export const blocks = [
       "P6-C 升级清单表只留在 lib/upgrade.mjs（gate 走 upgradePlan）",
       "lib 里只有冻结名单在写盘（只准减少）",
       "lib 写盘扫描能抓住新写点",
+      "lib 写盘冻结名单：目标存在/仍被使用/why/cap 都成立",
+      "lib 写盘冻结名单 canary：目标不存在会被点出来",
+      "lib 写盘冻结名单 canary：不再写盘会被点出来",
+      "lib 写盘冻结名单 canary：缺 why 会被点出来",
+      "lib 写盘冻结名单 canary：第二条写者会被 cap 挡住",
     ],
     run: async () => {
       await prologue();
@@ -2000,10 +2783,78 @@ export const blocks = [
       "声明锁：每条声明都有成对断言",
       "声明锁：活树里的承诺注释都已登记或豁免",
       "声明锁：表外新增承诺会红（自检）",
+      "声明锁：validateNode 复用 validateGraphDetails（同一份规则）",
+      "声明锁 canary：validateNode 不转调 validateGraphDetails 会被抓住",
     ],
     run: async () => {
       await prologue();
       await block_S17_claims();
+    },
+  },
+  {
+    name: "S18-host-door",
+    asserts: [
+      "宿主接触：裸 ctx 只在白名单（index/client/wire）",
+      "裸 ctx 扫描能抓红、放行白名单与夹具（自检）",
+      "serviceOf 只在 wire/host.mjs 定义",
+      "serviceOf 扫描能抓红、放行门与 client（自检）",
+      "宿主服务只经门取（别处无 ctx.get）",
+      "ctx.get 扫描能抓红、放行门与 client（自检）",
+      "门外的 serviceOf 调用不传名字字面量（走 HOST_SERVICES）",
+      "serviceOf 字面量扫描能抓红、放行常量（自检）",
+      "HOST_SERVICES 覆盖运行期用到的 12 个服务",
+      "白名单与夹具豁免不是空条目",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S18_host_door();
+    },
+  },
+  {
+    name: "S19-exemptions",
+    asserts: [
+      "豁免面：活树里的豁免形态都已登记（新豁免不登记 → 红）",
+      "豁免面：registry 指向的文件/符号/JSON 字段都存在（no-live）",
+      "豁免面：registry 条目 shape 合法（pinned 必须有 checker，字段闭合）",
+      "豁免面：每个 pinned checker 本轮都被调用且通过",
+      "豁免面：pinned checker 没有空转（usage 覆盖全部 pinned）",
+      "豁免面 canary：未登记的 FOO_EXEMPT 会红",
+      "豁免面 canary：registry 指向不存在的符号会红",
+      "豁免面 canary：合法条目放行",
+      "豁免面 canary：条目不许自带 skip/exempt/trusted 字段",
+      "豁免面 canary：条目缺 why 会被点出来",
+      "豁免面 canary：条目目标不存在会被点出来",
+      "豁免面 canary：claims 原句消失会被点出来",
+      "豁免面 canary：untested 缺 kind 会被点出来",
+      "豁免面 canary：diary 派生证据例外缺失会被点出来",
+      "豁免面 canary：index 派生证据点消失会被点出来",
+      "豁免面 canary：代码面排除的表没登记为表会被点出来",
+      "删除路径 canary：豁免删了、目标还在 → no-decl 红",
+      "删除路径 canary：原子写白名单删空后表外写者会红",
+      "删除路径 canary：豁免还在、目标没了 → no-live 红",
+      "删除路径 canary：两者都删 → 绿（空表合法）",
+      "豁免面 canary：registry 删空也合法（无豁免）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S19_exemptions();
+    },
+  },
+  {
+    name: "S20-face-registry",
+    asserts: [
+      "FACE_REGISTRY：实况表都登记（no-decl 为空）",
+      "FACE_REGISTRY：登记都指向存在的表/导出（no-live/no-owner 为空）",
+      "FACE_REGISTRY：checks 的 checker 都是真实断言名",
+      "FACE_REGISTRY：表形状（mode/checks/why/id/exportName|field）",
+      "FACE_REGISTRY：合成实况表未登记 → no-decl（自检）",
+      "FACE_REGISTRY：L2 登记目录不得进实况面（自检）",
+      "FACE_REGISTRY：合成悬空登记 → no-live / no-owner（自检）",
+      "FACE_REGISTRY：checker 不存在 / mode 非法 → 红（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await block_S20_face_registry();
     },
   },
 ];

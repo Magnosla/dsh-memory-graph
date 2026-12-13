@@ -204,12 +204,63 @@ async function testAtomicWrite() {
   }
 }
 
-export const covers = ["lib/diary-write.mjs", "lib/atomic.mjs", "organs/diary.mjs", "organs/diary-write.mjs", "index.js"];
+export const covers = ["lib/diary-write.mjs", "lib/atomic.mjs", "organs/diary.mjs", "index.js", "tools/diary-write.mjs"];
+
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "testDiaryTwoReaders",
+    asserts: [
+      "插件读：坏 id/file 行不算存在",
+      "插件读：好行照常留下",
+      "插件读：坏行计数 2",
+      "日记不注入：坏索引也不出现日记块",
+      "状态行报日记索引坏行数",
+      "日记坏行：CLI 读仍放行（好行照常列出）",
+      "日记坏行：CLI 也不把坏 id/file 行当存在",
+      "日记坏行：CLI 写被拒（不带着坏行重建索引）",
+    ],
+    run: async () => {
+      await prologue();
+      await testDiaryTwoReaders();
+    },
+  },
+  {
+    name: "testDiaryWrite",
+    asserts: [
+      "写日记前没有日记行",
+      "diary_write 建条目",
+      "写完日记后系统提示里仍无日记行",
+      "日记正文一次写全",
+      "日记索引行带 hook 与 author",
+      "缺正文被拒（不建空条目）",
+      "索引写入失败时正文回滚",
+      "回滚后没有留下孤儿正文",
+      "日记索引有坏行时拒绝写入",
+    ],
+    run: async () => {
+      await prologue();
+      await testDiaryWrite();
+    },
+  },
+  {
+    name: "testAtomicWrite",
+    asserts: [
+      "原子写：新文件落盘",
+      "原子写：旧内容进 .bak",
+      "原子写：成功后不留临时文件",
+    ],
+    run: async () => {
+      await prologue();
+      await testAtomicWrite();
+    },
+  },
+];
 
 export async function run() {
-  await runEach([
-    ["testDiaryTwoReaders", testDiaryTwoReaders],
-    ["testDiaryWrite", testDiaryWrite],
-    ["testAtomicWrite", testAtomicWrite],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

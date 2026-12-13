@@ -331,7 +331,14 @@ async function testWaitForActivation() {
   }
 }
 
-export const covers = ["index.js", "wire/host-edge.mjs", "organs/load-state.mjs", "lib/load-state.mjs"];
+export const covers = [
+  "index.js",
+  "wire/host-edge.mjs",
+  "organs/load-state.mjs",
+  "lib/load-state.mjs",
+  "lib/confirm.mjs",
+  "lib/turn-kind.mjs",
+];
 
 async function testCorrectionCommandSameSource() {
   // 2026-12-10（E-07 / A-3，批 5.6）：宿主注册的命令名与 client 用下发前缀拼出的命令逐字相同。
@@ -372,16 +379,128 @@ async function testCorrectionCommandSameSource() {
   }
 }
 
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "testWiring",
+    asserts: [
+      "投影注册到达宿主",
+      "六条判错命令都注册了",
+      "回顾命令已注册",
+      "路由读投影快照：回合号来自折叠状态",
+      "投影下发 correctionPrefix（与 lib/confirm.mjs 同一个常量）",
+      "投影下发 kinds 七项（五个协议 + mixed + unknown）",
+      "投影 kinds 的 label 来自 kindLabel（服务端单源）",
+      "判错命令：改判返回已改判",
+      "correction 落日志（corrected=decision、source=command）",
+      "判错命令：同类再点返回已确认",
+      "confirmation 落日志且不是 correction",
+    ],
+    run: async () => {
+      await prologue();
+      await testWiring();
+    },
+  },
+  {
+    name: "testLateHostServices",
+    asserts: [
+      "迟到就绪：apply 期三条注册都不到宿主",
+      "投影在迟到就绪后注册到达宿主",
+      "六条判错命令在迟到就绪后都注册了",
+      "路由在迟到就绪后注册到达宿主",
+      "迟到就绪后投影仍下发 kinds 七项",
+    ],
+    run: async () => {
+      await prologue();
+      await testLateHostServices();
+    },
+  },
+  {
+    name: "testProfilePatchLate",
+    asserts: [
+      "profileContext 未就绪时不写 memory-root.json",
+      "profileContext 晚就绪后 memory-root.json 写到 patch 旁",
+      "profileContext 晚就绪后状态行报 patch 来源不一致",
+    ],
+    run: async () => {
+      await prologue();
+      await testProfilePatchLate();
+    },
+  },
+  {
+    name: "testProjectionSkipsInjectedUserMessage",
+    asserts: [
+      "插件注入的 user 消息不成为用户输入",
+    ],
+    run: async () => {
+      await prologue();
+      await testProjectionSkipsInjectedUserMessage();
+    },
+  },
+  {
+    name: "testNoHost",
+    asserts: [
+      "没有投影服务时状态行报一句",
+    ],
+    run: async () => {
+      await prologue();
+      await testNoHost();
+    },
+  },
+  {
+    name: "testProjectionFailure",
+    asserts: [
+      "投影同步抛错：不算已挂",
+      "投影异步 reject：回退成没挂",
+      "投影注册成功：算已挂",
+    ],
+    run: async () => {
+      await prologue();
+      await testProjectionFailure();
+    },
+  },
+  {
+    name: "testLoadState",
+    asserts: [
+      "加载成功写 load-state（phase=loaded、版本、pid）",
+      "loadedAt 是可解析时间",
+      "加载失败的状态可读回（phase=failed + error）",
+    ],
+    run: async () => {
+      await prologue();
+      await testLoadState();
+    },
+  },
+  {
+    name: "testWaitForActivation",
+    asserts: [
+      "load-state 不更新 → 判定未激活",
+      "新实例的 loaded 晚于 marker → 判定激活",
+      "旧的 loaded 早于 marker 不算激活",
+    ],
+    run: async () => {
+      await prologue();
+      await testWaitForActivation();
+    },
+  },
+  {
+    name: "testCorrectionCommandSameSource",
+    asserts: [
+      "A-3 宿主注册了六条判错命令",
+      "A-3 client 暴露 confirmArgs",
+      "A-3 宿主注册名与 client 拼出的命令逐字相同",
+    ],
+    run: async () => {
+      await prologue();
+      await testCorrectionCommandSameSource();
+    },
+  },
+];
+
 export async function run() {
-  await runEach([
-    ["testWiring", testWiring],
-    ["testLateHostServices", testLateHostServices],
-    ["testProfilePatchLate", testProfilePatchLate],
-    ["testProjectionSkipsInjectedUserMessage", testProjectionSkipsInjectedUserMessage],
-    ["testNoHost", testNoHost],
-    ["testProjectionFailure", testProjectionFailure],
-    ["testLoadState", testLoadState],
-    ["testWaitForActivation", testWaitForActivation],
-    ["testCorrectionCommandSameSource", testCorrectionCommandSameSource],
-  ]);
+  await prologue();
+  for (const block of blocks) await block.run();
 }

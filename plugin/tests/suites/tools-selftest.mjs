@@ -54,7 +54,7 @@ async function testToolSchemas() {
     check(
       "默认注册集合 = 常驻名单",
       h.names().slice().sort().join("\u0000") === residentNames().sort().join("\u0000"),
-      `多：${h.names().filter((n) => !residentNames().includes(n)).join("、") || "（无）"}；少：${residentNames().filter((n) => !h.has(n)).join("、") || "（无）"}`,
+      `多：${h.names().filter((n) => !residentNames().includes(n)).join("、") || "（无）"}；少：${residentNames().filter((n) => !h.has(n)).join("、") || "（无）"}。新工具 → 进 lib/tool-face.mjs；再查 doc-sync 自动区、注入、召回门、测试`,
     );
     check(
       "默认不注册维护工具（省每轮 schema）",
@@ -596,12 +596,87 @@ export const covers = [
   "index.js",
   "lib/tool-face.mjs",
   "domains/intake.mjs",
-  "tools/search.mjs",
-  "tools/read.mjs",
-  "tools/write.mjs",
+  "lib/links.mjs",
+];
+
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "所有工具都注册了",
+      "默认注册集合 = 常驻名单",
+      "默认不注册维护工具（省每轮 schema）",
+      "维护模式注册名单上的全部维护工具",
+      "维护模式没有名单外的工具",
+      "每个工具的 parameters 都是标准对象 schema",
+      "memory_link 的 type 参数落在 properties 里（不再撞 JSON Schema 关键字）",
+      "必填参数进了顶层 required（from/targets）",
+      "memory_write 的 kind/key/summary 仍是必填",
+      "memory_area 的 action 必填、只收 create/update/remove",
+      "memory_area 不再声明 remove 布尔参数",
+      "diary_write 的 hook/body 必填",
+      "四个工具都注册了",
+      "空库返回 empty 标记",
+      "空库给出提示而不是空白",
+      "写入成功",
+      "新 id 是 uuid（不再是 32 位哈希）",
+      "读回字段完整",
+      "weight 落盘",
+      "kind 落盘",
+      "读不存在的 id 返回 null（不是 undefined）",
+      "memory_read 拒非字符串 id（E-2）",
+      "同 key 重复写入被拒",
+      "缺 kind 抛错（fail-closed）",
+      "空 query 抛错（不再伪装成一次召回）",
+      "无相近候选时 read 的 near 为空",
+      "无候选时渲染里没有「相近未连」",
+      "有相近未连时 read 给候选",
+      "候选条目带 kind / key / id / summary",
+      "候选不超过 3 条",
+      "候选不含自己",
+      "渲染里有「相近未连」段与 memory_link 指引",
+      "连上之后不再出现在相近未连里",
+      "duplicate 渲染折叠 key/summary 换行（不伪造结果行）",
+      "memory_test 成功文案折叠存量坏 key（不伪造结果行）",
+      "A13 入参 note 含换行被拒（控制字符闸）",
+      "memory_test 成功文案折叠 note 换行（不伪造结果行）",
+      "C19 回归：固定 m_9 夹具的合法首行也以「已检验：m_9」开头",
+      "图缺失时检索被拒（不返回空库）",
+      "图缺失时写入被拒",
+      "被拒的写入没有新建图（不会分账）",
+      "自检行报图缺失",
+      "limit 非数字给明确错误",
+      "limit 非整数给明确错误",
+      "空 scope 被拒（不再折成不限定）",
+      "scope 传非字符串给明确错误",
+      "写侧空 scope 被拒（不再回退 global）",
+      "tags 传字符串给明确错误，不崩",
+      "terms 传非数组给明确错误",
+      "targets 传非数组给明确类型错误",
+      "targets 元素非字符串给明确错误",
+      "note 传对象给明确错误",
+      "id 传非字符串给明确错误",
+      "E-04 memory_link 的 enum 与 linkTypes() 同源",
+      "E-04 memory_unlink 的 enum 与 linkTypes() 同源",
+      "可选参数 schema 都写了「整个省略，不要传 null」出路",
+      "可选参数话术扫描能抓红（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
 ];
 
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   await runEach([
     ["testToolSchemas", testToolSchemas],
     ["testBasics", testBasics],

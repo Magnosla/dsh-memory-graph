@@ -23,7 +23,7 @@ import { MUTATION_TIMEOUT_MS, VERIFY_TIMEOUT_MS, timedOut } from "./verify/timeo
 export function expectNameProblems(pluginDir, selftestOutPath) {
   let table;
   try {
-    table = readText(join(pluginDir, "tests", "mutate-check.mjs"));
+    table = readText(join(pluginDir, "immunity", "tables", "mutations.mjs"));
   } catch {
     return []; // 没有变异表（夹具/副本）：没有可核的东西，不是漂移。
   }
@@ -145,7 +145,7 @@ export function runSelftestStep({ run, selftestPath, outPath, extraArgs = [], lo
  */
 export function coverageLine(result) {
   if (result.mutation == null) {
-    const ranMutation = Array.isArray(result.ran) && result.ran.some((step) => String(step).startsWith("mutation"));
+    const ranMutation = Array.isArray(result.ran) && result.ran.some((step) => step === "mutation:changed" || step === "mutation:resume");
     return ranMutation ? "变异：跑了但没留下报表" : "变异：按需（--mutation）";
   }
   return `变异：选中 ${result.mutation.selected}/${result.mutation.total}（${result.mutation.full ? "全表" : "块"}）`;

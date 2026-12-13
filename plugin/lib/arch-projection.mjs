@@ -7,7 +7,7 @@
 import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { join } from "node:path";
 import { readText } from "./text-io.mjs";
-import { LAYERS } from "./layers.mjs";
+import { LAYERS } from "./tree.mjs";
 
 const RUNTIME = LAYERS.map(({ dir, role }) => [dir, role]);
 

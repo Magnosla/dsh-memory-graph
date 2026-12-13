@@ -4,6 +4,7 @@
 // 注入缺省时只有生产 import 图与 tests 图，没有 DI 边与 covers。
 import { join, posix } from "node:path";
 import { buildGraph, importsOf, walkSource } from "./import-graph.mjs";
+import { gatedFiles } from "./change-set.mjs";
 import { readText } from "./text-io.mjs";
 
 export function buildSelectionGraph(pluginDir, { scanDiEdges = null, loadComposerSources = null, opaqueRoots = [] } = {}) {
@@ -49,15 +50,15 @@ export function selectionInputs(pluginDir, { suites = [], scanDiEdges = null, lo
       return null;
     }
   };
-  const spawnRead = readJson("tests/spawn-read.json")?.entries ?? [];
-  const untested = readJson("tests/untested.json");
+  const spawnRead = readJson("immunity/tables/spawn-read.json")?.entries ?? [];
+  const untested = readJson("immunity/exemptions/untested.json");
   return {
     graph: buildSelectionGraph(pluginDir, { scanDiEdges, loadComposerSources, opaqueRoots }),
+    existing: new Set(gatedFiles(pluginDir)),
     covers: new Map(
       (Array.isArray(suites) ? suites : []).map((suite) => [suite.name, Array.isArray(suite.module.covers) ? suite.module.covers : []]),
     ),
     spawnRead,
     untested: untested?.entries ?? [],
-    extern: untested?.extern ?? [],
-  };
+    };
 }

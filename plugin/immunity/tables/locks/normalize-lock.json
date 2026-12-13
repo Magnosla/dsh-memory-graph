@@ -4,7 +4,7 @@
     "tests/suites/policy-selftest.mjs 扫活树里每一处 .normalize(\"NFKC\") 与 .trim().toLowerCase()；命中文件不在本表 = 红。文案：「新增归一实现：改调用方去用生产者的那一个；不认可就在登记表里说明为什么必须有第二处」。",
     "登记一条：文件 → { patterns, decision, why }。why 不是装饰：写清它归一的到底是哪个身份；若它必须有第二处，写清为什么不能调现成的生产者。",
     "判定面是活树（插件根 *.mjs/*.js + GATED_DIRS 下的 *.mjs）。tests/ 与 backups/ 不在面内：测试里写死归一期望值是验证实现，不是第二个出处；备份是旧树快照。",
-    "本表只判「归一调用出现在哪个文件」，不判调用形态：同一个文件里再写一处不会被这张表挡住（那归 lib/contracts.mjs 的 forbid 与 tests/sites-lock.json）。",
+    "本表只判「归一调用出现在哪个文件」，不判调用形态：同一个文件里再写一处不会被这张表挡住（那归 lib/contracts.mjs 的 forbid 与 immunity/tables/locks/sites-lock.json）。",
     "pendingReview 不是授权面：它是「已经存在、但还没决定」的第二实现清单，每条写清它为什么是第二实现、谁收口。它只在「还确实存在」时挡住红——修好后不删记录，policy-selftest 一样红。"
   ],
   "patterns": {
@@ -16,7 +16,7 @@
     "lib/area-table.mjs": {
       "patterns": ["nfkc"],
       "decision": "区名身份：NFKC + trim（normalizeAreaName / checkAreaName）",
-      "why": "生产者：区名身份的唯一归一。写 areaDef 的 key 与写节点的 area 字段都走它；消费者由 tests/sites-lock.json 的 checkAreaName 项对账，第二生产者由 lib/contracts.mjs 的 area.field.forbid 扫。"
+      "why": "生产者：区名身份的唯一归一。写 areaDef 的 key 与写节点的 area 字段都走它；消费者由 immunity/tables/locks/sites-lock.json 的 checkAreaName 项对账，第二生产者由 lib/contracts.mjs 的 area.field.forbid 扫。"
     },
     "lib/model.mjs": {
       "patterns": ["nfkc"],

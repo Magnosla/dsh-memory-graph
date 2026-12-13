@@ -4,7 +4,7 @@
 //   1-3. 证据闭合（合成夹具，不扫真树）：flat / JSON.stringify / 常量 / 语法 number·boolean 放行；
 //        single/multi 按字面量判；字段登记（RENDER_FIELDS）与未登记字段。
 //   4. 扫描面 = 声明里的全部 visible（实况逐个在册；client.js 在、gate.mjs/organs 不在）。
-//   5. 声明归类完整：RENDER_VISIBLE / RENDER_EXCLUDED 每条都有 why、不重复、不交集、无空项。
+//   5. 声明归类完整：RENDER_FILES（visible/excluded 合并）每条都有 why、不重复、不交集、无空项。
 //   6. 实况对拍 0 条：surfaceProblems(声明, runtimeFiles) 空（unknown-file / no-live 都为 0）。
 //   7. 生产树证据闭合 0 条（compare 空；gate 的 decl 步骤按名单跑的就是这条）。
 //   8. unknown-file 能红：实况多一个未归类文件 → 点名红。
@@ -15,10 +15,12 @@
 // 不拥有：引擎、声明表（只读）。covers 点名三个文件（covers-gap 不认 "*"）：client.js 进面后
 // 改它必须把本套件选上（--changed=client.js），否则浏览器侧的缺口又落回「改了没人跑」。
 import { check, PLUGIN } from "../harness.mjs";
-import { buildDecl, compare, decl as tableDecl, live, runtimeFiles, surfaceProblems } from "../decl/render.mjs";
-import { RENDER_EXCLUDED, RENDER_VISIBLE } from "../../immunity/tables/render-table.mjs";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildDecl, compare, decl as tableDecl, live, renderEntryProblems, runtimeFiles, surfaceProblems } from "../decl/render.mjs";
+import { RENDER_FILES } from "../../lib/render-face.mjs";
 
-export const covers = ["tests/decl/render.mjs", "immunity/tables/render-table.mjs", "client.js"];
+export const covers = ["tests/decl/render.mjs", "lib/render-face.mjs", "client.js"];
 
 const FILE = "tools/fixture-render.mjs";
 const OUTLET = `${FILE}::render`;
@@ -53,7 +55,42 @@ const short = () => entries.map((entry) => `${entry.kind}::${entry.key}`).join("
 // 带一处未闭合插值的合成源码：用来证明「visible 才查证据，excluded 不查」。
 const UNCLOSED = ["function badge(obj) {", "  return `bad ${String(obj.raw)}`;", "}", ""].join("\n");
 
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "render：证据闭合 canary（flat/JSON/常量/number/boolean 自动放行，String(x) 不放行）",
+      "render：single/multi 按字面量判（含 \\n 的 multi 放行，单行才查证据）",
+      "render：字段登记（已登记 x.y 放行，未登记字段 → unknown-live）",
+      "render：扫描面 = 声明里的全部 visible（动态实况逐个在册）",
+      "render：声明归类完整（visible/excluded 都有 why，不重复、不交集）",
+      "render：实况对拍 0 条（unknown-file / no-live 都为空）",
+      "render：生产树证据闭合 0 条（执法）",
+      "render：未归类文件 → unknown-file 红并点名",
+      "render：visible 缺文件 → no-live 红并点名",
+      "render：excluded 的文件不做证据闭合（归类即豁免检查）",
+      "render：浏览器侧 client.js 进面且条目为 0",
+      "render：RENDER_EVIDENCE 不在产品面（只在验证侧）",
+      "render：条目侧检查 0 条（excluded 无渲染证据、字段都被 visible 使用）",
+      "render：excluded 带渲染证据 → 红（自检）",
+      "render：字段没被 visible 使用 → 死字段红（自检）",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
+
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   // 1. 证据闭合：有安全证据的 splice 自动通过（不需要逐条登记），无证据才落 unknown-live。
   check(
     "render：证据闭合 canary（flat/JSON/常量/number/boolean 自动放行，String(x) 不放行）",
@@ -105,11 +142,8 @@ export async function run() {
     `缺 ${missing.join("、") || "无"}；多 ${extra.join("、") || "无"}；文件数 ${files.size}（visible ${visible.size}）`,
   );
 
-  // 5. 声明归类完整：visible/excluded 每条都要有 why，不重复、不交集、无空项。
-  const declaration = [
-    ...RENDER_VISIBLE.map((item) => ({ ...item, kind: "visible" })),
-    ...RENDER_EXCLUDED.map((item) => ({ ...item, kind: "excluded" })),
-  ];
+  // 5. 声明归类完整：RENDER_FILES 每条都要有 class/why，不重复、不交集、无空项。
+  const declaration = RENDER_FILES.map((item) => ({ ...item, kind: item.class }));
   const shapeProblems = [];
   const seen = new Map();
   for (const item of declaration) {
@@ -118,12 +152,13 @@ export async function run() {
     if (seen.has(item.file)) shapeProblems.push(`${item.file} 重复（${seen.get(item.file)} 与 ${item.kind}）`);
     else seen.set(item.file, item.kind);
   }
-  const excludedFiles = new Set(RENDER_EXCLUDED.map((item) => item.file));
-  const overlap = RENDER_VISIBLE.filter((item) => excludedFiles.has(item.file)).map((item) => item.file);
+  const visibleFiles = RENDER_FILES.filter((item) => item.class === "visible");
+  const excludedFiles = new Set(RENDER_FILES.filter((item) => item.class === "excluded").map((item) => item.file));
+  const overlap = visibleFiles.filter((item) => excludedFiles.has(item.file)).map((item) => item.file);
   check(
     "render：声明归类完整（visible/excluded 都有 why，不重复、不交集）",
-    shapeProblems.length === 0 && overlap.length === 0 && RENDER_VISIBLE.length === 15,
-    `问题：${[...shapeProblems, ...overlap.map((file) => `${file} 同时 visible/excluded`)].slice(0, 5).join("；") || "无"}；visible ${RENDER_VISIBLE.length} / excluded ${RENDER_EXCLUDED.length}`,
+    shapeProblems.length === 0 && overlap.length === 0 && visibleFiles.length === 15,
+    `问题：${[...shapeProblems, ...overlap.map((file) => `${file} 同时 visible/excluded`)].slice(0, 5).join("；") || "无"}；visible ${visibleFiles.length} / excluded ${excludedFiles.size}`,
   );
 
   // 6. 实况对拍 0 条：实况面动态枚举后，每个文件都已在声明里归类，visible 也都在实况里。
@@ -132,7 +167,7 @@ export async function run() {
   check(
     "render：实况对拍 0 条（unknown-file / no-live 都为空）",
     surface.length === 0,
-    `非空 ${surface.length} 条：${surface.slice(0, 5).map((entry) => `${entry.kind}::${entry.key}`).join("；")}`,
+    `非空 ${surface.length} 条：${surface.slice(0, 5).map((entry) => `${entry.kind}::${entry.key}`).join("；")}。unknown-file = 新文件/新功能：先在 render-table 归 visible/excluded，再查 facts、failure-path、decl，并问一次「有没有第二个名字清单」`,
   );
 
   // 7. 生产树执法：真实声明表 + 真实扫描面（= visible）→ compare 必须空；gate 的 decl 步骤按名单跑的就是这条。
@@ -177,4 +212,34 @@ export async function run() {
     files.has("client.js") && clientEntries.length === 0,
     `client.js 条目 ${clientEntries.length} 条：${clientEntries.slice(0, 5).map((entry) => `${entry.kind}::${entry.key}`).join("；") || "无"}`,
   );
+
+  // 11b. RENDER_EVIDENCE 是验证侧配置：不在产品面 lib/render-face.mjs，只在 tests/decl/render.mjs。
+  const productSource = readFileSync(join(PLUGIN, "lib", "render-face.mjs"), "utf8");
+  const validatorSource = readFileSync(join(PLUGIN, "tests", "decl", "render.mjs"), "utf8");
+  check(
+    "render：RENDER_EVIDENCE 不在产品面（只在验证侧）",
+    !/RENDER_EVIDENCE/.test(productSource) && /RENDER_EVIDENCE/.test(validatorSource),
+    JSON.stringify({ inLib: /RENDER_EVIDENCE/.test(productSource), inTests: /RENDER_EVIDENCE/.test(validatorSource) }),
+  );
+
+  // 12. 条目侧检查（批6b，红）：excluded 不得带渲染证据；RENDER_FIELDS 字段必须在 visible 里用过。
+  // visible 文件存在性仍由 surfaceProblems 的 no-live 判（第 6 条），这里不重复读面。
+  const runtimeSources = {};
+  for (const file of runtimeFiles(PLUGIN)) {
+    try {
+      runtimeSources[file] = readFileSync(join(PLUGIN, file), "utf8");
+    } catch {
+      runtimeSources[file] = null;
+    }
+  }
+  const entryProblems = renderEntryProblems({ sources: runtimeSources });
+  check(
+    "render：条目侧检查 0 条（excluded 无渲染证据、字段都被 visible 使用）",
+    entryProblems.length === 0,
+    entryProblems.slice(0, 5).join("；"),
+  );
+  const excludedEvidence = renderEntryProblems({ files: [{ file: "x.mjs", class: "excluded", why: "自检" }], fields: [], sources: { "x.mjs": "const a = flat(x);" } });
+  check("render：excluded 带渲染证据 → 红（自检）", excludedEvidence.length === 1, excludedEvidence.join("；"));
+  const unusedField = renderEntryProblems({ files: [{ file: "v.mjs", class: "visible", why: "自检" }], fields: [{ field: "nope", why: "自检" }], sources: { "v.mjs": "const a = 1;" } });
+  check("render：字段没被 visible 使用 → 死字段红（自检）", unusedField.length === 1, unusedField.join("；"));
 }

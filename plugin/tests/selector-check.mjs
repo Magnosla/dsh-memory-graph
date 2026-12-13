@@ -34,7 +34,7 @@ if (baselineArg !== undefined) {
 }
 
 const view = catalog({ selftestText: baselineText });
-const mutations = parseMutationTable(readFileSync(join(PLUGIN, "tests", "mutate-check.mjs"), "utf8"));
+const mutations = parseMutationTable(readFileSync(join(PLUGIN, "immunity", "tables", "mutations.mjs"), "utf8"));
 const opaque = process.argv.includes("--opaque");
 const inputs = selectionInputs(PLUGIN, {
   suites: SUITES,

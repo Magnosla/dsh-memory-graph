@@ -1,10 +1,12 @@
 // 套件选择器（2026-12-12，§L 核心）：纯函数，只回答「这次改动该跑哪些套件」。
 //
 // 输入：changed 文件列表；graph（file → import/DI 依赖，含 tests）；covers（suite → 声明覆盖的文件）；
-//       spawnRead / untested / extern（声明表的条目数组）。
+//       spawnRead / untested（声明表的条目数组）。
 // 规则：
 //   完备：套件沿 graph 能到达任一 changed 文件 → 必须选中；
-//   保守：changed 文件没有出现在任何登记（covers/spawn-read/untested/extern）→ violation（不静默空）；
+//   保守：changed 文件没有出现在任何登记（covers/spawn-read/untested）→ violation（不静默空）；
+//   已删：existing 给出现树文件集时，**不在现树的 changed 文件视为已登记**——登记源都要求文件存在，
+//         已删文件无法登记；不豁免会让每次删文件都停在 violation，逼人维护一份「已删清单」。
 //   边界：changed 只有 package.json / *.md → 空选择 + reason；
 //   反向：选中集合里每个套件都必须真的到达/声明了某个 changed 文件（由构造保证，仍再过滤一次）。
 // 不依赖 covers 也能选：import 闭包独立成立。
@@ -23,7 +25,10 @@ export function suiteNameOf(file) {
   return match === null ? null : match[1];
 }
 
-/** files：spawnRead/untested/extern 条目或字符串。 */
+/** 不需要运行期套件的登记文件：地图/参数/开关/补丁。为什么放行见上方 registered 的逐条注释。 */
+const NON_SOURCE_FILES = new Set(["file-map.json", "params.json", "switches.json", PATCH_FILE]);
+
+/** files：spawnRead/untested 条目或字符串。 */
 function filesOf(list) {
   const out = [];
   for (const entry of Array.isArray(list) ? list : []) {
@@ -49,11 +54,11 @@ function reachableFrom(graph, start) {
   return seen;
 }
 
-export function selectSuites({ changed = [], graph = new Map(), covers = new Map(), spawnRead = [], untested = [], extern = [] } = {}) {
+function standardSelect({ changed = [], graph = new Map(), covers = new Map(), spawnRead = [], untested = [], existing = null } = {}) {
   const reasons = new Map();
   const changedList = [...new Set((Array.isArray(changed) ? changed : []).filter((file) => typeof file === "string" && file !== ""))];
   if (changedList.length === 0) return { suites: [], violations: [], reasons, reason: "无改动" };
-  // 边界：只改 package.json / 纯文档 → 不跑任何套件（没有运行期入口）。
+  // 边界：只改 package.json / 纯文档 → 不跑任何套件（没有运行期入口）；why 见 NON_SOURCE_FILES。
   if (changedList.every((file) => file === packageJsonName() || file.endsWith(".md"))) {
     return { suites: [], violations: [], reasons, reason: "只有 package.json / 纯文档（没有运行期入口）" };
   }
@@ -68,7 +73,6 @@ export function selectSuites({ changed = [], graph = new Map(), covers = new Map
   };
   const spawnFiles = new Set(filesOf(spawnRead));
   const untestedFiles = new Set(filesOf(untested));
-  const externFiles = new Set(filesOf(extern));
   const coveredBy = new Map();
   for (const [suite, files] of covers instanceof Map ? covers : Object.entries(covers ?? {})) {
     for (const file of filesOf(Array.isArray(files) ? files : [])) {
@@ -77,24 +81,22 @@ export function selectSuites({ changed = [], graph = new Map(), covers = new Map
     }
   }
   const registered = (file) =>
+    (existing instanceof Set && !existing.has(file)) || // 已删文件：登记源都要求存在，见头注③
     coveredBy.has(file) ||
     spawnFiles.has(file) ||
     untestedFiles.has(file) ||
-    externFiles.has(file) ||
-    file.startsWith("tests/") ||
-    file.endsWith(".md") ||
-    file === packageJsonName() ||
-    file === "file-map.json" ||
-    file === "params.json" ||
-    file === "switches.json" ||
-    file === PATCH_FILE ||
-    file.startsWith("locale/");
+    // 非源码改动：没有运行期入口，套件选择不因它们变；逐条 why 见 NON_SOURCE_FILES。
+    file.startsWith("tests/") || // 测试文件/套件自身：由测试流程与套件自身承接
+    file.endsWith(".md") || // 文档：无运行期入口
+    file === packageJsonName() || // 版本/元数据：无运行期入口
+    NON_SOURCE_FILES.has(file) || // 地图/参数/开关/补丁：配置，不 import
+    file.startsWith("locale/"); // 文案资源：无运行期入口
 
   // 保守：改动文件没有任何登记 → violation（即使它在图里也不许静默空选）。
   // 测试文件/文档不算「没登记」：套件文件自身归自己，其它 tests 文件与 .md 由测试/文档流程承接。
   const violations = changedList
     .filter((file) => !registered(file))
-    .map((file) => ({ file, kind: "violation", why: "没有登记：covers / spawn-read / untested / extern 都不含它；补登记或改回被覆盖的路径" }));
+    .map((file) => ({ file, kind: "violation", why: "没有登记：covers / spawn-read / untested 都不含它；补登记或改回被覆盖的路径" }));
 
   const selected = new Set();
   const declaredSelected = new Set();
@@ -159,6 +161,49 @@ export function selectSuites({ changed = [], graph = new Map(), covers = new Map
  * select(files) 返回 { suites, violations }；问题三类：
  *   missing-suite（expect 名没有套件映射）、violation（该文件未登记）、miss（select 没选中 expect 套件）。
  */
+/**
+ * 双模式选择（批9）：grades 是文件级档位 Map（direct/indirect/loaded/none，来自 covers-evidence-scan 的 fileGrades）。
+ * - 能判断（F 档位 direct/indirect 且至少一条 covers 声明）→ 新模式：只按 covers + spawn-read + 套件自身，**不**走 import 闭包；
+ * - 判断不了（loaded/none/无声明）→ 旧模式：import 闭包照旧。
+ * 每次同时算旧模式（standardSelect 全量）做影子对拍：旧有新无的套件只记 warnings，不判红。
+ */
+export function selectSuites({ grades = null, ...inputs } = {}) {
+  const standard = standardSelect(inputs);
+  if (grades === null || grades === undefined) return standard;
+  const gradeOf = grades instanceof Map ? (file) => grades.get(file) : (file) => grades?.[file];
+  const changedList = [...new Set((Array.isArray(inputs.changed) ? inputs.changed : []).filter((file) => typeof file === "string" && file !== ""))];
+  const qualified = changedList.filter((file) => gradeOf(file) === "direct" || gradeOf(file) === "indirect");
+  if (qualified.length === 0) return standard;
+  const covers = inputs.covers instanceof Map ? inputs.covers : new Map(Object.entries(inputs.covers ?? {}));
+  const spawnRead = Array.isArray(inputs.spawnRead) ? inputs.spawnRead : [];
+  const selected = new Set();
+  for (const file of changedList) {
+    if (!qualified.includes(file)) {
+      for (const suite of standardSelect({ ...inputs, changed: [file] }).suites) selected.add(suite);
+      continue;
+    }
+    for (const [suite, files] of covers) {
+      if (Array.isArray(files) && files.includes(file)) selected.add(suite);
+    }
+    for (const entry of spawnRead) {
+      if (entry?.file !== file) continue;
+      for (const source of Array.isArray(entry.by) ? entry.by : []) {
+        const name = /^tests\/suites\/(.+)-selftest\.mjs$/.exec(String(source));
+        if (name !== null) selected.add(name[1]);
+      }
+    }
+    const self = /^tests\/suites\/(.+)-selftest\.mjs$/.exec(file);
+    if (self !== null) selected.add(self[1]);
+  }
+  return {
+    ...standard,
+    suites: [...selected].sort(),
+    warnings: standard.suites.filter((suite) => !selected.has(suite)),
+    selectionMode: "two-mode",
+    gradeByFile: Object.fromEntries(changedList.map((file) => [file, gradeOf(file) ?? "none"])),
+  };
+}
+
 export function selectionProblems({ mutations = [], expectToSuite = new Map(), select } = {}) {
   const map = expectToSuite instanceof Map ? expectToSuite : new Map(Object.entries(expectToSuite ?? {}));
   const problems = [];

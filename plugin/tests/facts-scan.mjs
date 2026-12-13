@@ -6,7 +6,8 @@
 //   live     = 运行期层（tools/domains/organs/wire/lib + 根 *.mjs/*.js）里**所有纯字符串集合常量**
 //              （数组不论导出与否、不论长度；`new Set([...])` 的集合字面量按同一类处理——它同样是
 //              一份值集合、同样会被第二个文件抄一遍；空数组 `[]` 不是值集合，不列）。
-//   declared = FACTS（双射面）+ DECLARED_SURFACE（immunity/tables 的声明数据，只查登记与符号存在）。
+//   declared = FACTS（双射面）+ DECLARED_SURFACE（immunity/registry/declared-surface.mjs 的 L2 声明数据：
+//   tables/** 与 registry 的登记，只查登记与符号存在）。
 //
 // 判据：
 //   no-decl      live 有、FACTS 无 → 新数组必须登记（哪怕登记成 local）；
@@ -17,9 +18,10 @@
 //   no-consumer  非 local 的 fact 在运行期层没人 import 其 owner 文件（local 不查：它没有跨文件消费者）。
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { RUNTIME_DIRS } from "../lib/layers.mjs";
+import { RUNTIME_DIRS } from "../lib/tree.mjs";
 import { sanitize } from "../lib/policy-scan.mjs";
-import { FACTS, DECLARED_SURFACE } from "../immunity/tables/facts.mjs";
+import { FACTS } from "../immunity/tables/facts.mjs";
+import { DECLARED_SURFACE } from "../immunity/registry/declared-surface.mjs";
 
 function walk(dir, rel, out) {
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {

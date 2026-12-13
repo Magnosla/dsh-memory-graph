@@ -12,9 +12,56 @@ const PKG = '{\n  "name": "x",\n  "version": "2.0.0",\n  "description": "d"\n}\n
 const ZH = '{ "meta": { "title": "标题", "description": "跨会话记忆图 v2.0.0——说明。" } }\n';
 const EN = '{ "meta": { "title": "Title", "description": "Cross-session memory graph v2.0.0 — words." } }\n';
 
-export const covers = ["lib/release.mjs", "release.mjs", "sync-docs.mjs"];
+export const covers = [
+  "lib/release.mjs",
+  "release.mjs",
+  "sync-docs.mjs",
+  "lib/cli-params.mjs",
+  "lib/changelog.mjs",
+];
+
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "版本格式",
+      "版本比较",
+      "package 只改 version 行",
+      "package 缺 version 就报",
+      "locale 只改第一个 vX",
+      "英文同样",
+      "locale 缺版本就报",
+      "locale 只改 description，不动标题里的版本号",
+      "locale 只有标题带版本就报",
+      "日期格式与日历值",
+      "E-18 localTodayDate 用本地偏移（TZ=UTC → 2026-12-10；TZ=Asia/Tokyo → 2026-12-11）",
+      "release：--date 非法 exit 2",
+      "release：--date 2026-12-32 exit 2（M-16）",
+      "release：未知参数 exit 2",
+      "发版单源：sync-docs 把两份 locale 写成 package.json 的版本",
+      "发版单源：同一次 sync-docs 刷新手册 auto:version",
+      "发版单源：只改 locale 时 --check 红并点名文件",
+      "发版单源：release 走完三处版本一致",
+      "release：变更记录缺文件 → 说「不存在」，不说「插入失败」（PS-6）",
+      "release：package.json 缺文件 → 说「不存在」，不说「解析失败」（PS-6）",
+      "changelog --check：非法日历日 exit 2（M-16）",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
 
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   check("版本格式", validVersion("2.11.34") && !validVersion("2.11") && !validVersion("v2.11.34"));
   check("版本比较", compareVersions("2.11.34", "2.11.33") === 1 && compareVersions("2.11.33", "2.11.33") === 0 && compareVersions("2.11.32", "2.11.33") === -1);
 

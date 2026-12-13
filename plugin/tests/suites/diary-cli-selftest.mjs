@@ -8,7 +8,18 @@ import { join } from "node:path";
 
 export const covers = ["diary.mjs"];
 
-export async function run() {
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "diary-selftest 全绿",
+    ],
+    run: async () => {
+      await prologue();
   const log = join(tmpdir(), `diary-cli-${process.pid}-${Math.random().toString(16).slice(2)}.log`);
   const fd = openSync(log, "w");
   let status = null;
@@ -24,4 +35,11 @@ export async function run() {
   rmSync(log, { force: true });
   const last = text.trim().split(/\r?\n/).slice(-1)[0] ?? "";
   check("diary-selftest 全绿", status === 0, `exit=${status} ${last}`);
+    },
+  },
+];
+
+export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
 }

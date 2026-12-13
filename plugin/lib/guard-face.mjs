@@ -18,6 +18,7 @@ import { createDocsBackupGuard } from "./docs-backup.mjs";
 import { createDocGuard } from "./doc-guard.mjs";
 import { createChangelogGuard } from "./changelog-guard.mjs";
 import { createDupCallGuard } from "./dup-call-guard.mjs";
+import { createGlobGuard } from "./glob-guard.mjs";
 
 export const GUARD_FACE = [
   {
@@ -102,5 +103,14 @@ export const GUARD_FACE = [
     create: createDupCallGuard,
     needs: ["workspaceRoot", "relOf"],
     purpose: "写/编辑新增未声明的生产者调用时，先拒一次（双击确认）",
+  },
+  // 2026-12-13：glob 的 pattern 守卫（执行前）。只认 glob 调用，与其它守卫的工具面互不相交，
+  // 所以位置放在末尾；它不拦写类工具，也不会抢召回门/删除确认的位置。
+  {
+    name: "glob-guard",
+    file: "lib/glob-guard.mjs",
+    create: createGlobGuard,
+    needs: [],
+    purpose: "拦 pattern 里没有字面量、又没给 path 的 glob（会列全树）",
   },
 ];

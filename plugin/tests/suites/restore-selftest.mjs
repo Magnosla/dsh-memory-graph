@@ -392,7 +392,46 @@ export const covers = [
   "sync-docs.mjs",
 ];
 
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "恢复序列：归档后 status=archived（restore 的前置状态）",
+      "恢复序列：restore 后 status=active",
+      "恢复序列：restore 后 byKey 可查（同 key 再写被判重复）",
+      "恢复序列：restore 后出边不丢且复活",
+      "恢复序列：restore 后区字段不丢",
+      "恢复序列：新开 harness 读盘确认 status/byKey/边/区",
+      "恢复序列：purge 删掉正文（另一条仍在回收站）",
+      "恢复序列：purge 后清单行数与回收站条目一致",
+      "恢复序列：purge 后索引行已删",
+      "恢复序列：坏清单上 purge 拒绝且正文/索引/清单都没动",
+      "恢复序列：release 两文件都写且版本一致",
+      "恢复序列：手册不可写时 release 非 0 且两文件是已知半成品",
+      "恢复序列：手册修好后重跑 release 收敛",
+      "恢复序列：收敛后副本 sync-docs --check 一致",
+      "恢复序列：版本不兼容 loadError 是版本专用值（不是 GRAPH_CORRUPT）",
+      "恢复序列：版本不兼容 requireLoaded 说升级插件/回退数据",
+      "恢复序列：版本不兼容的健康行点名版本、不说损坏",
+      "恢复序列：版本不兼容拒绝回退 .bak（主图字节不变、无写回）",
+      "恢复序列：版本不兼容时工具 fail-closed 且状态行点名版本",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
+
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   await runEach([
     ["testRestoreSequence", testRestoreSequence],
     ["testPurgeSequence", testPurgeSequence],

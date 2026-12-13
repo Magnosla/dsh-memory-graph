@@ -21,9 +21,8 @@ import { existsSync, readdirSync } from "./fs-kernel.mjs";
 import { dirname, join } from "node:path";
 import { readJson, readText } from "./text-io.mjs";
 import { projectAreaTable } from "./area-table.mjs";
-import { SUITE_NAMES } from "./suite-names.mjs";
 import { graphFilePath, packageJsonPath } from "./paths.mjs";
-import { RUNTIME_DIRS } from "./layers.mjs";
+import { RUNTIME_DIRS } from "./tree.mjs";
 import { maintenanceNames, residentNames, toolFaceNames } from "./tool-face.mjs";
 // 工具面（名字 / 维护 / 召回门）的唯一出处是 lib/tool-face.mjs：
 // index.js 注册时断言「名单 = 注册表」，这里是文档侧的事实来源，不再扫 tools/*.mjs 分类。
@@ -54,7 +53,7 @@ export function toolNamesInSource(src) {
   return [...String(src).matchAll(/defineTool\(\{\s*name:\s*"([A-Za-z][A-Za-z0-9_]*)"/g)].map((hit) => hit[1]);
 }
 
-export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
+export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot, suites: suitesInput = null }) {
   // 文档与数据同一个根：手册在 `记忆系统\`，数据在 `记忆系统\data\`。
   // 区表是 graph.json 里 kind=area 节点的投影，与 organs/areas.mjs 共用 lib/area-table.mjs。
   // 图读不到就返回 null（调用方跳过这一段，不写半份区表）。
@@ -134,10 +133,10 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
     const resident = residentNames().sort();
     const maintenance = maintenanceNames().sort();
 
-    // 2026-12-05（B-1）：名单只从 lib/suite-names.mjs 取，不再对 tests/suite-list.mjs 做正则再解析
+    // 2026-12-05（B-1）：名单只从 tests/suite-names.mjs 取，不再对 tests/suite-list.mjs 做正则再解析
     // （加套件时写法定一变，正则就静默少数；两份名单正是这个审计项要收掉的东西）。
-    const suites = [...SUITE_NAMES];
-    if (suites.length === 0) return { ok: false, reason: "lib/suite-names.mjs 里没有套件" };
+    const suites = Array.isArray(suitesInput) ? [...suitesInput] : [];
+    if (suites.length === 0) return { ok: false, reason: "没有传入 suites（名单在 tests/suite-names.mjs）" };
 
     const sources = [
       ...readdirSync(pluginDir).filter((name) => /\.(mjs|js)$/.test(name)),
@@ -166,7 +165,7 @@ export function createDocSync({ pluginDir, docPath, fileMapPath, dataRoot }) {
       ),
       suites: region(
         "suites",
-        `**${suites.length}** 个套件：${suites.join("、")}。唯一出处是 \`lib/suite-names.mjs\`（\`tests/suite-list.mjs\` 只负责把名字挂到模块上），本行由 \`node plugin\\sync-docs.mjs\` 重算。`,
+        `**${suites.length}** 个套件：${suites.join("、")}。唯一出处是 \`tests/suite-names.mjs\`（\`tests/suite-list.mjs\` 只负责把名字挂到模块上），本行由 \`node plugin\\sync-docs.mjs\` 重算。`,
       ),
     };
     const areaTable = readAreaTable();

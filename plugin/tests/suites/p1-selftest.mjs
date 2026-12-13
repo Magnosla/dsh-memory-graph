@@ -21,7 +21,7 @@ import { readChecked, textSha, writeTextAtomic, writeTextAtomicChecked } from ".
 import { pathKey } from "../../lib/guard-path.mjs";
 import { assertCanon, assertIn, assertShape } from "../../lib/validate.mjs";
 import { importersOf, PRODUCTION_DIRS } from "../../lib/set-registry.mjs";
-import { RUNTIME_DIRS } from "../../lib/layers.mjs";
+import { RUNTIME_DIRS } from "../../lib/tree.mjs";
 
 function errorOf(fn) {
   try {
@@ -186,9 +186,60 @@ export const covers = [
   "lib/guard-path.mjs",
   "lib/validate.mjs",
   "lib/set-registry.mjs",
+  "lib/atomic.mjs",
+  "lib/tree.mjs",
 ];
 
-export async function run() {
+
+// 共享前置在模块级；prologue 只保持契约形状，不发断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "生产目录就是 layers.RUNTIME_DIRS（同一份，不是等值副本）",
+      "上限缺省是 DEFAULT_CAP",
+      "上限按 maxChars",
+      "maxChars:0 是配置错误（不再兜成 4000）",
+      "负上限是配置错误（不再原样透传）",
+      "格式认不出时不摘要",
+      "认得的小结果不摘要",
+      "以 [ 开头的散文放行",
+      "以 { 开头的散文放行",
+      "真 JSON 对象仍拒",
+      "真 JSON 数组仍拒",
+      "首次要确认",
+      "原样重发获准",
+      "结算前同键再来不放",
+      "结算前连发两次仍不放",
+      "成功结算后再来按首次算",
+      "再确认一次放行",
+      "可重试的失败：原窗口内重发直接放行",
+      "超窗重新确认",
+      "不同键不共享窗口",
+      "回滚撞上别人改过：报冲突",
+      "冲突时盘上仍是对方的版本",
+      "pathKey 折大小写",
+      "pathKey 剥 \\\\?\\ 前缀",
+      "pathKey 剥 \\\\.\\ 前缀",
+      "pathKey 去尾点（a.md. 与 a.md 同判）",
+      "pathKey 保留 UNC 形态",
+      "assertIn 放行集合内",
+      "assertIn 拒绝集合外",
+      "assertIn 报可用值",
+      "assertCanon 放行规范形",
+      "assertCanon 拒绝非规范形",
+      "assertShape 放行合法形状",
+      "assertShape 拒绝未知键",
+      "assertShape 拒绝缺必填",
+      "assertShape 拒绝类型不符",
+      "assertShape 拒绝枚举外",
+      "同目录相对 import 也算读者",
+      "读者清单不含测试",
+    ],
+    run: async () => {
+      await prologue();
   // 2026-12-10（E-02 / 批 5.5）：目录清单只有一份——判断用**引用相等**，不是集合相等。
   // 红例：把 `lib/set-registry.mjs` 写成五项字面量数组（值相等、引用不同）→ 本条红；
   // 集合相等（.sort().join()）在等值副本下恒绿，属无效红例。
@@ -203,4 +254,11 @@ export async function run() {
     ["testValidate", testValidate],
     ["testRegistryReaderScan", testRegistryReaderScan],
   ]);
+    },
+  },
+];
+
+export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
 }

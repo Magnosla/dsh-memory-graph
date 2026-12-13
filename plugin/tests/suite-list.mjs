@@ -1,4 +1,4 @@
-// 套件清单：名字唯一出处是 lib/suite-names.mjs（文档 auto:suites 与这里读同一份）；
+// 套件清单：名字唯一出处是 tests/suite-names.mjs（文档 auto:suites 与这里读同一份）；
 // 本文件只负责把名字挂到模块上，不再维护第二份名单。
 import * as write from "./suites/write-selftest.mjs";
 import * as ledger from "./suites/ledger-selftest.mjs";
@@ -35,7 +35,7 @@ import * as decl from "./suites/decl-selftest.mjs";
 import * as restore from "./suites/restore-selftest.mjs";
 import * as ops from "./suites/ops-selftest.mjs";
 import * as render from "./suites/render-selftest.mjs";
-import { SUITE_NAMES } from "../lib/suite-names.mjs";
+import { SUITE_NAMES } from "./suite-names.mjs";
 
 // 名字 → 模块。键是名字把连字符换成下划线后的形态（host-boundary → host_boundary）。
 const MODULES = {

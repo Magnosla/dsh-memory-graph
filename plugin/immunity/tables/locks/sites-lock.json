@@ -4,9 +4,10 @@
     "红了两类：① 实况里多出未登记的消费者 → 先确认它该不该共用这个决定。该 → 在对应 sites 项的 consumers 里加 {file, why}（why 写为什么它合法地消费同一决定，一句话）；不该 → 改调用方去调生产者，参数化，别自己再推一遍。② 登记的消费者不再调用（文件删了/改名了/改走别处了）→ 把这条从表里删掉，别让表漂。",
     "why 不是装饰：只有清单没有判断的表，下一个人只会照着加行。",
     "加一条**新的**被锁函数：在 sites 里加一项 {producer, decision, consumers}，decision 写清它唯一生产的是哪个判断。",
-    "`tests/` 下的消费者只能作为**验证消费者**显式登记：必须文件存在、且真的调用生产者；生产面的调用点对账仍只算生产代码（根 *.mjs/*.js + GATED_DIRS），tests/ 不进判定面。"
+    "`tests/` 下的消费者只能作为**验证消费者**显式登记：必须文件存在、且真的调用生产者；生产面的调用点对账仍只算生产代码（根 *.mjs/*.js + RUNTIME_DIRS），tests/ 不进判定面。",
+    "生产面的调用点对账仍只算生产代码（根 *.mjs/*.js + RUNTIME_DIRS）；immunity/ 是验证工作台（数据与表，layers 里 runtime:false），不算生产消费者；tests/ 下的 consumers 是验证消费者。"
   ],
-  "scope": "生产代码：插件根 *.mjs/*.js + GATED_DIRS（lib domains organs tools wire immunity）下的 .mjs。tests/ 下的 consumers 是验证消费者：不参与生产调用点对账，但要求文件存在且真的调用生产者；backups/ 不算消费者。生产者文件自己不登记（它内部复用同一份实现，不是第二个出处）。",
+  "scope": "生产代码：插件根 *.mjs/*.js + RUNTIME_DIRS（lib domains organs tools wire）的 .mjs。immunity/ 是验证工作台（数据与表，layers 里 runtime:false），不算生产消费者；tests/ 下的 consumers 是验证消费者：不参与生产调用点对账，但要求文件存在且真的调用生产者；backups/ 不算消费者。生产者文件自己不登记（它内部复用同一份实现，不是第二个出处）。",
   "sites": {
     "dataDirFrom": {
       "producer": "lib/paths.mjs",
@@ -41,10 +42,6 @@
         {
           "file": "backup.mjs",
           "why": "备份 CLI 的参数表（--root/--apply）：拼错 --root 会静默落到默认根并真删批次，所以它必须共用这份严格解析。"
-        },
-        {
-          "file": "immunity/snapshot.mjs",
-          "why": "快照 CLI 的参数表（--root/--backups）：重复参数旧版 last-wins，会拍到调用者没想到的目录。"
         }
       ]
     },

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { archRegionBody } from "./lib/arch-projection.mjs";
 import { OUTPUTS } from "./lib/contracts.mjs";
 import { callersOf, importersOf } from "./lib/call-sites.mjs";
-import { GATED_DIRS } from "./lib/layers.mjs";
+import { GATED_DIRS } from "./lib/tree.mjs";
 import { posixPath } from "./lib/guard-path.mjs";
 import { enforceCli } from "./lib/cli-args.mjs";
 

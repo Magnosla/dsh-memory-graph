@@ -40,15 +40,21 @@ export function formatResults(value) {
     const areaFlag = Array.isArray(item.area) && item.area.length > 0 ? ` ${item.area.map((id) => `#${flat(id)}`).join("")}` : "";
     // 关联数只是"值得展开"的提示：没有它，图里连了什么永远看不见。
     const linkFlag = item.links > 0 ? ` 关联${item.links}` : "";
+    // 2026-12-13：入边反证要在搜索结果里可见（否则只命中的一侧显示「关联 0」）。
+    const refutedFlag = item.refutedBy > 0 ? ` 被反证${item.refutedBy}` : "";
     bits.push(
-      `   id=${flat(item.id)} scope=${flat(item.scope)} rel=${Number(item.rel ?? 0).toFixed(2)} 引用${flat(item.uses ?? 0)}次${linkFlag}${flag}${testFlag}${areaFlag}`,
+      `   id=${flat(item.id)} scope=${flat(item.scope)} rel=${Number(item.rel ?? 0).toFixed(2)} 引用${flat(item.uses ?? 0)}次${linkFlag}${refutedFlag}${flag}${testFlag}${areaFlag}`,
     );
     return bits.join("\n");
   });
   // 2026-12-10（E-11）：尾注条件/文案只从 hiddenHintOf 来（recall 用同一个函数判空结果分支）。
   const hiddenHint = hiddenHintOf(value);
   const hiddenNote = hiddenHint === "" ? "" : `\n\n（${hiddenHint}）`;
-  return `命中 ${results.length} 条：\n${lines.join("\n")}${hiddenNote}`;
+  // 2026-12-13（recall-escape）：非空结果也可能带 hint（只有 1 条候选时就是这么回来的）。
+  // 与 hiddenNote 并列追加在末尾，空 hint 不追加；结果行格式与字段都不动。
+  const valueHint = flat(value.hint ?? "");
+  const hintNote = valueHint === "" ? "" : `\n\n（${valueHint}）`;
+  return `命中 ${results.length} 条：\n${lines.join("\n")}${hiddenNote}${hintNote}`;
 }
 
 export function formatNode(node, incoming = [], out = null, chainInfo = {}, legacyReplacedBy = "") {
@@ -111,9 +117,9 @@ export function formatNode(node, incoming = [], out = null, chainInfo = {}, lega
 export function formatExpand(value) {
   if (value.node == null) return "没有这个 id。";
   const rows = Array.isArray(value.nodes) ? value.nodes : [];
-  // 2026-12-07：死纤维默认完全静默——提示它等于让归档/被取代失去意义（用户判定）。
+  // 失效边默认完全静默——提示它等于让归档/被取代失去意义（用户判定）。
   // 默认视角下「归档＝没有别的关联」：这不是信息丢失，是归档的定义。
-  // deadHidden 仍由域层计数；要看得显式给 includeDead:true（那时每行标「死纤维」）。
+  // deadHidden 仍由域层计数；要看得显式给 includeDead:true（那时每行标「失效边」）。
   if (rows.length === 0) {
     return `${flat(value.node.key) || value.node.id} 没有可展开的关联（depth=${value.depth}${flat(value.filtered ? "，已按 types 过滤" : "")}）。`;
   }
@@ -123,7 +129,7 @@ export function formatExpand(value) {
       item.dir === "in"
         ? `${flat(item.id)} --${flat(item.type)}--> ${flat(item.via)}`
         : `${flat(item.via)} --${flat(item.type)}--> ${flat(item.id)}`;
-    return `${index + 1}. [${item.kind}] ${flat(item.key)}  (id=${flat(item.id)} status=${flat(String(item.status ?? ACTIVE))}${item.dead ? " 死纤维" : ""} hop=${item.hop})\n   ${flat(item.summary)}\n   路径: ${path}${note}`;
+    return `${index + 1}. [${item.kind}] ${flat(item.key)}  (id=${flat(item.id)} status=${flat(String(item.status ?? ACTIVE))}${item.dead ? " 失效边" : ""} hop=${item.hop})\n   ${flat(item.summary)}\n   路径: ${path}${note}`;
   });
   const cut =
     value.truncated === true

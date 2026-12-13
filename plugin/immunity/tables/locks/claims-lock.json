@@ -4,7 +4,7 @@
     "tests/suites/static-guards-selftest.mjs 三向对账：① 表里每条声明的原句还在源码里（删注释没删表 = 表漂，红）；② 每条声明指的断言名真的在对应套件文件里（测试改名/删了 = 红）；③ 活树里出现表外/豁免外的承诺注释 = 红（新增承诺先给断言，或改写成事实）。",
     "豁免不是垃圾桶：只收「同一份文件 / 同一份字节 / 同一份记录 / 同源 GET」这类说的是对象同一性、不是「两处实现要保持一致」的语句，以及回顾已修缺陷的过去时叙述。每条都要写理由，而且原句删了也会红（防豁免表发霉）。",
     "判定面是活树（插件根 *.mjs + GATED_DIRS 下的 *.mjs），不含 tests/ 与 backups/。承诺类措辞的定义与反例写在 tests/suites/static-guards-selftest.mjs 的 PROMISE_RE 旁边。",
-    "为什么只收「两处/两份」式承诺：那是会被静默分家的东西。单文件自我描述（如「xx 的唯一实现」）归 lib/contracts.mjs 的 unique + forbid 与 tests/sites-lock.json 管，不在这张表里重复一遍。"
+    "为什么只收「两处/两份」式承诺：那是会被静默分家的东西。单文件自我描述（如「xx 的唯一实现」）归 lib/contracts.mjs 的 unique + forbid 与 immunity/tables/locks/sites-lock.json 管，不在这张表里重复一遍。"
   ],
   "claims": [
     {
@@ -12,7 +12,7 @@
       "line": 16,
       "quote": "与 release / sync-docs 同一份",
       "asserts": [{ "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：登记的消费者都还在调（过期＝红）" }],
-      "why": "parseParams 的消费者锁：changelog / release / sync-docs 三个 CLI 都登记在 tests/sites-lock.json。"
+      "why": "parseParams 的消费者锁：changelog / release / sync-docs 三个 CLI 都登记在 immunity/tables/locks/sites-lock.json。"
     },
     {
       "file": "release.mjs",
@@ -36,7 +36,7 @@
         { "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：实况消费者都已登记（新增未登记＝红）" },
         { "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：cli-params 的调用方不手写 argv（未知参数不再被静默忽略）" }
       ],
-      "why": "M-11：backup.mjs 收进 parseParams，登记在 tests/sites-lock.json；再手写 argv 会被第二条扫描抓住。"
+      "why": "M-11：backup.mjs 收进 parseParams，登记在 immunity/tables/locks/sites-lock.json；再手写 argv 会被第二条扫描抓住。"
     },
     {
       "file": "organs/ledger.mjs",
@@ -115,7 +115,7 @@
       "line": 1,
       "quote": "ps 工具与 pwsh 守卫共用这一份",
       "asserts": [{ "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：实况消费者都已登记（新增未登记＝红）" }],
-      "why": "resolveWorkdir 的站点锁：index.js / lib/pwsh-guard.mjs / tools/ps.mjs 三个消费者登记在 tests/sites-lock.json。"
+      "why": "resolveWorkdir 的站点锁：index.js / lib/pwsh-guard.mjs / tools/ps.mjs 三个消费者登记在 immunity/tables/locks/sites-lock.json。"
     },
     {
       "file": "lib/links.mjs",
@@ -180,7 +180,7 @@
       "line": 25,
       "quote": "与 check-injection 同一份",
       "asserts": [{ "suite": "tests/suites/sites-selftest.mjs", "name": "站点锁：实况消费者都已登记（新增未登记＝红）" }],
-      "why": "budgetOf 的站点锁：check-injection 与 organs/injection 两个消费者登记在 tests/sites-lock.json。"
+      "why": "budgetOf 的站点锁：check-injection 与 organs/injection 两个消费者登记在 immunity/tables/locks/sites-lock.json。"
     },
     {
       "file": "organs/usage.mjs",
@@ -219,6 +219,13 @@
       "quote": "`/` 与 `\\` 写法必须共用一张票",
       "asserts": [{ "suite": "tests/suites/guards-selftest.mjs", "name": "重载票：反斜杠写法沿用同一张票（放行）" }],
       "why": "同上，头注那一版；两处说的是同一个决定。"
+    },
+    {
+      "file": "lib/graph-check.mjs",
+      "line": 39,
+      "quote": "复用 validateGraph 同一份规则",
+      "asserts": [{ "suite": "tests/suites/static-guards-selftest.mjs", "name": "声明锁：validateNode 复用 validateGraphDetails（同一份规则）" }],
+      "why": "validateNode 是 validateGraphDetails 的过滤壳：静态断言钉「体内必须字面调用 validateGraphDetails」。两处各写一遍必然漂（2026-12-02 的承诺），这条是它转正的断言。"
     }
   ],
   "exempt": [
@@ -227,7 +234,6 @@
     { "file": "lib/atomic.mjs", "line": 47, "quote": "写下去的」与「读回来的」是同一份", "reason": "同一段字节的 sha 基准；对象同一性，不是实现份数。" },
     { "file": "lib/backup.mjs", "line": 179, "quote": "是同一份内容", "reason": "同一份快照内容（去重判断）；内容同一性，不是实现份数。" },
     { "file": "lib/docs-backup.mjs", "line": 32, "quote": "手册.md` 是同一份", "reason": "同一个文件的两个路径写法（UNC 与盘符）；对象同一性。" },
-    { "file": "lib/graph-check.mjs", "line": 29, "quote": "复用 validateGraph 同一份规则", "reason": "文件在另一代理的改动面上（不得编辑）；声明未登记，已在报告里列为存疑。" },
     { "file": "lib/guard-args.mjs", "line": 17, "quote": "同一份参数一个检查了", "reason": "过去时：回顾 2026-12-02 已修的漏检缺陷，不是对未来的承诺。" },
     { "file": "lib/guard-path.mjs", "line": 5, "quote": "同一份 write 参数", "reason": "过去时：缺陷回顾（同一份参数曾被不同守卫分别处理）。" },
     { "file": "lib/guard-path.mjs", "line": 126, "quote": "同一份参数，一个守卫检查了", "reason": "过去时：同上，2026-12-02 收窄后的回顾。" },

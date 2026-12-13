@@ -1,5 +1,5 @@
 // 失败路径接入点（报告模式）：把生产树里五类「失败路径」形状抽成清单，
-// 对拍人写的登记表 tests/decl/failure-path.lock.json。
+// 对拍人写的登记表 immunity/tables/locks/failure-path.lock.json。
 //
 // 形状：process.exit( / throw（词边界）/ return false / catch 块尾部的 return 空值
 //       （[]、{}、null、undefined、裸 return）/ catch 体静默吞错（swallowed-catch）；
@@ -20,13 +20,13 @@
 // compare：live 有、decl 无 → no-decl；decl 有、live 无 → no-live；同 file::symbol#shape 前缀的按 key 排序
 //      一对一配成 drifted（decl=旧登记值，live=新实况），配不上的保留原类并注明「无配对」。
 //
-// 依赖：node:fs/path/url/crypto、lib/policy-scan.mjs 的 sanitize（剥注释；整行保留字符串原文）、lib/layers.mjs 的 GATED_DIRS。
+// 依赖：node:fs/path/url/crypto、lib/policy-scan.mjs 的 sanitize（剥注释；整行保留字符串原文）、lib/tree.mjs 的 GATED_DIRS。
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { GATED_DIRS } from "../../lib/layers.mjs";
+import { GATED_DIRS } from "../../lib/tree.mjs";
 import { sanitize } from "../../lib/policy-scan.mjs";
 import { mergeEntries, pairDrifted, scanSource } from "../../lib/decl-scan.mjs";
 
@@ -35,8 +35,8 @@ const PLUGIN = resolve(HERE, "..", ".."); // plugin 树
 
 export const name = "failure-path";
 
-const LOCK_FILE = join(HERE, "failure-path.lock.json");
-const SHARD_DIR = join(HERE, "failure-path.d");
+const LOCK_FILE = join(PLUGIN, "immunity", "tables", "locks", "failure-path.lock.json");
+const SHARD_DIR = join(PLUGIN, "immunity", "tables", "locks", "failure-path.d");
 
 function readDeclFile(file, label) {
   let parsed;
@@ -817,7 +817,7 @@ async function productionTreeKeysMatch({ declTable = decl, liveTable } = {}) {
   if (diff.missing.length > 0 || diff.extra.length > 0) {
     const examples = [...diff.missing.slice(0, 2), ...diff.extra.slice(0, 2)];
     throw new Error(
-      `declared(${diff.declaredCount}) 与 live(${diff.liveCount}) 集合不等：登记有实况无 ${diff.missing.length} 条、实况有登记无 ${diff.extra.length} 条；例：${examples.join(" | ")}`,
+      `declared(${diff.declaredCount}) 与 live(${diff.liveCount}) 集合不等：登记有实况无 ${diff.missing.length} 条、实况有登记无 ${diff.extra.length} 条；例：${examples.join(" | ")}。新失败形状须登记 lock；若只是多出口，优先改成单 return（别为它多开一条边界键）`,
     );
   }
 }

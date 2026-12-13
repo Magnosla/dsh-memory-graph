@@ -417,9 +417,76 @@ async function testPendingPerPool() {
   }
 }
 
-export const covers = ["organs/usage.mjs", "organs/ledger.mjs", "index.js", "lib/model.mjs", "lib/scoring.mjs"];
+export const covers = ["organs/ledger.mjs", "index.js", "lib/model.mjs", "lib/scoring.mjs"];
+
+// 2026-12-13（P4）：普遍块契约（单块包装）：断言集 = 原 run() 的全部断言。
+async function prologue() {}
+
+export const blocks = [
+  {
+    name: "default",
+    asserts: [
+      "缺 cite 字段的老节点能正常召回",
+      "缺 cite 字段的老节点读完不崩",
+      "旧数组计数被归一成整数",
+      "旧 lastUsedTs 迁成 lastCited",
+      "计数落盘失败时 memory_read 不抛错",
+      "计数落盘失败时仍返回节点",
+      "计数只在内存里（读完还没落盘）",
+      "回合结束落一次盘",
+      "重载后 touch 还在（再读一次变 2）",
+      "cite 只记最终集合，不立即记分",
+      "cite 在回合末记进节点（3 次）",
+      "未被引用的召回项每回合末各记一次 miss（3 次）",
+      "被引用的排第一",
+      "召回未用三次的沉底",
+      "空 cite 不记 miss",
+      "0 命中检索返回空",
+      "0 命中检索不算未检索",
+      "0 命中检索不增 n（无提醒）",
+      "覆盖删掉的引用记 miss",
+      "最终集合里的记 cite",
+      "读过的也能被 cite 计入引用",
+      "池子里没有任何 id 入选时整池剔除",
+      "只读过、没检索过的条目也能申报",
+      "只读回合的申报在回合末记进节点",
+      "宿主没送 turn-stopping 时进新回合会补结算",
+      "没召回过就申报被拒",
+      "申报召回池外的 id 被拒",
+      "没有会话时申报被拒",
+      "状态行报本次运行落盘 1 条",
+      "状态行报本轮召回条数",
+      "未引用时提示 n-m",
+      "cite 后状态行仍报本轮召回（不再翻成未检索）",
+      "cite 后不再提示未引用",
+      "新检索后重新提示未引用",
+      "空 cite 也能把 n-m 清零",
+      "只读不搜报本轮未检索",
+      "读后再搜正常报召回",
+      "回合一开头就发完整状态",
+      "memory_cite 不计工具步",
+      "其它工具在下一步开头计工具步",
+      "步数不再出现在状态行",
+      "三池都未引用",
+      "cite 共同命中项同时抵消两池（鲸鱼两次），只剩松树那池",
+      "空 cite 清掉此刻之前的三个池",
+      "清零点之后的新检索重新提醒",
+      "读过但没检索：报未检索",
+      "读过并申报、仍未检索：仍报未检索",
+    ],
+    run: async () => {
+      await prologue();
+      await suiteRun();
+    },
+  },
+];
 
 export async function run() {
+  await prologue();
+  for (const block of blocks) await block.run();
+}
+
+async function suiteRun() {
   await runEach([
     ["testOldStatsShape", testOldStatsShape],
     ["testReadSurvivesCountPersistFailure", testReadSurvivesCountPersistFailure],

@@ -137,6 +137,7 @@ for (const suite of selected) {
   console.log(`\n== ${suite.name}`);
   const beforePassed = tally.passed;
   const beforeFailure = tally.failures.length;
+  const beforeNames = tally.produced.length;
   let crashed = false;
   const startedAt = Date.now();
   try {
@@ -171,6 +172,19 @@ for (const suite of selected) {
     crashed = true;
     tally.failures.push(`${suite.name} 崩溃：${error?.message ?? error}`);
     console.log(`  CRASH ${error?.message ?? error}`);
+  }
+  // 块总账（2026-12-13）：整套件跑完后，实际产出的断言名集合必须等于该套件 blocks 的并集。
+  // 块声明对拍只覆盖「块内」，这条抓「prologue 发了断言 / 有断言不在任何块里」。
+  if (blockArg === undefined && !crashed && Array.isArray(suite.module.blocks) && suite.module.blocks.length > 0) {
+    const actual = [...new Set(tally.produced.slice(beforeNames).filter((name) => !String(name).startsWith("块声明与实际断言一致：")))];
+    const declared = [...new Set(suite.module.blocks.flatMap((block) => (Array.isArray(block.asserts) ? block.asserts : [])))];
+    const extra = actual.filter((name) => !declared.includes(name));
+    const missing = declared.filter((name) => !actual.includes(name));
+    if (extra.length > 0 || missing.length > 0) {
+      const message = `块总账：${suite.name} 实际 ${actual.length} 名 / 声明 ${declared.length} 名（多：${extra.slice(0, 3).join("、") || "无"} 少：${missing.slice(0, 3).join("、") || "无"}）`;
+      tally.failures.push(message);
+      console.log(`  FAIL  ${message}`);
+    }
   }
   runs.push({ name: suite.name, passed: tally.passed - beforePassed, failures: tally.failures.slice(beforeFailure), crashed, ms: Date.now() - startedAt });
   // 2026-12-02（M-10②）：每跑完一套就落一次 JSON。进程级崩溃时 verify 至少还拿得到已跑的那部分，

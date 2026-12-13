@@ -28,6 +28,7 @@ export {
   selectMutations,
   tableCheck,
   tableDiff,
+  tableRemovals,
 } from "./mutation-table.mjs";
 
 /** 最近一批快照目录（旧版本源码的出处）；没有就 null。 */
@@ -48,11 +49,12 @@ export function affectedSuites({ changedTests, testGraph, suiteNames }) {
   const suiteFiles = suiteNames.map((name) => `tests/suites/${name}-selftest.mjs`);
   const reachable = forwardClosureOf(testGraph, suiteFiles);
   // 不在任何套件 import 闭包里的测试文件（如被 spawn 的脚本）——图里无路，回落全量。
-  // 只算脚本：tests/assertion-map.json 是变异工具自己的数据（走表差分），改了不该回落全量。
-  // 但**别的**非脚本文件（夹具、用例数据）可能被套件在运行时读取，判不出影响就保守回落全量——
+  // 只算脚本：别的非脚本文件（夹具、用例数据）可能被套件在运行时读取，判不出影响就保守回落全量——
   // 静默跑 0 条比跑全量糟（2026-11-22 回顾指出）。
-  const IGNORED_DATA = new Set(["tests/assertion-map.json"]);
-  const dataOnly = changedTests.filter((file) => !file.endsWith(".mjs") && !IGNORED_DATA.has(file));
+  // 2026-12-13（批4 ①）：原 IGNORED_DATA 只剩一条 `tests/assertion-map.json`，该文件早已不在盘上，
+  // 条目成了「指向不存在文件的豁免」且没有断言钉住它——删表。现在**所有**非 .mjs 文件一律回落全量
+  // （比原先更保守；变异工具自己的数据表也走全量，代价是改数据时多跑几套）。
+  const dataOnly = changedTests.filter((file) => !file.endsWith(".mjs"));
   if (dataOnly.length > 0) return { full: true, suites: [] };
   const scripts = changedTests.filter((file) => file.endsWith(".mjs"));
   if (scripts.length !== changedTests.length) changedTests = scripts;

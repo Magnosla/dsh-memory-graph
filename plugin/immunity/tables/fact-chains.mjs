@@ -1,4 +1,4 @@
-// 孔链（2026-12-12，报告模式）：同一事实穿过哪些边界点、谁说了算、可达吗。
+// 事实链（2026-12-12，报告模式）：同一事实穿过哪些边界点、谁说了算、可达吗。
 //
 // 按去重结果建 **3 族 11 条**：
 //   - 值域族 7：LINK_TYPES / REVISIONS / STATUSES / PLAN_KINDS / PROTOCOL_KIND_IDS / VERDICTS / PROVENANCES；
@@ -8,10 +8,10 @@
 // `tags` 只有 lib/model.mjs::normalizeNode 的加载期防御性归一，无写入口/无决策点（事实太散，owner 无法唯一）。
 //
 // 口径：
-//   - points 按处理顺序列边界点；`at` 用 <file>::<symbol>（孔加 #shape，如 ...#op-branch）。
+//   - points 按处理顺序列边界点；`at` 用 <file>::<symbol>（边界点加 #shape，如 ...#op-branch）。
 //   - owner 恰一个且在 points 里 = 谁决定这个事实（可达 ≠ 归属：A 能调到 B，能力在 B 执行时 owner 是 B）。
-//   - requires 是该事实所需能力（owner 若是孔，其 duties 必须含它）；非孔 owner 不查。
-//   - 相邻两点判据见 tests/chains-scan.mjs：跨文件 import/调用点（方向不限）或 **DI 组装边**；同文件必须有对 B 的调用点。
+//   - requires 是该事实所需能力（owner 若是边界点，其 duties 必须含它）；非边界点 owner 不查。
+//   - 相邻两点判据见 tests/fact-chains-scan.mjs：跨文件 import/调用点（方向不限）或 **DI 组装边**；同文件必须有对 B 的调用点。
 //
 // 2026-12-12 严判据 + DI 边：**链序 = 事实的处理顺序（拒 → 归一 → 保证 → 持久化），不是调用方向**（实例：
 // planEdgeChange → ledger link 分支实际是 ledger 调 planEdgeChange，正常反向）。DI 组装边来自 tests/di-edges-scan.mjs
